@@ -8,6 +8,7 @@
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
+   [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.util :as c.util]
@@ -42,7 +43,7 @@
 
 (def functions
   [{:id "Api" :name "api" :code "api" :timeout http-timeout-sec :memory 512
-    :env (into common-env [:cognito :frontend])
+    :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
     :grants [:tables :docs :records :connections]}
    {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
@@ -426,6 +427,9 @@
     :public-url {:SANCHORIS_PUBLIC_URL (public-url)}
     :cognito {:COGNITO_USER_POOL_ID (import-value "UserPool")
               :COGNITO_CLIENT_ID (import-value "SanchorisUserPoolClient")}
+    ;; カスタムドメインがあるとき、Cloudflare の IPv4 からだけ受ける (リージョナルのエンドポイントは IPv4 だけ)
+    :allowed-sources {:SANCHORIS_ALLOWED_SOURCES
+                      {"Fn::If" ["UseApiDomains" (str/join "," (:ipv4 (edn/read-string (slurp (io/resource "cloudflare-ips.edn"))))) ""]}}
     :frontend {:SANCHORIS_FRONTEND_DIR "/var/task/apps/frontend/dist"}
     :github-api {:GITHUB_URL "https://github.com"
                  :GITHUB_API_URL "https://api.github.com"}

@@ -104,6 +104,8 @@ The prd `cognito` stack also holds the sanplan and sanrecap clients. Before upda
 
 After `deploy sanchoris`, add two **proxied** CNAMEs: `<env>-sanchoris` to `SanchorisApiDomainTarget` and `<env>-sanchoris-channel` to `SanchorisChannelDomainTarget`. With the custom domains the `execute-api` endpoints are disabled, and `SANCHORIS_CHANNEL_ENDPOINT` (output `SanchorisChannelEndpoint`) is `https://<channel domain>`, so the functions call the Management API through Cloudflare.
 
+HTTP APIs take neither resource policies nor AWS WAF, so with custom domains the api answers 403 to a request, and denies a `$connect`, whose source address is outside the IPv4 ranges of Cloudflare (`SANCHORIS_ALLOWED_SOURCES`, from `resources/cloudflare-ips.edn`; the regional endpoints are IPv4 only).
+
 ## Cost estimate
 
 Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price List API for ap-northeast-1 (`aws pricing get-products`), except EventBridge Scheduler, which is from its pricing page. Free tiers are the always-free amounts on the pricing pages. SSE-S3 has no charge.
