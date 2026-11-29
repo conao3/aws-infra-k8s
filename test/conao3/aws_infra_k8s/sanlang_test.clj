@@ -46,11 +46,13 @@
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
                  :TRIAL_MONTHLY_CHARACTER_LIMIT :PRO_MONTHLY_CHARACTER_LIMIT}
                (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL} (keys env)))))
-        (is (= {:Ref :WebOrigin} (:ALLOWED_ORIGINS env)))
         (is (= {:Ref :UsersTable} (:USERS_TABLE env)))
         (is (= {:Ref :TrialMonthlyCharacterLimit} (:TRIAL_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangUserPoolClient"}} (:COGNITO_CLIENT_ID env)))))
+    (is (= {:Ref :WebOrigin} (get-in translate [:Environment :Variables :ALLOWED_ORIGINS])))
+    (is (= {"Fn::Join" ["," [{:Ref :WebOrigin} "chrome-extension://gdjafpocijdmcebaadglhmefbmnpfggh"]]}
+           (get-in api [:Environment :Variables :ALLOWED_ORIGINS])))
     (is (= {:Ref :WebOrigin} (get-in api [:Environment :Variables :PUBLIC_URL])))
     (is (not (contains? (get-in translate [:Environment :Variables]) :PUBLIC_URL)))
     (is (= {:LLAMA_SERVER "/opt/bin/llama-server" :LLAMA_PORT "8081"
@@ -213,7 +215,8 @@
     (is (= ["code"] (:AllowedOAuthFlows client)))
     (is (= ["email" "openid" "profile"] (:AllowedOAuthScopes client)))
     (is (= (:CallbackURLs client) (:LogoutURLs client)))
-    (is (= "${SanlangWebOrigin}/" (get-in client [:CallbackURLs "Fn::If" 1 0 "Fn::Sub"])))
+    (is (= "${SanlangWebOrigin}/" (get-in client [:CallbackURLs 0 "Fn::If" 1 "Fn::Sub"])))
+    (is (= ["https://gdjafpocijdmcebaadglhmefbmnpfggh.chromiumapp.org/"] (subvec (:CallbackURLs client) 1)))
     (is (true? (:EnableTokenRevocation client)))
     (is (= {:Ref :UserPoolClientSanlang} (get-in template [:Outputs :SanlangUserPoolClient :Value])))
     (is (= "" (get-in template [:Parameters :SanlangWebOrigin :Default])))))

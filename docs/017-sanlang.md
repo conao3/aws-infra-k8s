@@ -4,7 +4,7 @@ The dev stacks `dev-k8s-sanlang`, `dev-k8s-sanlang-certificate` and
 `dev-k8s-sanlang-repository` are deployed; prd is not. All AWS commands, image
 pushes, DNS changes and deployments below require Papa's explicit approval.
 Device inference remains the web default. No server option is enabled
-in the Chrome extension.
+in the Chrome extension, which signs in only to read the plan from `GET /v1/me`.
 
 ## Architecture
 
@@ -131,7 +131,8 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 
 The shared Cognito stack parameter `SanlangWebOrigin` receives the same
 `SANLANG_WEB_ORIGIN`. Its empty default derives the environment origin above.
-It sets callback **and** logout to `<web-origin>/`, matching Sanlang Step 3's
+It sets callback **and** logout to `<web-origin>/` and the extension's
+`https://<id>.chromiumapp.org/` (IDs in `sanlang_extension.clj`), matching Sanlang Step 3's
 full-page redirect, not `/auth/callback`. Public client, no secret, code flow +
 PKCE, `openid email profile`, Cognito/Google identity providers, token revocation,
 60-minute ID/access tokens, 30-day refresh token. The server verifies the ID
@@ -140,7 +141,8 @@ preflight are public while me/translate/billing enforce auth and quota in applic
 
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
 from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
-`ALLOWED_ORIGINS` (the exact `WebOrigin`), `MAX_INPUT_CHARACTERS`,
+`ALLOWED_ORIGINS` (the exact `WebOrigin`, and for api also the
+`chrome-extension://<id>` origins of `sanlang_extension.clj`), `MAX_INPUT_CHARACTERS`,
 `TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
 prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,

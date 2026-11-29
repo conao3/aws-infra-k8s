@@ -11,6 +11,7 @@
    [conao3.aws-infra-k8s.certificate :as c.certificate]
    [conao3.aws-infra-k8s.cognito :as c.cognito]
    [conao3.aws-infra-k8s.ecr :as c.ecr]
+   [conao3.aws-infra-k8s.sanlang-extension :as c.sanlang-extension]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import [java.math BigInteger]
@@ -266,7 +267,8 @@
                                           :S3ObjectVersion {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
                                    :Role (get-att :ApiRole :Arn) :MemorySize 256 :Timeout 29
                                    :Environment {:Variables (merge (common-environment)
-                                                                   {:PUBLIC_URL (ref :WebOrigin)}
+                                                                   {:PUBLIC_URL (ref :WebOrigin)
+                                                                    :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}
                                                                    (when stripe? (ssm-env ssm-versions :api)))}}}
         deployment {:Type "AWS::ApiGateway::Deployment"
                     :DependsOn (mapv (comp name first) routes)

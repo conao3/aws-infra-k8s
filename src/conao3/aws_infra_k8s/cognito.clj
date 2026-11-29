@@ -4,6 +4,7 @@
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.java.io :as io]
+   [conao3.aws-infra-k8s.sanlang-extension :as c.sanlang-extension]
    [conao3.aws-infra-k8s.sanrecap-extension :as c.sanrecap-extension]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
@@ -183,14 +184,15 @@
     :RefreshTokenValidity 30}})
 
 (defn- sanlang-urls []
-  {"Fn::If" ["HasSanlangWebOrigin"
-             [{"Fn::Sub" "${SanlangWebOrigin}/"}]
-             {"Fn::If" ["IsPrd"
-                        ["https://sanlang.sancode.dev/"]
-                        [{"Fn::Sub" "https://${Env}-sanlang.sancode.dev/"}]]}]})
+  (into [{"Fn::If" ["HasSanlangWebOrigin"
+                    {"Fn::Sub" "${SanlangWebOrigin}/"}
+                    {"Fn::If" ["IsPrd"
+                               "https://sanlang.sancode.dev/"
+                               {"Fn::Sub" "https://${Env}-sanlang.sancode.dev/"}]}]}]
+        (c.sanlang-extension/callback-urls)))
 
 (defn resource-user-pool-client-sanlang
-  "Public web client: authorization code + PKCE, with a full-page redirect to the web root."
+  "Public client of the web app (full-page redirect to the web root) and the Chrome extension: authorization code + PKCE."
   []
   {:Type "AWS::Cognito::UserPoolClient"
    :DependsOn ["UserPoolIdentityProviderGoogle"]
