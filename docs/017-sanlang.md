@@ -1,9 +1,9 @@
 # Sanlang optional server inference
 
 The dev stacks `dev-k8s-sanlang`, `dev-k8s-sanlang-certificate` and
-`dev-k8s-sanlang-repository` are deployed; prd is not. Changes that add AWS
-services to the stack are deployed after the updated architecture diagram is
-approved. Device inference remains the web default. No server option is enabled
+`dev-k8s-sanlang-repository` are deployed; prd is not. All AWS commands, image
+pushes, DNS changes and deployments below require Papa's explicit approval.
+Device inference remains the web default. No server option is enabled
 in the Chrome extension.
 
 ## Architecture
@@ -124,8 +124,8 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 | `WebOrigin` | `SANLANG_WEB_ORIGIN` | Exact HTTPS web origin, no trailing slash; defaults to `https://dev-sanlang.sancode.dev` / `https://sanlang.sancode.dev` (prd). `http://localhost:<port>` is allowed for development |
 | `AllowedSources` | `--allowed-sources`, default `cloudflare` | Source-IP gate; `any` is an explicit diagnostic opt-out, not an auth bypass |
 | `MaxInputCharacters` | `--max-input-characters`, default 10000 | Input code-point cap |
-| `FreeMonthlyCharacterLimit` | `--free-monthly-character-limit`, default 100000 | Per-user UTC monthly input code points on the free plan |
-| `ProMonthlyCharacterLimit` | `--pro-monthly-character-limit`, default 2000000 | Per-user UTC monthly input code points on the Pro plan |
+| `TrialMonthlyCharacterLimit` | `--trial-monthly-character-limit`, default 100000 | Per-user UTC monthly input code points while the Pro subscription is in its 7-day trial or past due |
+| `ProMonthlyCharacterLimit` | `--pro-monthly-character-limit`, default 2000000 | Per-user UTC monthly input code points of an active Pro subscription (and admin) |
 | `StripeEventSourceName` | SSM `/<prefix>/sanlang/stripe-event-source`; present only with the Stripe SSM parameters | Name of the Stripe partner event source; name of the stack's event bus |
 | `TranslateMemorySize` | `--translate-memory-size` or `SANLANG_TRANSLATE_MEMORY_SIZE`, default 10240 | Translate Lambda MB, 128–10240; account limits may be lower; dev currently requires 3008 |
 
@@ -141,7 +141,7 @@ preflight are public while me/translate/billing enforce auth and quota in applic
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
 from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
 `ALLOWED_ORIGINS` (the exact `WebOrigin`), `MAX_INPUT_CHARACTERS`,
-`FREE_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
+`TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
 prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,
 `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PORTAL_CONFIG`. Without them

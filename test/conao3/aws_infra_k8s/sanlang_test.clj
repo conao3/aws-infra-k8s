@@ -44,11 +44,11 @@
       (let [env (get-in function [:Environment :Variables])]
         (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :USERS_TABLE
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
-                 :FREE_MONTHLY_CHARACTER_LIMIT :PRO_MONTHLY_CHARACTER_LIMIT}
+                 :TRIAL_MONTHLY_CHARACTER_LIMIT :PRO_MONTHLY_CHARACTER_LIMIT}
                (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL} (keys env)))))
         (is (= {:Ref :WebOrigin} (:ALLOWED_ORIGINS env)))
         (is (= {:Ref :UsersTable} (:USERS_TABLE env)))
-        (is (= {:Ref :FreeMonthlyCharacterLimit} (:FREE_MONTHLY_CHARACTER_LIMIT env)))
+        (is (= {:Ref :TrialMonthlyCharacterLimit} (:TRIAL_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangUserPoolClient"}} (:COGNITO_CLIENT_ID env)))))
     (is (= {:Ref :WebOrigin} (get-in api [:Environment :Variables :PUBLIC_URL])))
@@ -59,7 +59,7 @@
     (is (= "cloudflare" (get-in template [:Parameters :AllowedSources :Default])))
     (is (= ["cloudflare" "any"] (get-in template [:Parameters :AllowedSources :AllowedValues])))
     (is (= 10000 (get-in template [:Parameters :MaxInputCharacters :Default])))
-    (is (= 100000 (get-in template [:Parameters :FreeMonthlyCharacterLimit :Default])))
+    (is (= 100000 (get-in template [:Parameters :TrialMonthlyCharacterLimit :Default])))
     (is (= 2000000 (get-in template [:Parameters :ProMonthlyCharacterLimit :Default])))
     (is (not (contains? (:Parameters template) :MonthlyCharacterLimit)))
     (is (= 30 (:RetentionInDays (properties template :TranslateLogGroup))))
@@ -259,7 +259,7 @@
     (is (every? (set (second commands)) ["ImageTag=release-1" "ApiCodeBucket=artifacts"
                                          "ApiCodeKey=sanlang/release-1.zip" "CertificateArn=arn:example"
                                          "WebOrigin=https://dev-sanlang.sancode.dev" "AllowedSources=cloudflare"
-                                         "TranslateMemorySize=3008" "FreeMonthlyCharacterLimit=100000"
+                                         "TranslateMemorySize=3008" "TrialMonthlyCharacterLimit=100000"
                                          "ProMonthlyCharacterLimit=2000000"]))
     (is (not-any? #(re-find #"^(StripeEventSourceName|MonthlyCharacterLimit)=" %) (second commands)))
     (is (not (contains? (:Resources template) :BillingFunction)))
