@@ -206,10 +206,10 @@ On the Stripe side (test mode on dev, live mode on prd):
 1. Product `Sanlang Pro` with metadata `app=sanlang` and a monthly price with
    lookup key `sanlang_pro_monthly` and metadata `app=sanlang`. Put its price ID
    in `stripe-price-pro`.
-2. A customer portal configuration that offers the Pro price. Put its ID in
-   `stripe-portal-config`.
+2. A customer portal configuration with cancellation at the period end, payment
+   method updates and invoice history. Put its ID in `stripe-portal-config`.
 3. A restricted key with Customers write, Checkout Sessions write, Customer
-   Portal write, Subscriptions read, Products read and Prices read, and no other
+   Portal write and Subscriptions read, and no other
    permissions (the list in sanlang `apps/server/README.md`). Put it in
    `stripe-secret-key`.
 4. The event destination in the dashboard (Developers → Workbench → Webhooks →

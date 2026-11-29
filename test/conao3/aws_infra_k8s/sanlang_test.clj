@@ -255,7 +255,7 @@
            (take 1 commands)))
     (is (= ["dev-k8s-sanlang"] stacks))
     (is (= [] trimmed))
-    (is (= ["sam" "deploy" "--region" "ap-northeast-1"] (take 4 (second commands))))
+    (is (= ["aws" "cloudformation" "deploy" "--region" "ap-northeast-1"] (take 5 (second commands))))
     (is (every? (set (second commands)) ["ImageTag=release-1" "ApiCodeBucket=artifacts"
                                          "ApiCodeKey=sanlang/release-1.zip" "CertificateArn=arn:example"
                                          "WebOrigin=https://dev-sanlang.sancode.dev" "AllowedSources=cloudflare"

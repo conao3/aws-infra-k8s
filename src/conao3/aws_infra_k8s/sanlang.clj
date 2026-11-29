@@ -318,9 +318,9 @@
     (c.util/eshell (or (:cfn-lint param) "cfn-lint") "--regions" "ap-northeast-1" "--template" (str file))
     (c.util/ensure-stack-deployable stack-name)
     (apply c.util/eshell
-           (concat ["sam" "deploy" "--region" "ap-northeast-1" "--template-file" (str file) "--stack-name" stack-name
-                    "--capabilities" "CAPABILITY_IAM" "--resolve-s3"
-                    "--no-fail-on-empty-changeset" "--on-failure" "DELETE" "--parameter-overrides"]
+           (concat ["aws" "cloudformation" "deploy" "--region" "ap-northeast-1" "--template-file" (str file) "--stack-name" stack-name
+                    "--capabilities" "CAPABILITY_IAM" "CAPABILITY_AUTO_EXPAND"
+                    "--no-fail-on-empty-changeset" "--parameter-overrides"]
                    (map (fn [[k v]] (str (name k) "=" v))
                         (merge {:Env (:env param) :Prefix (:prefix param)} overrides))))))
 
