@@ -263,11 +263,11 @@ Full-file `cljfmt check` also reports pre-existing formatting in the CLI's closi
 `deploy all` form and the original Sanplan client's logout URLs; these legacy
 forms are left unchanged. The new Sanlang module and test files pass formatting.
 
-## Approved rollout only — NOT RUN
+## Approved rollout only
 
 **Stop here unless Papa has approved the target environment, costs, artifact
 versions and the shared Cognito change set. The commands below call AWS, push
-images or deploy resources and were not executed.** Run infrastructure commands
+images or deploy resources. They were run for dev; prd is not deployed.** Run infrastructure commands
 from this repository. Use the matching account/profile and region throughout:
 
 ```bash
