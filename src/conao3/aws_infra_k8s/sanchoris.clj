@@ -426,7 +426,8 @@
                    [(keyword (:tableNameEnv table)) {:Ref (table-id table)}]))
     :public-url {:SANCHORIS_PUBLIC_URL (public-url)}
     :cognito {:COGNITO_USER_POOL_ID (import-value "UserPool")
-              :COGNITO_CLIENT_ID (import-value "SanchorisUserPoolClient")}
+              :COGNITO_CLIENT_ID (import-value "SanchorisUserPoolClient")
+              :COGNITO_DOMAIN (import-value "UserPoolDomain")}
     ;; カスタムドメインがあるとき、Cloudflare の IPv4 からだけ受ける (リージョナルのエンドポイントは IPv4 だけ)
     :allowed-sources {:SANCHORIS_ALLOWED_SOURCES
                       {"Fn::If" ["UseApiDomains" (str/join "," (:ipv4 (edn/read-string (slurp (io/resource "cloudflare-ips.edn"))))) ""]}}
