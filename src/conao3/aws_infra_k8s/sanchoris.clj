@@ -45,7 +45,7 @@
   [{:id "Api" :name "api" :code "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
-    :grants [:tables :docs :records :connections]}
+    :grants [:tables :account-list :docs :records :connections]}
    {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
@@ -464,6 +464,9 @@
   [grant table-spec]
   (case grant
     :tables (table-statements table-spec)
+    :account-list [{:Effect "Allow"
+                    :Action ["dynamodb:Scan"]
+                    :Resource (get-att :MainTable :Arn)}]
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
     :connections [{:Effect "Allow"
@@ -872,11 +875,13 @@
   []
   (let [dir (fs/absolutize (or (System/getenv "SANCHORIS_DIR")
                                (fs/expand-home "~/ghq/github.com/sancode-org/sanchoris")))
-        tables-file (fs/path dir "infra" "tables.json")]
+        tables-file (fs/path dir "infra" "tables.json")
+        code-dir (or (System/getenv "SANCHORIS_LAMBDA_DIR")
+                     (str (fs/path dir "target" "lambda")))]
     (when-not (fs/exists? tables-file)
       (throw (ex-info (format "table definitions not found: %s" tables-file) {:file (str tables-file)})))
     {:table-spec (read-tables tables-file)
-     :code-dir (str (fs/path dir "target" "lambda"))}))
+     :code-dir (str (fs/absolutize code-dir))}))
 
 (defmacro ^:private timed [step & body]
   `(let [t0# (System/nanoTime)
