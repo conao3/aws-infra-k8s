@@ -448,8 +448,8 @@
        :UPLOADS_BUCKET {:Ref :UploadsBucket}}
       (role-model-env :SessionModel :DebriefModel))}
     :Events
-    {:Jobs {:Type "SNS"
-            :Properties {:Topic {:Ref :JobsTopic}}}}}})
+    {:JobsNotification {:Type "SNS"
+                        :Properties {:Topic {:Ref :JobsTopic}}}}}})
 
 ;; --- API Gateway (REST API) ---
 
