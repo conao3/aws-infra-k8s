@@ -7,8 +7,8 @@ The `sanrecap` module builds the backend of [sanrecap](https://github.com/sancod
 | Group | Resources |
 |-------|-----------|
 | Entry | API Gateway REST API (stage `prod`, access logs, throttling) with a Cognito authorizer; API Gateway account settings (role for access logs). Optional (`EnableWaf=true`): WAFv2 web ACL with a per-IP rate limit and `AWSManagedRulesCommonRuleSet` (`SizeRestrictions_BODY` set to Count) |
-| Compute | API Lambda (Hono monolith, 29 s) and worker Lambda (120 s, SQS event source, max concurrency 5) |
-| Async jobs | SNS topic, SQS queue (visibility timeout 720 s = 6 x the worker timeout) and DLQ, DynamoDB `jobs` table (TTL `expiresAt`, key `userId` + `jobId`) |
+| Compute | API Lambda (Hono monolith, 29 s) and worker Lambda (120 s, SNS trigger, reserved concurrency 5) |
+| Async jobs | SNS topic and SQS async failure destination (up to 2 retries, maximum event age 1 hour), DynamoDB `jobs` table (TTL `expiresAt`, key `userId` + `jobId`) |
 | Users | DynamoDB `users` table (key: lowercase `email`; attributes `userId`, `plan`). The API creates a row on the first login (conditional `PutItem`); the billing Lambda updates `plan` |
 | Usage | DynamoDB `usage` table (key `userId` + `sk`): `videos#<period>` counts videos (`lifetime` for free, `YYYY-MM` for paid), `session#<job id>` counts the turns, debriefs and speech clips of one interview and expires by TTL (`expiresAt`). The API Lambda has `GetItem` / `PutItem` / `UpdateItem` on it. No content is stored |
 | Clips | DynamoDB `clips` table (key `clipId` = `<videoId>-<startSec>`; attributes `videoId`, `startSec`, `endSec`, `title`, `channel`, `genre`, `level`, `hook`, `createdAt`). The API Lambda has `Scan` / `GetItem` on it (`GET /v1/clips`, env `CLIPS_TABLE`). Written only by the operator's batch. No captions or key points are stored |
@@ -84,6 +84,10 @@ Both Lambdas log in JSON (`LoggingConfig.LogFormat: JSON`), so the application's
 ## Monitoring
 
 The service is small, so monitoring is a daily check by the operator, the same for every san* product: once a day, look at the depth of the DLQs (`<prefix>-sanrecap-jobs-dlq`, and `<prefix>-sanrecap-billing-dlq` when billing is on), the `Errors` and `Throttles` of the Lambdas, and the API's 5XX count, and query the `ERROR` logs in Logs Insights. This daily check is how failures of the stack are noticed.
+
+## Jobs trigger cutover
+
+Pause job submissions during the trigger cutover. Before deploying the SNS trigger, verify that the legacy jobs queue has no visible, in-flight, or delayed messages. The stack update removes that queue and its event source mapping. Use a worker bundle that accepts both SNS and SQS events during the switch. Resume submissions after confirming that the SNS subscription is active, then check a new job through completion. The jobs DLQ receives Lambda async invocation records. To replay a failed SNS job, read `requestPayload.Records[].Sns.Message` and submit that message to the jobs topic if the job is still eligible for processing.
 
 ## Stripe subscription events (optional)
 

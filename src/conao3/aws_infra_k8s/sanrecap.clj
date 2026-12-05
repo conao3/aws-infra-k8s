@@ -17,9 +17,8 @@
 
 ;; API Gateway の統合タイムアウトは 29 秒。API の Lambda はそれ以下にする
 (def api-timeout-sec 29)
-;; コンシューマは LLM を 2 回以上呼ぶ。SQS の可視性タイムアウトはこの 6 倍以上にする
+;; コンシューマは LLM を 2 回以上呼ぶ
 (def worker-timeout-sec 120)
-(def worker-visibility-timeout-sec (* 6 worker-timeout-sec))
 (def stage-name "prod")
 ;; 面接の読み上げ (POST /v1/speech) に使う AI Gateway の音声モデル。SANRECAP_SPEECH_MODEL / SANRECAP_SPEECH_VOICE で上書きできる
 (def default-speech-model "microsoft/mai-voice-2.1-flash")
@@ -147,7 +146,7 @@
                   (sub "${UploadsBucket.Arn}/*")]
        :Condition {:Bool {"aws:SecureTransport" "false"}}}]}}})
 
-;; --- ジョブ (SNS → SQS → コンシューマの Lambda → DynamoDB) ---
+;; --- ジョブ (SNS → コンシューマの Lambda → DynamoDB) ---
 
 (defn resource-jobs-table []
   {:Type "AWS::DynamoDB::Table"
@@ -172,32 +171,6 @@
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
 
-(defn resource-jobs-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "jobs")
-    :VisibilityTimeout worker-visibility-timeout-sec
-    ;; ジョブは 1 時間で期限切れになるので、それより古いメッセージは残さない
-    :MessageRetentionPeriod 3600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :JobsDlq :Arn)
-                    :maxReceiveCount 3}}})
-
-(defn resource-jobs-queue-policy []
-  {:Type "AWS::SQS::QueuePolicy"
-   :Properties
-   {:Queues [{:Ref :JobsQueue}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement
-     [{:Sid "AllowJobsTopic"
-       :Effect "Allow"
-       :Principal {:Service "sns.amazonaws.com"}
-       :Action "sqs:SendMessage"
-       :Resource (get-att :JobsQueue :Arn)
-       :Condition {:ArnEquals {"aws:SourceArn" {:Ref :JobsTopic}}}}
-      (secure-transport-deny (get-att :JobsQueue :Arn))]}}})
-
 (defn resource-jobs-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
    :Properties
@@ -205,16 +178,6 @@
     :PolicyDocument
     {:Version "2012-10-17"
      :Statement [(secure-transport-deny (get-att :JobsDlq :Arn))]}}})
-
-(defn resource-jobs-subscription []
-  {:Type "AWS::SNS::Subscription"
-   :DependsOn "JobsQueuePolicy"
-   :Properties
-   {:TopicArn {:Ref :JobsTopic}
-    :Protocol "sqs"
-    :Endpoint (get-att :JobsQueue :Arn)
-    ;; 本文をそのまま SQS に渡す (SNS のエンベロープを付けない)
-    :RawMessageDelivery true}})
 
 ;; --- IAM (最小権限。ロググループは自分のものだけ) ---
 
@@ -279,8 +242,8 @@
      :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
      :Resource (get-att :JobsTable :Arn)}
     {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :JobsQueue :Arn)}
+     :Action "sqs:SendMessage"
+     :Resource (get-att :JobsDlq :Arn)}
     {:Effect "Allow"
      :Action ["s3:GetObject" "s3:DeleteObject"]
      :Resource (uploads-objects-arn)}
@@ -469,6 +432,12 @@
     :CodeUri code-uri
     :Timeout worker-timeout-sec
     :MemorySize 512
+    ;; LLM への同時リクエストの上限
+    :ReservedConcurrentExecutions 5
+    :EventInvokeConfig
+    {:MaximumRetryAttempts 2
+     :MaximumEventAgeInSeconds 3600
+     :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :JobsDlq :Arn)}}}
     :Role (get-att :WorkerFunctionRole :Arn)
     :Environment
     {:Variables
@@ -479,12 +448,8 @@
        :UPLOADS_BUCKET {:Ref :UploadsBucket}}
       (role-model-env :SessionModel :DebriefModel))}
     :Events
-    {:Jobs {:Type "SQS"
-            :Properties {:Queue (get-att :JobsQueue :Arn)
-                         :BatchSize 1
-                         :FunctionResponseTypes ["ReportBatchItemFailures"]
-                         ;; LLM への同時リクエストの上限
-                         :ScalingConfig {:MaximumConcurrency 5}}}}}})
+    {:Jobs {:Type "SNS"
+            :Properties {:Topic {:Ref :JobsTopic}}}}}})
 
 ;; --- API Gateway (REST API) ---
 
@@ -672,10 +637,7 @@
      :JobsTable (resource-jobs-table)
      :JobsTopic (resource-jobs-topic)
      :JobsDlq (resource-jobs-dlq)
-     :JobsQueue (resource-jobs-queue)
-     :JobsQueuePolicy (resource-jobs-queue-policy)
      :JobsDlqPolicy (resource-jobs-dlq-policy)
-     :JobsSubscription (resource-jobs-subscription)
 
      :ApiFunctionRole (resource-api-function-role)
      :WorkerFunctionRole (resource-worker-function-role)
