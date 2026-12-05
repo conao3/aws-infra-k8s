@@ -332,7 +332,7 @@
    :Properties
    {:RepositoryName (prefix-name "workspace")
     :ImageScanningConfiguration {:ScanOnPush true}
-    :LifecyclePolicy (repository-lifecycle-policy (* 3 (count workspace-architectures)))}})
+    :LifecyclePolicy (repository-lifecycle-policy (count workspace-architectures))}})
 
 (defn resource-cluster []
   {:Type "AWS::ECS::Cluster"

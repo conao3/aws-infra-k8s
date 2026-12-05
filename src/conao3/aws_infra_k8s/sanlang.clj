@@ -23,6 +23,16 @@
 (defn- named [suffix] (sub (str "${Prefix}-sanlang-" suffix)))
 (defn- imported [suffix] {"Fn::ImportValue" (sub (str "${Prefix}-" suffix))})
 
+(defn- repository-lifecycle-policy []
+  {:LifecyclePolicyText
+   (json/generate-string
+    {:rules [{:rulePriority 1
+              :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+              :action {:type "expire"}}
+             {:rulePriority 2
+              :selection {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 2}
+              :action {:type "expire"}}]})})
+
 (defn repository-cfn [_param]
   (a.cfn/template
    {:Parameters (a.cfn/list-string-parameters [:Env :Prefix])
@@ -31,6 +41,7 @@
      (-> (c.ecr/resource-ecr-repository "sanlang-translate")
          (assoc :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain")
          (assoc-in [:Properties :ImageTagMutability] "IMMUTABLE")
+         (assoc-in [:Properties :LifecyclePolicy] (repository-lifecycle-policy))
          (assoc-in [:Properties :RepositoryPolicyText]
                    {:Version "2012-10-17"
                     :Statement [{:Sid "LambdaImagePull"

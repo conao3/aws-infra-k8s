@@ -202,7 +202,9 @@
     (is (= {"Fn::Sub" "${Prefix}-sanlang-translate"} (:RepositoryName repository)))
     (is (true? (get-in repository [:ImageScanningConfiguration :ScanOnPush])))
     (is (= "IMMUTABLE" (:ImageTagMutability repository)))
-    (is (= 10 (get-in lifecycle [:rules 0 :selection :countNumber])))
+    (is (= [{:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+            {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 2}]
+           (mapv :selection (:rules lifecycle))))
     (is (= "Retain" (get-in template [:Resources :Repository :DeletionPolicy])))
     (is (= ["ecr:BatchGetImage" "ecr:GetDownloadUrlForLayer"]
            (get-in repository [:RepositoryPolicyText :Statement 0 :Action])))))
