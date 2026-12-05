@@ -567,7 +567,7 @@
     :BisectBatchOnFunctionError true
     :MaximumRetryAttempts 10
     :FunctionResponseTypes ["ReportBatchItemFailures"]
-    :FilterCriteria {:Filters [{:Pattern (json/generate-string {:eventName ["INSERT" "MODIFY"]})}]}
+    :FilterCriteria {:Filters [{:Pattern (json/generate-string {:eventName ["INSERT" "MODIFY" "REMOVE"]})}]}
     :DestinationConfig {:OnFailure {:Destination (get-att :DispatcherDlq :Arn)}}}})
 
 ;; --- API Gateway: HTTP API (画面、webhook、OAuth) ---
@@ -658,7 +658,7 @@
     :Name "thread-token"
     :AuthorizerType "REQUEST"
     :AuthorizerUri (lambda-invocation-uri api-function)
-    :IdentitySource ["route.request.header.Authorization"]}})
+    :IdentitySource []}})
 
 (defn resource-channel-route [route-key]
   {:Type "AWS::ApiGatewayV2::Route"
