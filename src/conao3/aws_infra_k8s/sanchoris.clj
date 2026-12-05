@@ -72,6 +72,17 @@
    ["THREAD_TOKEN_SIGNING_KEY" "thread-token-signing-key"]
    ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]])
 
+(def stripe-secrets
+  [["SANCHORIS_STRIPE_SECRET_KEY" "stripe-secret-key"]
+   ["SANCHORIS_STRIPE_WEBHOOK_SECRET" "stripe-webhook-secret"]
+   ["SANCHORIS_STRIPE_PRICE_PRO" "stripe-price-pro"]
+   ["SANCHORIS_STRIPE_PRICE_MAX" "stripe-price-max"]
+   ["SANCHORIS_STRIPE_PRICE_ULTRA" "stripe-price-ultra"]
+   ["SANCHORIS_STRIPE_PORTAL_CONFIG" "stripe-portal-config"]])
+
+(defn- deployment-secrets [stripe?]
+  (if stripe? (into secrets stripe-secrets) secrets))
+
 ;; EventBridge Scheduler の定期実行 (sanchoris の docs/architecture.md「GitHub」)
 (def rate-schedules
   [["GithubPoll" "github.poll" "rate(5 minutes)"]
@@ -702,18 +713,22 @@
 
 ;; --- テンプレート ---
 
-(defn- function-resources [table-spec code-dir]
+(defn- function-resources [table-spec code-dir stripe?]
   (into {}
         (mapcat (fn [f]
                   [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
                    [(function-role-id f) (resource-function-role f table-spec)]
-                   [(function-id f) (resource-function f table-spec code-dir)]])
+                   [(function-id f) (resource-function
+                                     (cond-> f
+                                       (and stripe? (= api-function (:id f)))
+                                       (update :secrets into (map first stripe-secrets)))
+                                     table-spec code-dir)]])
                 functions)))
 
 (defn- route-id [prefix route-key]
   (keyword (str prefix (str/join (map str/capitalize (re-seq #"[A-Za-z]+" route-key))) "Route")))
 
-(defn cfn [{:keys [table-spec code-dir]}]
+(defn cfn [{:keys [table-spec code-dir stripe?]}]
   (a.cfn/template
    {:Globals {:Function function-globals}
     :Parameters
@@ -724,7 +739,7 @@
       :CertificateArn {:Type "String" :Default ""}
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
-     (into {} (for [[env-name] secrets]
+     (into {} (for [[env-name] (deployment-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
@@ -769,7 +784,7 @@
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
-     (function-resources table-spec code-dir)
+     (function-resources table-spec code-dir stripe?)
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -830,20 +845,27 @@
 
 (defn- secret-values
   "SSM パラメータ `/<prefix>/sanchoris/*` の値を読む。無ければ名前を挙げて止める。"
-  [prefix]
-  (let [names (into {} (for [[env-name ssm-name] secrets]
+  [prefix stripe?]
+  (let [names (into {} (for [[env-name ssm-name] (deployment-secrets stripe?)]
                          [(format "/%s/sanchoris/%s" prefix ssm-name) env-name]))
-        found (->> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters" "--region" "ap-northeast-1" "--with-decryption" "--output" "json" "--names"
-                          (keys names))
-                   :out
-                   (#(json/parse-string % true))
-                   :Parameters
-                   (into {} (map (juxt :Name :Value))))
-        missing (remove found (keys names))]
+        found (into {}
+                    (for [batch (partition-all 10 (keys names))
+                          {:keys [Name Value]} (-> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters"
+                                                          "--region" "ap-northeast-1" "--with-decryption"
+                                                          "--output" "json" "--names" batch)
+                                                   :out
+                                                   (json/parse-string true)
+                                                   :Parameters)]
+                      [Name Value]))
+        missing (filter #(str/blank? (found %)) (keys names))
+        values (update-keys found names)]
     (when (seq missing)
-      (throw (ex-info (str "create the SSM parameters (SecureString) first: " (str/join " " missing))
+      (throw (ex-info (str "set the SSM parameters first: " (str/join " " missing))
                       {:missing missing})))
-    (update-keys found names)))
+    (when (and stripe?
+               (not (re-find #"^(sk|rk)_test_" (values "SANCHORIS_STRIPE_SECRET_KEY"))))
+      (throw (ex-info "sanchoris dev requires a Stripe test API key" {})))
+    values))
 
 (defn template-input
   "sanchoris のリポジトリ (SANCHORIS_DIR、既定 ~/ghq/github.com/sancode-org/sanchoris) の表の定義と Lambda の成果物の場所。"
@@ -882,7 +904,7 @@
   "テンプレートを target/cfn/sanchoris.json に書く。"
   [param]
   (let [file (fs/file "target/cfn/sanchoris.json")
-        input (template-input)
+        input (assoc (template-input) :stripe? (= "dev-k8s" (:prefix param)))
         template (timed "template" (cfn input))]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
@@ -959,5 +981,5 @@
                            :template-file packaged
                            :change-set change-set
                            :parameters (merge (deploy-parameters param)
-                                              (update-keys (secret-values (-> param :prefix)) secret-parameter-id))}))))
+                                              (update-keys (secret-values (:prefix param) (:stripe? input)) secret-parameter-id))}))))
         (println "change set:" change-set)))))

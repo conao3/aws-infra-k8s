@@ -51,6 +51,21 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 4. The API Gateway account setting has a CloudWatch Logs role (the WebSocket stage writes access logs through it). The `sanrecap` stack sets it in dev and prd.
 5. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
 
+## Stripe in dev
+
+The `dev-k8s-sanchoris` API uses a Stripe test environment. Keep the test API key and webhook signing secret in SSM SecureString parameters under `/dev-k8s/sanchoris/`. Keep the test price and Portal configuration IDs in the same Stripe environment as the API key.
+
+| SSM name | API environment variable |
+|---|---|
+| `stripe-secret-key` | `SANCHORIS_STRIPE_SECRET_KEY` |
+| `stripe-webhook-secret` | `SANCHORIS_STRIPE_WEBHOOK_SECRET` |
+| `stripe-price-pro` | `SANCHORIS_STRIPE_PRICE_PRO` |
+| `stripe-price-max` | `SANCHORIS_STRIPE_PRICE_MAX` |
+| `stripe-price-ultra` | `SANCHORIS_STRIPE_PRICE_ULTRA` |
+| `stripe-portal-config` | `SANCHORIS_STRIPE_PORTAL_CONFIG` |
+
+The deploy command accepts only test API keys for this stack. Register the test webhook at `https://dev-sanchoris.sancode.dev/webhooks/stripe` and configure the test Portal to manage the three Sanchoris prices.
+
 ## Deploy
 
 ```bash
