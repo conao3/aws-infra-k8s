@@ -51,6 +51,10 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 4. The API Gateway account setting has a CloudWatch Logs role (the WebSocket stage writes access logs through it). The `sanrecap` stack sets it in dev and prd.
 5. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
 
+## Custom Workspace images in dev
+
+Fargate registers and reuses a derived task definition per base revision and image. The Worker can register these definitions for the two dev Workspace architectures and run them in the dev cluster. The Workspace has no task role. For a private image, push it to the existing dev Workspace ECR repository so its execution role can pull it. Use a distinct tag for each build, or use an image digest. See the application's `infra/workspace/Dockerfile.dev` for a development image.
+
 ## Stripe in dev
 
 The `dev-k8s-sanchoris` API uses a Stripe test environment. Keep the test API key and webhook signing secret in SSM SecureString parameters under `/dev-k8s/sanchoris/`. Keep the test price and Portal configuration IDs in the same Stripe environment as the API key.

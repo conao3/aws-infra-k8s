@@ -495,9 +495,24 @@
                      :Resource (get-att (table-id table) :StreamArn)}))
     :ecs [{:Effect "Allow"
            :Action "ecs:RunTask"
-           :Resource (vec (for [{:keys [family]} workspace-architectures]
-                            (sub (str "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-sanchoris-" family ":*"))))
+           :Resource (into (mapv (fn [{:keys [family]}]
+                                   (sub (str "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-sanchoris-" family ":*")))
+                                 workspace-architectures)
+                           (for [{:keys [family]} workspace-architectures]
+                             {"Fn::If" ["DevWorkspaceImages"
+                                        (sub (str "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-sanchoris-" family "-image-*:*"))
+                                        {:Ref "AWS::NoValue"}]}))
            :Condition {:ArnEquals {"ecs:cluster" (get-att :Cluster :Arn)}}}
+          {"Fn::If" ["DevWorkspaceImages"
+                     {:Effect "Allow" :Action "ecs:DescribeTaskDefinition" :Resource "*"}
+                     {:Ref "AWS::NoValue"}]}
+          {"Fn::If" ["DevWorkspaceImages"
+                     {:Effect "Allow"
+                      :Action "ecs:RegisterTaskDefinition"
+                      :Resource (mapv (fn [{:keys [family]}]
+                                        (sub (str "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-sanchoris-" family "-image-*:*")))
+                                      workspace-architectures)}
+                     {:Ref "AWS::NoValue"}]}
           {:Effect "Allow"
            :Action ["ecs:StopTask" "ecs:DescribeTasks" "ecs:TagResource"]
            :Resource (sub "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task/${Cluster}/*")}
@@ -746,7 +761,8 @@
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
-    {:UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
+    {:DevWorkspaceImages {"Fn::Equals" [{:Ref :Env} "dev"]}
+     :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
 
