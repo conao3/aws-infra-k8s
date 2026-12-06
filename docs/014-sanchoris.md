@@ -13,7 +13,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures and the OAuth states itself |
 | Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs). `$connect` has a REQUEST authorizer (the api Lambda, identity source `route.request.header.Authorization`), whose context carries the User, thread and Workspace of the connection |
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT` and `MODIFY`, batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
-| Workspaces | VPC `10.1.0.0/16` with a public subnet `10.1.0.0/24`; a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` are kept, untagged ones expire after 1 day, and the last 6 `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, user `1000:1000`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
+| Workspaces | VPC `10.1.0.0/16` with a public subnet `10.1.0.0/24`; a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
@@ -85,17 +85,22 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | Parameter | Source |
 |-----------|--------|
 | `ApiDomainName`, `ChannelDomainName`, `CertificateArn` | `<env>-sanchoris.sancode.dev`, `<env>-sanchoris-channel.sancode.dev` (prd without the env) and export `<prefix>-SanchorisCertificateArn`, or `SANCHORIS_CERTIFICATE_ARN`. Without the certificate no custom domain is created |
-| `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The task definitions use `<tag>-arm64` and `<tag>-amd64` |
+| `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
+| `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
 | The secrets | SSM (above), `NoEcho` |
 
-The Workspace images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace.
+The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace.
 
 ```bash
 R=<account>.dkr.ecr.ap-northeast-1.amazonaws.com
 aws ecr get-login-password | docker login --username AWS --password-stdin $R
+docker build --platform linux/arm64 -f infra/workspace/Dockerfile.runtime -t $R/dev-k8s-sanchoris-workspace:runtime-latest-arm64 .
+docker build --platform linux/amd64 -f infra/workspace/Dockerfile.runtime -t $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64 .
 docker build --platform linux/arm64 -f infra/workspace/Dockerfile -t $R/dev-k8s-sanchoris-workspace:latest-arm64 .
 docker build --platform linux/amd64 -f infra/workspace/Dockerfile -t $R/dev-k8s-sanchoris-workspace:latest-amd64 .
+docker push $R/dev-k8s-sanchoris-workspace:runtime-latest-arm64
+docker push $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64
 docker push $R/dev-k8s-sanchoris-workspace:latest-arm64
 docker push $R/dev-k8s-sanchoris-workspace:latest-amd64
 ```

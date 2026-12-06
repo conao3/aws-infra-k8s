@@ -29,6 +29,12 @@
 (def workspace-cpu "1024")
 (def workspace-memory "4096")
 (def workspace-container "workspace")
+(def runtime-init-container "runtime-init")
+(def workspace-volumes
+  [{:name "sanchoris-runtime" :path "/sanchoris-runtime" :workspace-read-only true}
+   {:name "sanchoris-workspace" :path "/workspace" :workspace-read-only false}
+   {:name "sanchoris-skills" :path "/skills" :workspace-read-only false}
+   {:name "sanchoris-state" :path "/sanchoris-state" :workspace-read-only false}])
 ;; Project の Workspace.Architecture ごとのタスク定義 (論理 ID の接尾辞、ファミリーの接尾辞、ECS の CPU アーキテクチャ、イメージのタグの接尾辞)
 (def workspace-architectures
   [{:id "Arm64" :family "workspace-arm64" :cpu-architecture "ARM64" :image-suffix "arm64"}
@@ -329,13 +335,16 @@
   {:LifecyclePolicyText
    (json/generate-string
     {:rules [{:rulePriority 1
-              :selection {:tagStatus "tagged" :tagPatternList ["latest*"] :countType "imageCountMoreThan" :countNumber 1000}
+              :selection {:tagStatus "tagged" :tagPatternList ["latest*" "runtime-latest*"] :countType "imageCountMoreThan" :countNumber 1000}
               :action {:type "expire"}}
              {:rulePriority 2
               :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
               :action {:type "expire"}}
              {:rulePriority 3
-              :selection {:tagStatus "tagged" :tagPrefixList ["src-"] :countType "imageCountMoreThan" :countNumber source-images}
+              :selection {:tagStatus "tagged" :tagPrefixList ["runtime-src-"] :countType "imageCountMoreThan" :countNumber source-images}
+              :action {:type "expire"}}
+             {:rulePriority 4
+              :selection {:tagStatus "tagged" :tagPrefixList ["src-"] :countType "imageCountMoreThan" :countNumber (* 2 source-images)}
               :action {:type "expire"}}]})})
 
 (defn resource-workspace-repository []
@@ -375,7 +384,9 @@
                     :Resource (get-att :WorkspaceRepository :Arn)}]}}]}})
 
 (defn resource-workspace-task-definition
-  "Workspace のタスク定義 (アーキテクチャごとに 1 つ、大きさは同じ)。イメージは `<WorkspaceImageTag>-arm64`、`-amd64`。
+  "Workspace のタスク定義 (アーキテクチャごとに 1 つ、大きさは同じ)。
+   runtime-init が共有ボリュームに最新の sanchoris-agent ランタイム一式を配置して終了し、
+   workspace コンテナが注入された entrypoint で起動する。
    タスクロールとログのドライバーは持たない (agent は制御側と Thread channel でだけ話す)。
    スレッドごとの値 (スレッドの ID、Thread channel の URL、bootstrap のトークン) は worker が RunTask の overrides で渡す。"
   [{:keys [family cpu-architecture image-suffix]}]
@@ -389,13 +400,28 @@
     :EphemeralStorage {:SizeInGiB workspace-ephemeral-storage-gib}
     :RuntimePlatform {:CpuArchitecture cpu-architecture :OperatingSystemFamily "LINUX"}
     :ExecutionRoleArn (get-att :WorkspaceExecutionRole :Arn)
+    :Volumes (mapv (fn [{:keys [name]}] {:Name name}) workspace-volumes)
     :ContainerDefinitions
-    [{:Name workspace-container
+    [{:Name runtime-init-container
+      :Image (sub (str "${WorkspaceRepository.RepositoryUri}:${RuntimeImageTag}-" image-suffix))
+      :Essential false
+      :User "0:0"
+      :LinuxParameters {:Capabilities {:Drop ["ALL"]}}
+      :MountPoints (mapv (fn [{:keys [name path]}]
+                           {:SourceVolume name :ContainerPath path :ReadOnly false})
+                         workspace-volumes)}
+     {:Name workspace-container
       :Image (sub (str "${WorkspaceRepository.RepositoryUri}:${WorkspaceImageTag}-" image-suffix))
       :Essential true
       :User "1000:1000"
+      :WorkingDirectory "/workspace"
+      :EntryPoint ["/sanchoris-runtime/bin/entrypoint"]
       :StopTimeout 120
-      :LinuxParameters {:Capabilities {:Drop ["ALL"]}}}]}})
+      :DependsOn [{:ContainerName runtime-init-container :Condition "COMPLETE"}]
+      :LinuxParameters {:Capabilities {:Drop ["ALL"]}}
+      :MountPoints (mapv (fn [{:keys [name path workspace-read-only]}]
+                           {:SourceVolume name :ContainerPath path :ReadOnly workspace-read-only})
+                         workspace-volumes)}]}})
 
 ;; --- Lambda (IAM、環境変数、関数) ---
 
@@ -756,6 +782,7 @@
       :ChannelDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
       :WorkspaceImageTag {:Type "String" :Default "latest"}
+      :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
       :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
      (into {} (for [[env-name] (deployment-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
@@ -915,6 +942,7 @@
     (cond-> {:Env (-> param :env)
              :Prefix (-> param :prefix)
              :WorkspaceImageTag (or (System/getenv "SANCHORIS_WORKSPACE_IMAGE_TAG") "latest")
+             :RuntimeImageTag (or (System/getenv "SANCHORIS_RUNTIME_IMAGE_TAG") "runtime-latest")
              :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")}
       cert
       (assoc :ApiDomainName (:sanchoris-domain-name param)
