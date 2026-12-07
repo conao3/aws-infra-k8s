@@ -55,9 +55,9 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 
 Fargate registers and reuses a derived task definition per base revision and image. The Worker can register these definitions for the two dev Workspace architectures and run them in the dev cluster. The Workspace has no task role. For a private image, push it to the existing dev Workspace ECR repository so its execution role can pull it. Use a distinct tag for each build, or use an image digest. See the application's `infra/workspace/Dockerfile.dev` for a development image.
 
-## Stripe in dev
+## Stripe
 
-The `dev-k8s-sanchoris` API uses a Stripe test environment. Keep the test API key and webhook signing secret in SSM SecureString parameters under `/dev-k8s/sanchoris/`. Keep the test price and Portal configuration IDs in the same Stripe environment as the API key.
+Both `dev-k8s-sanchoris` and `prd-k8s-sanchoris` APIs integrate with Stripe: `dev` uses a Stripe test environment and `prd` uses Stripe live mode. Keep the API key and webhook signing secret in SSM SecureString parameters under `/<prefix>/sanchoris/`. Keep the price and Portal configuration IDs in the same Stripe environment as the API key.
 
 | SSM name | API environment variable |
 |---|---|
@@ -68,7 +68,7 @@ The `dev-k8s-sanchoris` API uses a Stripe test environment. Keep the test API ke
 | `stripe-price-ultra` | `SANCHORIS_STRIPE_PRICE_ULTRA` |
 | `stripe-portal-config` | `SANCHORIS_STRIPE_PORTAL_CONFIG` |
 
-The deploy command accepts only test API keys for this stack. Register the test webhook at `https://dev-sanchoris.sancode.dev/webhooks/stripe` and configure the test Portal to manage the three Sanchoris prices.
+The deploy command accepts only test API keys (`sk_test_` or `rk_test_`) for `dev-k8s` and only live API keys (`sk_live_` or `rk_live_`) for `prd-k8s`. Register the webhook at `<public URL>/webhooks/stripe` (`https://dev-sanchoris.sancode.dev/webhooks/stripe` in dev, `https://sanchoris.sancode.dev/webhooks/stripe` in prd) and configure the Portal in the matching Stripe environment to manage the three Sanchoris prices.
 
 ## Deploy
 

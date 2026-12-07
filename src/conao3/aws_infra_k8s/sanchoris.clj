@@ -908,9 +908,13 @@
     (when (seq missing)
       (throw (ex-info (str "set the SSM parameters first: " (str/join " " missing))
                       {:missing missing})))
-    (when (and stripe?
-               (not (re-find #"^(sk|rk)_test_" (values "SANCHORIS_STRIPE_SECRET_KEY"))))
-      (throw (ex-info "sanchoris dev requires a Stripe test API key" {})))
+    (when stripe?
+      (case prefix
+        "dev-k8s" (when-not (re-find #"^(sk|rk)_test_" (values "SANCHORIS_STRIPE_SECRET_KEY"))
+                    (throw (ex-info "sanchoris dev requires a Stripe test API key" {})))
+        "prd-k8s" (when-not (re-find #"^(sk|rk)_live_" (values "SANCHORIS_STRIPE_SECRET_KEY"))
+                    (throw (ex-info "sanchoris prd requires a Stripe live API key" {})))
+        (throw (ex-info (str "unsupported prefix for Stripe: " prefix) {:prefix prefix}))))
     values))
 
 (defn template-input
@@ -953,7 +957,7 @@
   "テンプレートを target/cfn/sanchoris.json に書く。"
   [param]
   (let [file (fs/file "target/cfn/sanchoris.json")
-        input (assoc (template-input) :stripe? (= "dev-k8s" (:prefix param)))
+        input (assoc (template-input) :stripe? (boolean (#{"dev-k8s" "prd-k8s"} (:prefix param))))
         template (timed "template" (cfn input))]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
