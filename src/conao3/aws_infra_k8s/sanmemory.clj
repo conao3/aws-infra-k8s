@@ -1,0 +1,533 @@
+(ns conao3.aws-infra-k8s.sanmemory
+  "Serverless AWS stack for sancode-org/sanmemory:
+   - API Gateway HTTP API v2 behind Cloudflare (custom domain <env>-sanmemory.sancode.dev / sanmemory.sancode.dev)
+   - Rust ARM64 Lambda `api` (provided.al2023) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
+   - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
+   - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
+   - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust ARM64 Lambda `billing`
+   Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
+  (:require
+   [babashka.fs :as fs]
+   [cheshire.core :as json]
+   [clojure.java.io :as io]
+   [clojure.string :as str]
+   [conao3.aws-infra-k8s.util :as c.util]
+   [conao3.aws-infra.cfn :as a.cfn]))
+
+(def api-timeout-sec 29)
+(def api-memory-mb 512)
+(def http-integration-timeout-ms 30000)
+(def billing-timeout-sec 30)
+(def billing-memory-mb 256)
+(def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+(def log-retention-days 30)
+(def runtime "provided.al2023")
+
+(def main-item-actions
+  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
+   "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
+
+(def audit-denied-actions
+  ["dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"
+   "dynamodb:PartiQLUpdate" "dynamodb:PartiQLDelete" "dynamodb:DeleteTable"
+   "dynamodb:UpdateTimeToLive"])
+
+;; SSM Standard String parameters under /<prefix>/sanmemory/<name>
+;; [ssm-name env-var #{functions}]
+(def core-parameters
+  [["credential-key" "SANMEMORY_CREDENTIAL_KEY" #{:api :billing}]])
+
+(def stripe-parameters
+  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api}]
+   ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
+   ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
+   ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
+   ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
+   ["stripe-event-source" nil #{}]])
+
+(defn- sub [s] {"Fn::Sub" s})
+(defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
+(defn- prefix-name [suffix] (sub (str "${Prefix}-sanmemory-" suffix)))
+(defn- import-value [export-suffix] {"Fn::ImportValue" (sub (str "${Prefix}-" export-suffix))})
+(defn- ssm-name [prefix name] (format "/%s/sanmemory/%s" prefix name))
+
+(defn- ssm-ref [versions name]
+  (sub (str "{{resolve:ssm:/${Prefix}/sanmemory/" name
+            (when-let [v (get versions name)] (str ":" v))
+            "}}")))
+
+(defn- ssm-env [parameters versions function]
+  (into {}
+        (for [[name env-name functions] parameters
+              :when (and env-name (functions function))]
+          [(keyword env-name) (ssm-ref versions name)])))
+
+(defn- cloudflare-ipv4-csv []
+  (->> (read-string (slurp (io/resource "cloudflare-ips.edn")))
+       :ipv4
+       (str/join ",")))
+
+(defn- secure-transport-deny [action resource-arn]
+  {:Sid "DenyInsecureTransport"
+   :Effect "Deny"
+   :Principal "*"
+   :Action action
+   :Resource resource-arn
+   :Condition {:Bool {"aws:SecureTransport" "false"}}})
+
+(defn resource-log-group [name]
+  {:Type "AWS::Logs::LogGroup"
+   :Properties {:LogGroupName name
+                :RetentionInDays log-retention-days}})
+
+(defn resource-main-table []
+  {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
+   :Properties
+   {:TableName (prefix-name "main")
+    :BillingMode "PAY_PER_REQUEST"
+    :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
+                           {:AttributeName "sk" :AttributeType "S"}
+                           {:AttributeName "gsi1pk" :AttributeType "S"}
+                           {:AttributeName "gsi1sk" :AttributeType "S"}
+                           {:AttributeName "gsi2pk" :AttributeType "S"}
+                           {:AttributeName "gsi2sk" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
+                {:AttributeName "sk" :KeyType "RANGE"}]
+    :GlobalSecondaryIndexes
+    [{:IndexName "gsi1"
+      :KeySchema [{:AttributeName "gsi1pk" :KeyType "HASH"}
+                  {:AttributeName "gsi1sk" :KeyType "RANGE"}]
+      :Projection {:ProjectionType "ALL"}}
+     {:IndexName "gsi2"
+      :KeySchema [{:AttributeName "gsi2pk" :KeyType "HASH"}
+                  {:AttributeName "gsi2sk" :KeyType "RANGE"}]
+      :Projection {:ProjectionType "ALL"}}]
+    :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled true}
+    :StreamSpecification {:StreamViewType "NEW_IMAGE"}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
+    :SSESpecification {:SSEEnabled true}}})
+
+(defn resource-audit-table []
+  {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
+   :Properties
+   {:TableName (prefix-name "audit")
+    :BillingMode "PAY_PER_REQUEST"
+    :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
+                           {:AttributeName "sk" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
+                {:AttributeName "sk" :KeyType "RANGE"}]
+    :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
+    :SSESpecification {:SSEEnabled true}}})
+
+(defn resource-data-bucket []
+  {:Type "AWS::S3::Bucket"
+   :Properties
+   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+                                     :BlockPublicPolicy true
+                                     :IgnorePublicAcls true
+                                     :RestrictPublicBuckets true}
+    :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
+    :BucketEncryption {:ServerSideEncryptionConfiguration
+                       [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
+    :LifecycleConfiguration
+    {:Rules [{:Id "abort-incomplete-uploads"
+              :Status "Enabled"
+              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}]}}})
+
+(defn resource-data-bucket-policy []
+  {:Type "AWS::S3::BucketPolicy"
+   :Properties
+   {:Bucket {:Ref :DataBucket}
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "s3:*" [(get-att :DataBucket :Arn)
+                                                (sub "${DataBucket.Arn}/*")])]}}})
+
+(defn resource-billing-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "billing-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-billing-queue []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "billing")
+    :VisibilityTimeout billing-visibility-timeout-sec
+    :MessageRetentionPeriod 345600
+    :SqsManagedSseEnabled false
+    :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
+                    :maxReceiveCount 5}}})
+
+(defn resource-stripe-event-bus []
+  {:Type "AWS::Events::EventBus"
+   :Properties
+   {:Name {:Ref :StripeEventSourceName}
+    :EventSourceName {:Ref :StripeEventSourceName}}})
+
+(defn resource-stripe-rule []
+  {:Type "AWS::Events::Rule"
+   :Properties
+   {:Name (prefix-name "stripe")
+    :EventBusName {:Ref :StripeEventBus}
+    :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
+    :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}})
+
+(defn resource-billing-queue-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :BillingQueue}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement
+     [{:Sid "AllowStripeRule"
+       :Effect "Allow"
+       :Principal {:Service "events.amazonaws.com"}
+       :Action "sqs:SendMessage"
+       :Resource (get-att :BillingQueue :Arn)
+       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+      (secure-transport-deny "sqs:*" (get-att :BillingQueue :Arn))]}}})
+
+(defn- lambda-assume-role []
+  {:Version "2012-10-17"
+   :Statement [{:Effect "Allow"
+                :Principal {:Service "lambda.amazonaws.com"}
+                :Action "sts:AssumeRole"}]})
+
+(defn resource-api-role []
+  {:Type "AWS::IAM::Role"
+   :Properties
+   {:RoleName (prefix-name "api-role")
+    :AssumeRolePolicyDocument (lambda-assume-role)
+    :Policies
+    [{:PolicyName "sanmemory-api"
+      :PolicyDocument
+      {:Version "2012-10-17"
+       :Statement
+       [{:Effect "Allow"
+         :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
+         :Resource (sub "${ApiLogGroup.Arn}:*")}
+        {:Effect "Allow"
+         :Action main-item-actions
+         :Resource [(get-att :MainTable :Arn)
+                    (sub "${MainTable.Arn}/index/*")]}
+        {:Effect "Allow"
+         :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:Query"]
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Deny"
+         :Action audit-denied-actions
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Allow"
+         :Action ["s3:GetObject" "s3:PutObject" "s3:DeleteObject"]
+         :Resource (sub "${DataBucket.Arn}/*")}
+        {:Effect "Allow"
+         :Action ["s3:ListBucket"]
+         :Resource (get-att :DataBucket :Arn)}]}}]}})
+
+(defn resource-billing-role []
+  {:Type "AWS::IAM::Role"
+   :Properties
+   {:RoleName (prefix-name "billing-role")
+    :AssumeRolePolicyDocument (lambda-assume-role)
+    :Policies
+    [{:PolicyName "sanmemory-billing"
+      :PolicyDocument
+      {:Version "2012-10-17"
+       :Statement
+       [{:Effect "Allow"
+         :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
+         :Resource (sub "${BillingLogGroup.Arn}:*")}
+        {:Effect "Allow"
+         :Action main-item-actions
+         :Resource [(get-att :MainTable :Arn)
+                    (sub "${MainTable.Arn}/index/*")]}
+        {:Effect "Allow"
+         :Action ["dynamodb:PutItem"]
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Deny"
+         :Action audit-denied-actions
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Allow"
+         :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
+         :Resource (get-att :BillingQueue :Arn)}]}}]}})
+
+(defn- public-url []
+  {"Fn::If" ["UseApiDomain"
+             (sub "https://${ApiDomainName}")
+             (get-att :HttpApi :ApiEndpoint)]})
+
+(defn resource-api-function [api-code-uri stripe? versions]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["ApiLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "api")
+    :Runtime runtime
+    :Architectures ["arm64"]
+    :Handler "bootstrap"
+    :CodeUri api-code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout api-timeout-sec
+    :MemorySize api-memory-mb
+    :Role (get-att :ApiFunctionRole :Arn)
+    :Environment
+    {:Variables
+     (merge
+      {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
+       :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
+       :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}
+       :SANMEMORY_COGNITO_ISSUER
+       {"Fn::Sub" ["https://cognito-idp.${AWS::Region}.amazonaws.com/${PoolId}"
+                   {:PoolId (import-value "UserPool")}]}
+       :SANMEMORY_COGNITO_CLIENT_ID (import-value "SanmemoryUserPoolClient")
+       :SANMEMORY_COGNITO_DOMAIN (import-value "UserPoolDomain")
+       :SANMEMORY_PUBLIC_URL (public-url)
+       :SANMEMORY_ALLOWED_SOURCES
+       {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
+      (ssm-env core-parameters versions :api)
+      (when stripe? (ssm-env stripe-parameters versions :api)))}}})
+
+(defn resource-billing-function [billing-code-uri versions]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["BillingLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "billing")
+    :Runtime runtime
+    :Architectures ["arm64"]
+    :Handler "bootstrap"
+    :CodeUri billing-code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout billing-timeout-sec
+    :MemorySize billing-memory-mb
+    :Role (get-att :BillingFunctionRole :Arn)
+    :Environment
+    {:Variables
+     (merge
+      {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
+       :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
+       :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}
+       :SANMEMORY_BILLING_QUEUE_URL {:Ref :BillingQueue}
+       :SANMEMORY_PUBLIC_URL (public-url)}
+      (ssm-env core-parameters versions :billing)
+      (ssm-env stripe-parameters versions :billing))}
+    :Events
+    {:Drain {:Type "Schedule"
+             :Properties {:Schedule "rate(5 minutes)"
+                          :Name (prefix-name "billing-drain")
+                          :Description "Drains Stripe billing SQS queue on a 5-minute timer to avoid empty-queue polling charges."
+                          :Enabled true}}}}})
+
+(defn resource-http-api []
+  {:Type "AWS::ApiGatewayV2::Api"
+   :Properties
+   {:Name (prefix-name "http")
+    :ProtocolType "HTTP"
+    :DisableExecuteApiEndpoint {"Fn::If" ["UseApiDomain" true false]}}})
+
+(defn resource-http-integration []
+  {:Type "AWS::ApiGatewayV2::Integration"
+   :Properties
+   {:ApiId {:Ref :HttpApi}
+    :IntegrationType "AWS_PROXY"
+    :IntegrationUri (get-att :ApiFunction :Arn)
+    :PayloadFormatVersion "2.0"
+    :TimeoutInMillis http-integration-timeout-ms}})
+
+(defn resource-http-route []
+  {:Type "AWS::ApiGatewayV2::Route"
+   :Properties
+   {:ApiId {:Ref :HttpApi}
+    :RouteKey "$default"
+    :Target (sub "integrations/${HttpIntegration}")
+    :AuthorizationType "NONE"}})
+
+(defn resource-http-stage []
+  {:Type "AWS::ApiGatewayV2::Stage"
+   :Properties
+   {:ApiId {:Ref :HttpApi}
+    :StageName "$default"
+    :AutoDeploy true
+    :DefaultRouteSettings {:ThrottlingRateLimit 20
+                           :ThrottlingBurstLimit 40}
+    :AccessLogSettings
+    {:DestinationArn (get-att :HttpAccessLogGroup :Arn)
+     :Format (json/generate-string
+              {:requestId "$context.requestId"
+               :requestTime "$context.requestTime"
+               :ip "$context.identity.sourceIp"
+               :httpMethod "$context.httpMethod"
+               :path "$context.path"
+               :status "$context.status"
+               :responseLength "$context.responseLength"
+               :latency "$context.responseLatency"
+               :integrationError "$context.integrationErrorMessage"
+               :userAgent "$context.identity.userAgent"})}}})
+
+(defn resource-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
+   :Properties
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :ApiFunction}
+    :Principal "apigateway.amazonaws.com"
+    :SourceArn (sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*")}})
+
+(defn resource-domain-name []
+  {:Type "AWS::ApiGatewayV2::DomainName"
+   :Condition "UseApiDomain"
+   :Properties
+   {:DomainName {:Ref :ApiDomainName}
+    :DomainNameConfigurations [{:CertificateArn {:Ref :CertificateArn}
+                                :EndpointType "REGIONAL"
+                                :SecurityPolicy "TLS_1_2"}]}})
+
+(defn resource-api-mapping []
+  {:Type "AWS::ApiGatewayV2::ApiMapping"
+   :Condition "UseApiDomain"
+   :DependsOn ["HttpStage" "ApiDomainNameResource"]
+   :Properties
+   {:ApiId {:Ref :HttpApi}
+    :DomainName {:Ref :ApiDomainName}
+    :Stage "$default"}})
+
+(defn cfn [{:keys [api-code-uri billing-code-uri stripe? ssm-versions]}]
+  (a.cfn/template
+   {:Parameters
+    (merge
+     (a.cfn/list-string-parameters [:Env :Prefix :ApiDomainName])
+     {:CertificateArn {:Type "String" :Default ""}}
+     (when stripe?
+       {:StripeEventSourceName {:Type "String"}}))
+
+    :Conditions
+    {:UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}}
+
+    :Resources
+    (merge
+     {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-api"))
+      :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanmemory-http-access"))
+      :MainTable (resource-main-table)
+      :AuditTable (resource-audit-table)
+      :DataBucket (resource-data-bucket)
+      :DataBucketPolicy (resource-data-bucket-policy)
+      :ApiFunctionRole (resource-api-role)
+      :ApiFunction (resource-api-function api-code-uri stripe? ssm-versions)
+      :HttpApi (resource-http-api)
+      :HttpIntegration (resource-http-integration)
+      :HttpRoute (resource-http-route)
+      :HttpStage (resource-http-stage)
+      :ApiInvokePermission (resource-invoke-permission)
+      :ApiDomainNameResource (resource-domain-name)
+      :ApiMapping (resource-api-mapping)}
+     (when stripe?
+       {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-billing"))
+        :BillingDlq (resource-billing-dlq)
+        :BillingQueue (resource-billing-queue)
+        :StripeEventBus (resource-stripe-event-bus)
+        :StripeRule (resource-stripe-rule)
+        :BillingQueuePolicy (resource-billing-queue-policy)
+        :BillingFunctionRole (resource-billing-role)
+        :BillingFunction (resource-billing-function billing-code-uri ssm-versions)}))
+
+    :Outputs
+    (merge
+     (a.cfn/list-outputs
+      {:SanmemoryApiEndpoint (get-att :HttpApi :ApiEndpoint)
+       :SanmemoryMainTable {:Ref :MainTable}
+       :SanmemoryAuditTable {:Ref :AuditTable}
+       :SanmemoryDataBucket {:Ref :DataBucket}})
+     {:SanmemoryApiDomainTarget
+      {:Condition "UseApiDomain"
+       :Value (get-att :ApiDomainNameResource :RegionalDomainName)
+       :Export {:Name (sub "${Prefix}-SanmemoryApiDomainTarget")}}}
+     (when stripe?
+       (a.cfn/list-outputs
+        {:SanmemoryBillingDlqUrl {:Ref :BillingDlq}})))}))
+
+(defn template [_param]
+  (let [with-stripe (fs/file "target/cfn/sanmemory.json")
+        without-stripe (fs/file "target/cfn/sanmemory-without-stripe.json")]
+    (fs/create-dirs (fs/parent with-stripe))
+    (doseq [[file stripe?] [[with-stripe true] [without-stripe false]]]
+      (c.util/eprintln (format "Write: %s" (fs/path file)))
+      (with-open [w (io/writer file)]
+        (json/generate-stream
+         (cfn {:api-code-uri "placeholder/api.zip"
+               :billing-code-uri "placeholder/billing.zip"
+               :stripe? stripe?
+               :ssm-versions {}})
+         w)))))
+
+(defn- fetch-ssm-group [prefix params]
+  (let [names (mapv (fn [[n]] (ssm-name prefix n)) params)
+        out (-> (apply c.util/eshell {:out :string}
+                       "aws" "ssm" "get-parameters" "--names" names)
+                :out
+                (json/parse-string keyword))
+        found (:Parameters out)]
+    (when (= (count found) (count params))
+      {:versions (into {} (map (fn [p] [(last (str/split (:Name p) #"/")) (:Version p)]) found))
+       :values (into {} (map (fn [p] [(last (str/split (:Name p) #"/")) (:Value p)]) found))})))
+
+(defn- find-certificate-arn [prefix]
+  (or (System/getenv "SANMEMORY_CERTIFICATE_ARN")
+      (let [exports (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports")
+                        :out
+                        (json/parse-string keyword)
+                        :Exports)
+            export-name (str prefix "-SanmemoryCertificateArn")]
+        (some #(when (= (:Name %) export-name) (:Value %)) exports))
+      ""))
+
+(defn deploy [param]
+  (let [prefix (:prefix param)
+        stack-name (str prefix "-sanmemory")
+        dist-root (or (System/getenv "SANMEMORY_LAMBDA_DIR")
+                      (str (System/getProperty "user.home")
+                           "/ghq/github.com/sancode-org/sanmemory/target/lambda"))
+        api-zip (fs/file dist-root "sanmemory-api" "bootstrap.zip")
+        billing-zip (fs/file dist-root "sanmemory-billing" "bootstrap.zip")
+        _ (when-not (fs/exists? api-zip)
+            (throw (ex-info "Missing sanmemory-api bootstrap.zip" {:path (str api-zip)})))
+        _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanmemory/" prefix))
+        core-ssm (or (fetch-ssm-group prefix core-parameters)
+                     (throw (ex-info "Missing /<prefix>/sanmemory/credential-key in SSM" {:prefix prefix})))
+        stripe-ssm (fetch-ssm-group prefix stripe-parameters)
+        stripe? (boolean stripe-ssm)
+        _ (when (and stripe? (not (fs/exists? billing-zip)))
+            (throw (ex-info "Missing sanmemory-billing bootstrap.zip" {:path (str billing-zip)})))
+        versions (merge (:versions core-ssm) (:versions stripe-ssm))
+        cert-arn (find-certificate-arn prefix)
+        file (fs/file "target/cfn/sanmemory.json")]
+    (fs/create-dirs (fs/parent file))
+    (with-open [w (io/writer file)]
+      (json/generate-stream
+       (cfn {:api-code-uri (str api-zip)
+             :billing-code-uri (str billing-zip)
+             :stripe? stripe?
+             :ssm-versions versions})
+       w))
+    (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
+    (c.util/ensure-stack-deployable stack-name)
+    (let [overrides (cond-> {:Env (:env param)
+                             :Prefix prefix
+                             :ApiDomainName (:sanmemory-domain-name param)
+                             :CertificateArn cert-arn}
+                      stripe? (assoc :StripeEventSourceName (get-in stripe-ssm [:values "stripe-event-source"])))]
+      (c.util/eshell "sam" "deploy"
+                     "--template-file" (str (fs/path file))
+                     "--stack-name" stack-name
+                     "--capabilities" "CAPABILITY_NAMED_IAM"
+                     "--resolve-s3"
+                     "--no-fail-on-empty-changeset"
+                     "--on-failure" "DELETE"
+                     "--parameter-overrides"
+                     (->> overrides
+                          (map (fn [[k v]] (format "%s=\"%s\"" (name k) v)))
+                          (str/join " "))))))

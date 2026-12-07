@@ -24,7 +24,8 @@
    [conao3.aws-infra-k8s.sanchoris :as c.sanchoris]
    [conao3.aws-infra-k8s.sanfreceipt :as c.sanfreceipt]
    [conao3.aws-infra-k8s.sanimmerse :as c.sanimmerse]
-   [conao3.aws-infra-k8s.sanlang :as c.sanlang])
+   [conao3.aws-infra-k8s.sanlang :as c.sanlang]
+   [conao3.aws-infra-k8s.sanmemory :as c.sanmemory])
   (:gen-class))
 
 (defn parse-args [args]
@@ -44,7 +45,8 @@
                    "sanchoris" (c.sanchoris/template param)
                    "sanfreceipt" (c.sanfreceipt/template param)
                    "sanimmerse" (c.sanimmerse/template param)
-                   "sanlang" (c.sanlang/template param))
+                   "sanlang" (c.sanlang/template param)
+                   "sanmemory" (c.sanmemory/template param))
       "deploy" (let [target (first rest-args)
                      parsed-args (parse-args (rest rest-args))
                      param (merge param parsed-args)]
@@ -81,6 +83,7 @@
                    "sanfreceipt-certificate" (c.certificate/deploy-sanfreceipt param)
                    "sanimmerse-certificate" (c.certificate/deploy-sanimmerse param)
                    "sanlang-certificate" (c.certificate/deploy-sanlang param)
+                   "sanmemory-certificate" (c.certificate/deploy-sanmemory param)
 
                    ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + SNS/SQS/DynamoDB)。`all` には含めない
                    "sanrecap" (c.sanrecap/deploy param)
@@ -94,6 +97,8 @@
                    "sanimmerse-agent-upload" (c.sanimmerse/deploy-agent-upload param)
                    "sanlang-repository" (c.sanlang/deploy-repository param)
                    "sanlang" (c.sanlang/deploy param)
+                   ;; k8s に載せない (API Gateway HTTP API + Rust Lambda + DynamoDB main/audit + S3 + Stripe SQS)
+                   "sanmemory" (c.sanmemory/deploy param)
                    "all" (do
                            (run ["deploy" "network"] param)
                            (run ["deploy" "routing"] param)
@@ -126,6 +131,7 @@
         sanchoris-channel-domain (if (= env "prd") "sanchoris-channel.sancode.dev" (format "%s-sanchoris-channel.sancode.dev" env))
         sanfreceipt-domain (if (= env "prd") "sanfreceipt.sancode.dev" (format "%s-sanfreceipt.sancode.dev" env))
         sanimmerse-domain (if (= env "prd") "sanimmerse.sancode.dev" (format "%s-sanimmerse.sancode.dev" env))
+        sanmemory-domain (if (= env "prd") "sanmemory.sancode.dev" (format "%s-sanmemory.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
                       ["admin" "n8n"]
@@ -138,6 +144,7 @@
                :sanchoris-channel-domain-name sanchoris-channel-domain
                :sanfreceipt-domain-name sanfreceipt-domain
                :sanimmerse-domain-name sanimmerse-domain
+               :sanmemory-domain-name sanmemory-domain
                :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
                :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
                                        (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))

@@ -221,6 +221,35 @@
     [{:ClientId {:Ref :UserPoolClient}
       :ProviderName {"Fn::GetAtt" [:UserPool :ProviderName]}}]}})
 
+(defn- sanmemory-urls [path]
+  {"Fn::If" ["IsPrd"
+             [(str "https://sanmemory.sancode.dev" path)]
+             [(str "http://localhost:5173" path)
+              {"Fn::Sub" (str "https://${Env}-sanmemory.sancode.dev" path)}]]})
+
+(defn resource-user-pool-client-sanmemory
+  "sanmemory Web Console client (Authorization Code + PKCE, Google IdP only)."
+  []
+  {:Type "AWS::Cognito::UserPoolClient"
+   :DependsOn ["UserPoolIdentityProviderGoogle"]
+   :Properties
+   {:ClientName (a.cfn/prefix "user-pool-client-sanmemory")
+    :UserPoolId {:Ref :UserPool}
+    :GenerateSecret false
+    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :PreventUserExistenceErrors "ENABLED"
+    :EnableTokenRevocation true
+    :CallbackURLs (sanmemory-urls "/auth/callback")
+    :LogoutURLs (sanmemory-urls "/login")
+    :AllowedOAuthFlows ["code"]
+    :AllowedOAuthScopes ["email" "openid" "profile"]
+    :AllowedOAuthFlowsUserPoolClient true
+    :SupportedIdentityProviders ["Google"]
+    :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
+    :IdTokenValidity 60
+    :AccessTokenValidity 60
+    :RefreshTokenValidity 30}})
+
 (defn resource-identity-pool-role-authenticated []
   {:Type "AWS::IAM::Role"
    :Properties
@@ -283,6 +312,7 @@
      :UserPoolClientSanchoris (resource-user-pool-client-sanchoris)
      :UserPoolClientSanimmerse (resource-user-pool-client-sanimmerse)
      :UserPoolClientSanlang (resource-user-pool-client-sanlang)
+     :UserPoolClientSanmemory (resource-user-pool-client-sanmemory)
      :IdentityPool (resource-identity-pool)
      :IdentityPoolRoleAuthenticated (resource-identity-pool-role-authenticated)
      :IdentityPoolRoleUnauthenticated (resource-identity-pool-role-unauthenticated)
@@ -299,6 +329,7 @@
       :SanchorisUserPoolClient {:Ref :UserPoolClientSanchoris}
       :SanimmerseUserPoolClient {:Ref :UserPoolClientSanimmerse}
       :SanlangUserPoolClient {:Ref :UserPoolClientSanlang}
+      :SanmemoryUserPoolClient {:Ref :UserPoolClientSanmemory}
       :IdentityPool {:Ref :IdentityPool}})}))
 
 (defn- certificate-arn [param]
