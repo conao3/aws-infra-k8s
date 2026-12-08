@@ -223,14 +223,16 @@
     [{:ClientId {:Ref :UserPoolClient}
       :ProviderName {"Fn::GetAtt" [:UserPool :ProviderName]}}]}})
 
-(defn- sanmemory-urls [path]
+(defn- sanmemory-urls [path app-url]
   {"Fn::If" ["IsPrd"
-             [(str "https://sanmemory.sancode.dev" path)]
+             [(str "https://sanmemory.sancode.dev" path)
+              app-url]
              [(str "http://localhost:5173" path)
-              {"Fn::Sub" (str "https://${Env}-sanmemory.sancode.dev" path)}]]})
+              {"Fn::Sub" (str "https://${Env}-sanmemory.sancode.dev" path)}
+              app-url]]})
 
 (defn resource-user-pool-client-sanmemory
-  "sanmemory Web Console client (Authorization Code + PKCE, Google IdP only)."
+  "sanmemory Web Console and iOS app client (Authorization Code + PKCE, Google IdP only)."
   []
   {:Type "AWS::Cognito::UserPoolClient"
    :DependsOn ["UserPoolIdentityProviderGoogle"]
@@ -241,8 +243,8 @@
     :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
     :PreventUserExistenceErrors "ENABLED"
     :EnableTokenRevocation true
-    :CallbackURLs (sanmemory-urls "/auth/callback")
-    :LogoutURLs (sanmemory-urls "/login")
+    :CallbackURLs (sanmemory-urls "/auth/callback" "sanmemory://auth")
+    :LogoutURLs (sanmemory-urls "/login" "sanmemory://logout")
     :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
