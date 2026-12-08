@@ -1,7 +1,7 @@
 # Sanlang optional server inference
 
-The dev stacks `dev-k8s-sanlang`, `dev-k8s-sanlang-certificate` and
-`dev-k8s-sanlang-repository` are deployed; prd is not. All AWS commands, image
+The dev and prd stacks (`{dev,prd}-k8s-sanlang`, `{dev,prd}-k8s-sanlang-certificate` and
+`{dev,prd}-k8s-sanlang-repository`) are deployed. All AWS commands, image
 pushes, DNS changes and deployments below require Papa's explicit approval.
 Device inference remains the web default. No server option is enabled
 in the Chrome extension, which signs in only to read the plan from `GET /v1/me`.
@@ -272,7 +272,7 @@ forms are left unchanged. The new Sanlang module and test files pass formatting.
 
 **Stop here unless Papa has approved the target environment, costs, artifact
 versions and the shared Cognito change set. The commands below call AWS, push
-images or deploy resources. They were run for dev; prd is not deployed.** Run infrastructure commands
+images or deploy resources.** Run infrastructure commands
 from this repository. Use the matching account/profile and region throughout:
 
 ```bash
