@@ -39,7 +39,7 @@
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
 
 (def stripe-parameters
-  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api}]
+  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
    ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]

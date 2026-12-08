@@ -27,7 +27,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Function | Trigger | Handler | Timeout / memory | Environment |
 |----------|---------|---------|------------------|-------------|
 | `api` | HTTP API `$default` | `index.handler` | 29 s / 1024 MB | `USERS_TABLE`, `DATA_TABLE`, `TOKENS_TABLE`, `DOWNLOADS_BUCKET`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `APPLE_AUDIENCE`, `PUBLIC_URL`, `ALLOWED_SOURCES`; with Stripe also `STRIPE_SECRET_KEY`, `STRIPE_PORTAL_CONFIG`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`; with the Apple key also `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_PRIVATE_KEY` |
-| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` |
+| `billing` | Billing queue (5 min schedule drain) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` |
 
 - `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` are imported from the `cognito` stack (`<prefix>-UserPool`, `<prefix>-SanimmerseUserPoolClient`, `<prefix>-UserPoolDomain`: `dev-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - `APPLE_AUDIENCE` is `dev.sancode.sanimmerse`, the iOS app's bundle ID, which Sign in with Apple puts in the identity token's `aud`. It is also the `client_id` of the Sign in with Apple REST API calls.
@@ -76,7 +76,7 @@ Billing is built from the Stripe settings in SSM. The six String parameters `/<p
 
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
-| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api |
+| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api, billing |
 | `stripe-price-pro` | Price ID of `Sanimmerse Pro` (USD 20 a month, lookup key `sanimmerse_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-price-max` | Price ID of `Sanimmerse Max` (USD 100 a month, lookup key `sanimmerse_max_monthly`) | `STRIPE_PRICE_MAX` | api, billing |
 | `stripe-price-ultra` | Price ID of `Sanimmerse Ultra` (USD 200 a month, lookup key `sanimmerse_ultra_monthly`) | `STRIPE_PRICE_ULTRA` | api, billing |
@@ -87,7 +87,7 @@ Billing is built from the Stripe settings in SSM. The six String parameters `/<p
 aws ssm put-parameter --type String --name /dev-k8s/sanimmerse/stripe-price-pro --value '<price id>'
 ```
 
-On the Stripe side (test mode on dev, live mode on prd): the three products with monthly prices, a portal configuration, a restricted key (Customers read, Products read, Prices read, Checkout Sessions write, Customer Portal write, Subscriptions write for the account deletion), and the event destination in the dashboard (Developers → Workbench → Webhooks → Add destination → Amazon EventBridge; events `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, snapshot payload; name `<prefix>-sanimmerse-billing`, the AWS account ID and `ap-northeast-1`). The destination's source name is also listed by `aws events list-event-sources`; it turns from `PENDING` to `ACTIVE` once the stack's bus exists. The values end up in the Lambda configuration in plain text, so the key is a restricted key.
+On the Stripe side (test mode on dev, live mode on prd): the three products with monthly prices, a portal configuration, a restricted key (Customers read, Products read, Prices read, Payment Methods read for trial card fingerprint checks, Checkout Sessions write, Customer Portal write, Subscriptions write for cancellation), and the event destination in the dashboard (Developers → Workbench → Webhooks → Add destination → Amazon EventBridge; events `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, snapshot payload; name `<prefix>-sanimmerse-billing`, the AWS account ID and `ap-northeast-1`). The destination's source name is also listed by `aws events list-event-sources`; it turns from `PENDING` to `ACTIVE` once the stack's bus exists. The values end up in the Lambda configuration in plain text, so the key is a restricted key.
 
 ## Sign in with Apple
 
