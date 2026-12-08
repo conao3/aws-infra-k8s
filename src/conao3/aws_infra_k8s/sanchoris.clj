@@ -86,15 +86,8 @@
    ["SANCHORIS_STRIPE_PRICE_ULTRA" "stripe-price-ultra"]
    ["SANCHORIS_STRIPE_PORTAL_CONFIG" "stripe-portal-config"]])
 
-(def apple-secrets
-  [["APPLE_KEY_ID" "apple-key-id"]
-   ["APPLE_TEAM_ID" "apple-team-id"]
-   ["APPLE_PRIVATE_KEY" "apple-private-key"]])
-
-(defn- deployment-secrets [stripe? apple?]
-  (cond-> secrets
-    stripe? (into stripe-secrets)
-    apple? (into apple-secrets)))
+(defn- deployment-secrets [stripe?]
+  (if stripe? (into secrets stripe-secrets) secrets))
 
 ;; EventBridge Scheduler の定期実行 (sanchoris の docs/architecture.md「GitHub」)
 (def rate-schedules
@@ -764,7 +757,7 @@
 
 ;; --- テンプレート ---
 
-(defn- function-resources [table-spec code-dir stripe? apple?]
+(defn- function-resources [table-spec code-dir stripe?]
   (into {}
         (mapcat (fn [f]
                   [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
@@ -772,16 +765,14 @@
                    [(function-id f) (resource-function
                                      (cond-> f
                                        (and stripe? (= api-function (:id f)))
-                                       (update :secrets into (map first stripe-secrets))
-                                       (and apple? (= api-function (:id f)))
-                                       (update :secrets into (map first apple-secrets)))
+                                       (update :secrets into (map first stripe-secrets)))
                                      table-spec code-dir)]])
                 functions)))
 
 (defn- route-id [prefix route-key]
   (keyword (str prefix (str/join (map str/capitalize (re-seq #"[A-Za-z]+" route-key))) "Route")))
 
-(defn cfn [{:keys [table-spec code-dir stripe? apple?]}]
+(defn cfn [{:keys [table-spec code-dir stripe?]}]
   (a.cfn/template
    {:Globals {:Function function-globals}
     :Parameters
@@ -793,7 +784,7 @@
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
       :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
-     (into {} (for [[env-name] (deployment-secrets stripe? apple?)]
+     (into {} (for [[env-name] (deployment-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
@@ -839,7 +830,7 @@
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
-     (function-resources table-spec code-dir stripe? apple?)
+     (function-resources table-spec code-dir stripe?)
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -900,8 +891,8 @@
 
 (defn- secret-values
   "SSM パラメータ `/<prefix>/sanchoris/*` の値を読む。無ければ名前を挙げて止める。"
-  [prefix stripe? apple?]
-  (let [names (into {} (for [[env-name ssm-name] (deployment-secrets stripe? apple?)]
+  [prefix stripe?]
+  (let [names (into {} (for [[env-name ssm-name] (deployment-secrets stripe?)]
                          [(format "/%s/sanchoris/%s" prefix ssm-name) env-name]))
         found (into {}
                     (for [batch (partition-all 10 (keys names))
@@ -966,9 +957,7 @@
   "テンプレートを target/cfn/sanchoris.json に書く。"
   [param]
   (let [file (fs/file "target/cfn/sanchoris.json")
-        input (assoc (template-input)
-                     :stripe? (boolean (#{"dev-k8s" "prd-k8s"} (:prefix param)))
-                     :apple? (= "prd-k8s" (:prefix param)))
+        input (assoc (template-input) :stripe? (boolean (#{"dev-k8s" "prd-k8s"} (:prefix param))))
         template (timed "template" (cfn input))]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
@@ -1045,5 +1034,5 @@
                            :template-file packaged
                            :change-set change-set
                            :parameters (merge (deploy-parameters param)
-                                              (update-keys (secret-values (:prefix param) (:stripe? input) (:apple? input)) secret-parameter-id))}))))
+                                              (update-keys (secret-values (:prefix param) (:stripe? input)) secret-parameter-id))}))))
         (println "change set:" change-set)))))
