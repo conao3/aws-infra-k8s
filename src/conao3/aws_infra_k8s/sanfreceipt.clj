@@ -49,7 +49,7 @@
    ["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api}]
    ["nta-application-id" "NTA_APPLICATION_ID" #{:api}]
    ["admin-company-ids" "SANFRECEIPT_ADMIN_COMPANY_IDS" #{:api}]
-   ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api}]
+   ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
    ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
@@ -286,7 +286,8 @@
     :Environment
     {:Variables
      (merge
-      {:SANFRECEIPT_TABLE {:Ref :Table}}
+      {:SANFRECEIPT_TABLE {:Ref :Table}
+       :STRIPE_API_BASE stripe-api-base}
       (ssm-env versions :billing))}
     :Events
     {:Stripe {:Type "SQS"

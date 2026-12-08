@@ -28,7 +28,7 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 | Function | Trigger | Image command | Timeout / memory | Environment | Table permissions |
 |----------|---------|---------------|------------------|-------------|-------------------|
 | `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_ALLOWED_SOURCES`, `SANFRECEIPT_ADMIN_COMPANY_IDS`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` |
-| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` | Same as `api` |
+| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` | Same as `api` |
 
 - `SANFRECEIPT_APP_ORIGIN` is `https://<custom domain>` with the certificate and the HTTP API's `execute-api` URL without it.
 - `SANFRECEIPT_ALLOWED_SOURCES` is `cloudflare` with the custom domain and `any` without it. HTTP APIs take neither resource policies nor AWS WAF, so the app answers 403 to a request whose source address (`requestContext.http.sourceIp`) is outside Cloudflare's published ranges, as sanchoris does ([014](014-sanchoris.md), "Custom domains behind Cloudflare").
@@ -63,7 +63,7 @@ All are `String` parameters under `/<prefix>/sanfreceipt/`, created by hand befo
 | `ai-gateway-api-key` | String | Vercel AI Gateway API key for paid readings | `AI_GATEWAY_API_KEY` | api |
 | `nta-application-id` | String | National Tax Agency Web-API application ID | `NTA_APPLICATION_ID` | api |
 | `admin-company-ids` | String | Comma-separated freee company IDs on the Admin plan (Sancode: `12298327`) | `SANFRECEIPT_ADMIN_COMPANY_IDS` | api |
-| `stripe-secret-key` | String | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api |
+| `stripe-secret-key` | String | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api, billing |
 | `stripe-price-pro` | String | Price ID of `Sanfreceipt Pro` (USD 20 a month, lookup key `sanfreceipt_pro`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-price-max` | String | Price ID of `Sanfreceipt Max` (USD 100 a month, lookup key `sanfreceipt_max`) | `STRIPE_PRICE_MAX` | api, billing |
 | `stripe-price-ultra` | String | Price ID of `Sanfreceipt Ultra` (USD 200 a month, lookup key `sanfreceipt_ultra`) | `STRIPE_PRICE_ULTRA` | api, billing |
@@ -95,7 +95,7 @@ Steps for a new environment, in order:
 
    The script builds with `--provenance=false`, which keeps the push a single image manifest as Lambda requires.
 3. Certificate: `deploy sanfreceipt-certificate`. The stack waits for DNS validation: read the record with `aws acm describe-certificate --certificate-arn <arn> --query 'Certificate.DomainValidationOptions[].ResourceRecord'` and add it to the `sancode.dev` zone in Cloudflare as a CNAME, DNS only.
-4. Stripe (test mode on dev, live mode on prd): products `Sanfreceipt Pro`, `Sanfreceipt Max`, `Sanfreceipt Ultra` with monthly USD prices (20, 100, 200) and a customer portal configuration for the three prices, both made by sanfreceipt `scripts/stripe-setup.mjs`, a restricted key (Customers read, Products read, Prices read, Checkout Sessions write, Customer Portal write), and the event destination in the dashboard (Developers → Workbench → Webhooks → Add destination → Amazon EventBridge; events `checkout.session.completed`, `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, snapshot payload; name `<prefix>-sanfreceipt-billing`, the AWS account ID and `ap-northeast-1`). The destination's source name is also listed by `aws events list-event-sources`.
+4. Stripe (test mode on dev, live mode on prd): products `Sanfreceipt Pro`, `Sanfreceipt Max`, `Sanfreceipt Ultra` with monthly USD prices (20, 100, 200) and a customer portal configuration for the three prices, both made by sanfreceipt `scripts/stripe-setup.mjs`, a restricted key (Customers read, Products read, Prices read, PaymentMethods read, Checkout Sessions write, Customer Portal write, Subscriptions read/write), and the event destination in the dashboard (Developers → Workbench → Webhooks → Add destination → Amazon EventBridge; events `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, snapshot payload; name `<prefix>-sanfreceipt-billing`, the AWS account ID and `ap-northeast-1`). The destination's source name is also listed by `aws events list-event-sources`.
 5. SSM: put the eleven parameters above.
 6. Stack, with the image tag of step 2:
 
