@@ -101,6 +101,37 @@
     :TimeToLiveSpecification {:AttributeName "ttl"
                               :Enabled true}}})
 
+;; --- Assets bucket (large static binaries: unkernel.wasm, alpine.erofs) ---
+
+(defn resource-assets-bucket []
+  {:Type "AWS::S3::Bucket"
+   :Properties
+   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+                                     :BlockPublicPolicy true
+                                     :IgnorePublicAcls true
+                                     :RestrictPublicBuckets true}
+    :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
+    :BucketEncryption {:ServerSideEncryptionConfiguration
+                       [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
+    :CorsConfiguration {:CorsRules [{:AllowedMethods ["GET" "HEAD"]
+                                     :AllowedOrigins ["*"]
+                                     :AllowedHeaders ["Range" "If-None-Match" "If-Modified-Since"]
+                                     :ExposedHeaders ["Accept-Ranges" "Content-Range" "Content-Length" "ETag"]
+                                     :MaxAge 3600}]}
+    :LifecycleConfiguration
+    {:Rules [{:Id "abort-incomplete-uploads"
+              :Status "Enabled"
+              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}]}}})
+
+(defn resource-assets-bucket-policy []
+  {:Type "AWS::S3::BucketPolicy"
+   :Properties
+   {:Bucket {:Ref :AssetsBucket}
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "s3:*" [(get-att :AssetsBucket :Arn)
+                                                (sub "${AssetsBucket.Arn}/*")])]}}})
+
 ;; --- Stripe billing events (Partner Event Source -> EventBridge Bus -> Rule -> SQS -> billing) ---
 
 (defn resource-billing-dlq []
@@ -183,7 +214,13 @@
    :ApiLogGroup
    [{:Effect "Allow"
      :Action item-actions
-     :Resource (get-att :SanlabTable :Arn)}]))
+     :Resource (get-att :SanlabTable :Arn)}
+    {:Effect "Allow"
+     :Action "s3:GetObject"
+     :Resource (sub "${AssetsBucket.Arn}/*")}
+    {:Effect "Allow"
+     :Action "s3:ListBucket"
+     :Resource (get-att :AssetsBucket :Arn)}]))
 
 (defn resource-billing-function-role []
   (lambda-role
@@ -220,6 +257,7 @@
     {:Variables
      (merge
       {:SANLAB_TABLE_NAME {:Ref :SanlabTable}
+       :SANLAB_ASSETS_BUCKET {:Ref :AssetsBucket}
        :COGNITO_USER_POOL_ID (import-value "UserPool")
        :COGNITO_CLIENT_ID (import-value "SanlabUserPoolClient")
        :AUTH_DOMAIN (import-value "UserPoolDomain")
@@ -355,6 +393,8 @@
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanlab-http-access"))
 
       :SanlabTable (resource-table)
+      :AssetsBucket (resource-assets-bucket)
+      :AssetsBucketPolicy (resource-assets-bucket-policy)
 
       :ApiFunctionRole (resource-api-function-role)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
@@ -382,6 +422,7 @@
      (a.cfn/list-outputs
       {:SanlabPublicUrl (public-url)
        :SanlabTable {:Ref :SanlabTable}
+       :SanlabAssetsBucket {:Ref :AssetsBucket}
        :SanlabApiFunction {:Ref :ApiFunction}})
      (when stripe?
        {:SanlabBillingFunction {:Value {:Ref :BillingFunction}}
@@ -436,6 +477,27 @@
     (write-template (fs/file file) {:code-uri "dist/lambda" :stripe? ssm? :ssm-versions nil})
     (println (str (fs/absolutize file)))))
 
+(defn- web-dist-dir []
+  (str (fs/absolutize
+        (or (System/getenv "SANLAB_WEB_DIST")
+            (fs/expand-home "~/ghq/github.com/sancode-org/sanlab/apps/web/dist")))))
+
+(defn- sync-large-assets [prefix]
+  (let [bucket (export-value (str prefix "-SanlabAssetsBucket"))
+        web-dir (web-dist-dir)
+        assets-dir (str (fs/path web-dir "assets"))
+        distros-dir (str (fs/path web-dir "distros"))]
+    (when (and bucket (fs/exists? assets-dir))
+      (c.util/eshell "aws" "s3" "sync" assets-dir (format "s3://%s/assets/" bucket)
+                     "--exclude" "*" "--include" "*.wasm"
+                     "--content-type" "application/wasm"
+                     "--cache-control" "public, max-age=31536000, immutable"))
+    (when (and bucket (fs/exists? distros-dir))
+      (c.util/eshell "aws" "s3" "sync" distros-dir (format "s3://%s/distros/" bucket)
+                     "--exclude" "*" "--include" "*.erofs"
+                     "--content-type" "application/octet-stream"
+                     "--cache-control" "public, max-age=86400"))))
+
 (defn deploy [param]
   (let [file (fs/file "target/cfn/sanlab.json")
         prefix (:prefix param)
@@ -467,4 +529,5 @@
                           (assoc :StripeEventSourceName (get-in stripe ["stripe-event-source" :value])))
                         (map (fn [[k v]]
                                (format "%s=\"%s\"" (name k) v)))
-                        (str/join " ")))))
+                        (str/join " ")))
+    (sync-large-assets prefix)))
