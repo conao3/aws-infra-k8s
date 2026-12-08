@@ -117,3 +117,11 @@
                        :region "ap-northeast-1"
                        :domain-name (:sanmemory-domain-name param)
                        :output-key :SanmemoryCertificateArn}))
+
+(defn deploy-sanlab
+  "Sanlab regional HTTP API certificate (ap-northeast-1)."
+  [param]
+  (deploy-stack param {:stack-name (str (:prefix param) "-sanlab-certificate")
+                       :region "ap-northeast-1"
+                       :domain-name (:sanlab-domain-name param)
+                       :output-key :SanlabCertificateArn}))
