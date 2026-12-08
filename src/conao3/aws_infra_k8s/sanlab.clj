@@ -32,10 +32,11 @@
 ;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
 (def item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
+   "dynamodb:Query" "dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"
+   "dynamodb:ConditionCheckItem"])
 
 (def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
+  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:Scan" "dynamodb:PutItem" "dynamodb:UpdateItem"
    "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
 
 ;; --- SSM parameters (String, `/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
