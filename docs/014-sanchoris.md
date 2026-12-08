@@ -90,7 +90,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
 | The secrets | SSM (above), `NoEcho` |
 
-The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace.
+The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
 
 ```bash
 R=<account>.dkr.ecr.ap-northeast-1.amazonaws.com
