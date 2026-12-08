@@ -26,7 +26,8 @@
    [conao3.aws-infra-k8s.sanimmerse :as c.sanimmerse]
    [conao3.aws-infra-k8s.sanlang :as c.sanlang]
    [conao3.aws-infra-k8s.sanmemory :as c.sanmemory]
-   [conao3.aws-infra-k8s.sanlab :as c.sanlab])
+   [conao3.aws-infra-k8s.sanlab :as c.sanlab]
+   [conao3.aws-infra-k8s.sanpdf :as c.sanpdf])
   (:gen-class))
 
 (defn parse-args [args]
@@ -48,7 +49,8 @@
                    "sanimmerse" (c.sanimmerse/template param)
                    "sanlang" (c.sanlang/template param)
                    "sanmemory" (c.sanmemory/template param)
-                   "sanlab" (c.sanlab/template param))
+                   "sanlab" (c.sanlab/template param)
+                   "sanpdf" (c.sanpdf/template param))
       "deploy" (let [target (first rest-args)
                      parsed-args (parse-args (rest rest-args))
                      param (merge param parsed-args)]
@@ -87,6 +89,7 @@
                    "sanlang-certificate" (c.certificate/deploy-sanlang param)
                    "sanmemory-certificate" (c.certificate/deploy-sanmemory param)
                    "sanlab-certificate" (c.certificate/deploy-sanlab param)
+                   "sanpdf-certificate" (c.certificate/deploy-sanpdf param)
 
                    ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + SNS/SQS/DynamoDB)。`all` には含めない
                    "sanrecap" (c.sanrecap/deploy param)
@@ -104,6 +107,8 @@
                    "sanmemory" (c.sanmemory/deploy param)
                    ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + SQS + EventBridge)。`all` には含めない
                    "sanlab" (c.sanlab/deploy param)
+                   ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + SQS + EventBridge)。`all` には含めない
+                   "sanpdf" (c.sanpdf/deploy param)
                    "all" (do
                            (run ["deploy" "network"] param)
                            (run ["deploy" "routing"] param)
@@ -138,6 +143,7 @@
         sanimmerse-domain (if (= env "prd") "sanimmerse.sancode.dev" (format "%s-sanimmerse.sancode.dev" env))
         sanmemory-domain (if (= env "prd") "sanmemory.sancode.dev" (format "%s-sanmemory.sancode.dev" env))
         sanlab-domain (if (= env "prd") "sanlab.sancode.dev" (format "%s-sanlab.sancode.dev" env))
+        sanpdf-domain (if (= env "prd") "sanpdf.sancode.dev" (format "%s-sanpdf.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
                       ["admin" "n8n"]
@@ -152,6 +158,7 @@
                :sanimmerse-domain-name sanimmerse-domain
                :sanmemory-domain-name sanmemory-domain
                :sanlab-domain-name sanlab-domain
+               :sanpdf-domain-name sanpdf-domain
                :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
                :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
                                        (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))

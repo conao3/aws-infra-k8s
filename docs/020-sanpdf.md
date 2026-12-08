@@ -1,0 +1,49 @@
+# 020: sanpdf
+
+The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Node.js Lambda (`api`) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ, and the `billing` Lambda draining the queue every 5 minutes.
+
+## Architecture Diagram
+
+```mermaid
+flowchart LR
+  User["Browser (Zero-Upload PDF Engine + SPA + GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanpdf / sanpdf.sancode.dev)"]
+  CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanpdf-http, $default, execute-api disabled)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanpdf-api (nodejs24.x, arm64, 1024 MB, 29 s)"]
+  ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanpdfUserPoolClient)"]
+  ApiFn <--> Table["DynamoDB: <prefix>-sanpdf (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
+  ApiFn -. stateless fetch .-> SaaS["External SaaS (Notion, Airtable, Sheets, HubSpot, Salesforce, Stripe, REST; kintone excluded)"]
+  Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanpdf-stripe)"]
+  Bus --> BillingQ["SQS: <prefix>-sanpdf-billing (180 s visibility, maxReceiveCount 5) + DLQ (14 d)"]
+  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (nodejs24.x, arm64, 256 MB, 30 s)"]
+  BillingQ --> BillingFn
+  BillingFn <--> Table
+```
+
+## Stacks
+
+| Stack | Command | Contents |
+|---|---|---|
+| `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with app client `<prefix>-user-pool-client-sanpdf` (export `<prefix>-SanpdfUserPoolClient`) |
+| `<prefix>-sanpdf-certificate` | `deploy sanpdf-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanpdf.sancode.dev` / `sanpdf.sancode.dev`, export `<prefix>-SanpdfCertificateArn` |
+| `<prefix>-sanpdf` | `deploy sanpdf` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanpdf`, CloudWatch LogGroups, and (when all 6 Stripe SSM parameters exist) EventBridge bus/rule, SQS queue/DLQ, and `billing` Lambda |
+
+## SSM Parameters and Secrets Manager Inventory
+
+Secrets Manager is not used (`0` secrets). All Stripe parameters are stored in SSM Parameter Store Standard (`String`) under `/<prefix>/sanpdf/*`.
+
+| SSM Parameter | App Environment Variable | Consuming Lambda Function(s) | Value Origin |
+|---|---|---|---|
+| `/<prefix>/sanpdf/stripe-secret-key` | `STRIPE_SECRET_KEY` | `api`, `billing` | Manual (Stripe restricted key `rk_test_...` / `rk_live_...`) |
+| `/<prefix>/sanpdf/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Pro`, USD 20/mo) |
+| `/<prefix>/sanpdf/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Max`, USD 100/mo) |
+| `/<prefix>/sanpdf/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Ultra`, USD 200/mo) |
+| `/<prefix>/sanpdf/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Script (`scripts/stripe-setup.mjs`, Customer Portal ID `bpc_...`) |
+| `/<prefix>/sanpdf/stripe-event-source` | Stack parameter `StripeEventSourceName` | EventBridge bus and rule | Stripe EventBridge partner source (`aws.partner/stripe.com/ed_...`) |
+
+## Daily Monitoring Checklist
+
+1. SQS DLQ `<prefix>-sanpdf-billing-dlq` `ApproximateNumberOfMessagesVisible` equals `0`.
+2. Lambda `<prefix>-sanpdf-api` and `<prefix>-sanpdf-billing` `Errors` and `Throttles`.
+3. API Gateway `<prefix>-sanpdf-http` `5xx`.
+4. CloudWatch Logs `/aws/lambda/<prefix>-sanpdf-api` and `/aws/lambda/<prefix>-sanpdf-billing` for `ERROR` entries.
+5. External operational alert inbox: `alerm+sanpdf@sancode.dev`.
