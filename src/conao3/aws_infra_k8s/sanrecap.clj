@@ -320,8 +320,8 @@
   (lambda-role
    :BillingLogGroup
    [{:Effect "Allow"
-     ;; 契約の変化を users 表に反映する。行は作らない (条件式で attribute_exists)
-     :Action "dynamodb:UpdateItem"
+     ;; 契約状態の更新 (attribute_exists) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
+     :Action ["dynamodb:UpdateItem" "dynamodb:PutItem"]
      :Resource (get-att :UsersTable :Arn)}
     {:Effect "Allow"
      :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
@@ -344,6 +344,7 @@
     {:Variables
      {:USERS_TABLE {:Ref :UsersTable}
       :BILLING_QUEUE_URL {:Ref :StripeQueue}
+      :STRIPE_SECRET_KEY (stripe-ref "stripe-secret-key")
       :STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
       :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
       :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")}}
