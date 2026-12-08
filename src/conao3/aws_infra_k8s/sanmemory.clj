@@ -38,7 +38,7 @@
   [["credential-key" "SANMEMORY_CREDENTIAL_KEY" #{:api :billing}]])
 
 (def stripe-parameters
-  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api}]
+  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
    ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
