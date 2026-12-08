@@ -118,15 +118,17 @@
 
 (defn- sanchoris-urls
   "sanchoris の画面のオリジン (開発は portless の https://sanchoris.localhost、デプロイ先は <env>-sanchoris.sancode.dev、
-   prd は sanchoris.sancode.dev) に path を付けた URL。ドメインは aws_infra_k8s.clj の sanchoris-domain と同じ。"
-  [path]
+   prd は sanchoris.sancode.dev) に path を付けた URL と、iOS アプリの戻り先 app-url。ドメインは aws_infra_k8s.clj の sanchoris-domain と同じ。"
+  [path app-url]
   {"Fn::If" ["IsPrd"
-             [(str "https://sanchoris.sancode.dev" path)]
+             [(str "https://sanchoris.sancode.dev" path)
+              app-url]
              [(str "https://sanchoris.localhost" path)
-              {"Fn::Sub" (str "https://${Env}-sanchoris.sancode.dev" path)}]]})
+              {"Fn::Sub" (str "https://${Env}-sanchoris.sancode.dev" path)}
+              app-url]]})
 
 (defn resource-user-pool-client-sanchoris
-  "sanchoris の画面用。認可コード (シークレットなし)。サインインは Google だけ。"
+  "sanchoris の画面と iOS アプリ用。認可コード + PKCE (シークレットなし)。サインインは Google だけ。"
   []
   {:Type "AWS::Cognito::UserPoolClient"
    :DependsOn ["UserPoolIdentityProviderGoogle"]
@@ -137,8 +139,8 @@
     :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
     :PreventUserExistenceErrors "ENABLED"
     :EnableTokenRevocation true
-    :CallbackURLs (sanchoris-urls "/auth/callback")
-    :LogoutURLs (sanchoris-urls "/login")
+    :CallbackURLs (sanchoris-urls "/auth/callback" "sanchoris://auth")
+    :LogoutURLs (sanchoris-urls "/login" "sanchoris://logout")
     :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
