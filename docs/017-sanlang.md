@@ -178,7 +178,7 @@ the functions on the next `deploy sanlang`.
 
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
-| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api |
+| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api, billing |
 | `stripe-price-pro` | Price ID of `Sanlang Pro` (monthly, lookup key `sanlang_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the Pro price | `STRIPE_PORTAL_CONFIG` | api |
 | `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
@@ -196,11 +196,14 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 | `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, arm64, 30 s, 256 MB; SAM `Schedule` event `rate(5 minutes)` (rule `<prefix>-sanlang-billing-drain`); output `SanlangBillingFunction` |
 | `BillingRole`, `BillingLogGroup` | The billing role (IAM table above) and `/aws/lambda/<prefix>-sanlang-billing` (30 days) |
 
-`billing.handler` runs on the schedule, receives from `BILLING_QUEUE_URL`, applies
-each message and deletes it. A message body is the EventBridge envelope of one
+`billing.handler` runs on the schedule, receives from `BILLING_QUEUE_URL`, claims
+cross-account trial card fingerprints (SHA-256 of Stripe's card `fingerprint`,
+excluding wallet cards, stored under `STRIPE#TRIAL#<digest>` in `USERS_TABLE`),
+cancels duplicate or unsupported trial subscriptions in Stripe, applies each
+message and deletes it. A message body is the EventBridge envelope of one
 Stripe event (`detail` is the Stripe event object). A message it cannot apply
-(unknown price) must not be deleted, so that it moves to the DLQ after 5 receives. Billing
-receives `USERS_TABLE`, `BILLING_QUEUE_URL` and `STRIPE_PRICE_PRO`. The portal
+(unknown price or payment method not yet attached) must not be deleted, so that it moves to the DLQ after 5 receives. Billing
+receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICE_PRO` and `STRIPE_SECRET_KEY`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
 On the Stripe side (test mode on dev, live mode on prd):
@@ -211,7 +214,7 @@ On the Stripe side (test mode on dev, live mode on prd):
 2. A customer portal configuration with cancellation at the period end, payment
    method updates and invoice history. Put its ID in `stripe-portal-config`.
 3. A restricted key with Customers write, Checkout Sessions write, Customer
-   Portal write and Subscriptions read, and no other
+   Portal write, Subscriptions write and PaymentMethods read, and no other
    permissions (the list in sanlang `apps/server/README.md`). Put it in
    `stripe-secret-key`.
 4. The event destination in the dashboard (Developers → Workbench → Webhooks →

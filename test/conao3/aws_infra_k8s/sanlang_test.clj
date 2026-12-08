@@ -106,6 +106,7 @@
            (:CodeUri billing)))
     (is (= {:USERS_TABLE {:Ref :UsersTable}
             :BILLING_QUEUE_URL {:Ref :BillingQueue}
+            :STRIPE_SECRET_KEY {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
             :STRIPE_PRICE_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}}
            (get-in billing [:Environment :Variables])))
     (is (= {:Schedule "rate(5 minutes)" :Name {"Fn::Sub" "${Prefix}-sanlang-billing-drain"} :Enabled true}
@@ -138,9 +139,12 @@
     (is (= #{:SanlangBillingFunction :SanlangBillingDlqUrl}
            (set (filter #(re-find #"Billing" (name %)) (keys (:Outputs template))))))
     (testing "without the SSM parameters versions are not pinned"
-      (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro}}"}
-             (get-in (properties (sanlang/cfn (assoc param :stripe? true)) :BillingFunction)
-                     [:Environment :Variables :STRIPE_PRICE_PRO]))))))
+      (let [unversioned (get-in (properties (sanlang/cfn (assoc param :stripe? true)) :BillingFunction)
+                                [:Environment :Variables])]
+        (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key}}"}
+               (:STRIPE_SECRET_KEY unversioned)))
+        (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro}}"}
+               (:STRIPE_PRICE_PRO unversioned)))))))
 
 (deftest without-stripe
   (let [template (sanlang/cfn param)
@@ -281,6 +285,8 @@
     (is (contains? (:Resources template) :BillingFunction))
     (is (= {(keyword "Fn::Sub") "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
            (get-in template [:Resources :ApiFunction :Properties :Environment :Variables :STRIPE_SECRET_KEY])))
+    (is (= {(keyword "Fn::Sub") "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
+           (get-in template [:Resources :BillingFunction :Properties :Environment :Variables :STRIPE_SECRET_KEY])))
     (is (= 2 (count commands)))))
 
 (deftest ssm-values-requires-every-parameter

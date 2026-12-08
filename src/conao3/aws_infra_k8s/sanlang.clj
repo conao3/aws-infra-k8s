@@ -84,7 +84,7 @@
                 :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}})
 
 (def stripe-parameters
-  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api}]
+  [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
