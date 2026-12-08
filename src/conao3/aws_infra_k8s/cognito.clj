@@ -232,7 +232,7 @@
               app-url]]})
 
 (defn resource-user-pool-client-sanmemory
-  "sanmemory Web Console and iOS app client (Authorization Code + PKCE, Google IdP only)."
+  "sanmemory Web Console and iOS app client (Authorization Code + PKCE, Cognito and Google IdP)."
   []
   {:Type "AWS::Cognito::UserPoolClient"
    :DependsOn ["UserPoolIdentityProviderGoogle"]
@@ -240,7 +240,8 @@
    {:ClientName (a.cfn/prefix "user-pool-client-sanmemory")
     :UserPoolId {:Ref :UserPool}
     :GenerateSecret false
-    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :ExplicitAuthFlows ["ALLOW_ADMIN_USER_PASSWORD_AUTH"
+                        "ALLOW_REFRESH_TOKEN_AUTH"]
     :PreventUserExistenceErrors "ENABLED"
     :EnableTokenRevocation true
     :CallbackURLs (sanmemory-urls "/auth/callback" "sanmemory://auth")
@@ -248,7 +249,7 @@
     :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
-    :SupportedIdentityProviders ["Google"]
+    :SupportedIdentityProviders ["COGNITO" "Google"]
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
