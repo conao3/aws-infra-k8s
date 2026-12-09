@@ -222,6 +222,7 @@
        :COGNITO_CLIENT_ID (import-value "SanpdfUserPoolClient")
        :AUTH_DOMAIN (import-value "UserPoolDomain")
        :SANPDF_PUBLIC_URL (public-url)
+       :SANPDF_ADMIN_EMAILS "conao3@sancode.dev"
        ;; With a custom domain, reject requests outside Cloudflare's published IP ranges with 403.
        :SANPDF_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
       (when stripe? (ssm-env stripe-parameters versions :api)))}}})
