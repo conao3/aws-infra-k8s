@@ -2,7 +2,7 @@
   "sanimmerse (sancode-org/sanimmerse) のクラウド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
   Lambda `api` (Hono。Web アプリ・GraphQL・同期・課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
   (cognito スタック。先にデプロイする) の ID トークン、Sign in with Apple の identity トークン、端末トークンで、アプリが検証する。
-  データは DynamoDB の users・data・tokens の 3 表、エージェントの配布物は S3 の downloads バケット。
+  データは DynamoDB の accounts・data・tokens の 3 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
   パートナーイベントソースのバス → ルール → SQS (+DLQ) → 同じ成果物の Lambda `billing`。
   Sign in with Apple の REST API の鍵は、SSM `/<prefix>/sanimmerse/apple-*` がそろっているときだけ api に渡す。k8s には載せない。
@@ -99,13 +99,6 @@
             :KeySchema (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys)}
      pitr? (assoc :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true})
      protect? (assoc :DeletionProtectionEnabled true))})
-
-;; 旧アカウント表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す。
-;; Retain を付けてデプロイしてから定義を外す (外したときに CloudFormation が表を消さず切り離すように)
-(defn resource-users-table []
-  (assoc (table "users" [["email" "HASH"]] :protect? true :pitr? true)
-         :DeletionPolicy "Retain"
-         :UpdateReplacePolicy "Retain"))
 
 ;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・plan・Stripe の顧客と契約。環境変数 USERS_TABLE で渡す
 (defn resource-accounts-table []
@@ -426,7 +419,6 @@
      {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanimmerse-api"))
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanimmerse-http-access"))
 
-      :UsersTable (resource-users-table)
       :AccountsTable (resource-accounts-table)
       :DataTable (resource-data-table)
       :TokensTable (resource-tokens-table)
@@ -459,7 +451,6 @@
     (merge
      (a.cfn/list-outputs
       {:SanimmersePublicUrl (public-url)
-       :SanimmerseUsersTable {:Ref :UsersTable}
        :SanimmerseAccountsTable {:Ref :AccountsTable}
        :SanimmerseDataTable {:Ref :DataTable}
        :SanimmerseTokensTable {:Ref :TokensTable}
