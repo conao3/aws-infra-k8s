@@ -83,11 +83,16 @@
                 :DeletionProtectionEnabled true
                 :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}})
 
+;; SSM parameters under /<prefix>/sanlang/<name>, all Standard String (no KMS). [ssm-name env-var #{functions}]
+;; For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the value at cold
+;; start; the others are resolved into `<env-var>` by a dynamic reference.
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
+
+(def secret-parameters #{"stripe-secret-key"})
 
 (defn- ssm-ref [versions name]
   (sub (str "{{resolve:ssm:/${Prefix}/sanlang/" name
@@ -95,10 +100,12 @@
             "}}")))
 
 (defn- ssm-env [versions function]
-  (into {}
-        (for [[name env-name functions] stripe-parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanlang" stripe-parameters secret-parameters #(ssm-ref versions %) function))
+
+(defn- secret-statements
+  "Read access (`ssm:GetParameters`) to the secret parameters function reads."
+  [function]
+  (c.util/ssm-secret-statements "sanlang" (c.util/ssm-secret-names stripe-parameters secret-parameters function)))
 
 (defn- common-environment []
   {:COGNITO_USER_POOL_ID (imported "UserPool")
@@ -214,8 +221,9 @@
                                             :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
                              :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}}
    :BillingRole (role :BillingLogGroup
-                      [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
-                       (allow ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)])
+                      (into [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
+                             (allow ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)]
+                            (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
                      :Properties {:FunctionName (named "billing") :Runtime "nodejs24.x" :Handler "billing.handler"
                                   :Architectures ["arm64"]
@@ -260,8 +268,9 @@
         :ApiLogGroup (log-group "api")
         :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:UpdateItem"] :UsageTable)
                                                  (allow ["dynamodb:GetItem"] :UsersTable)])
-        :ApiRole (role :ApiLogGroup [(allow ["dynamodb:GetItem"] :UsageTable)
-                                     (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)])
+        :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem"] :UsageTable)
+                                           (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)]
+                                          (when stripe? (secret-statements :api))))
         :TranslateFunction {:Type "AWS::Lambda::Function"
                             :Properties {:FunctionName (named "translate") :PackageType "Image"
                                          :Code {:ImageUri {"Fn::Join" [":" [(imported "SanlangRepositoryUri") (ref :ImageTag)]]}} :Architectures ["arm64"]

@@ -82,12 +82,6 @@
     "GITHUB_WEBHOOK_SECRET" "THREAD_TOKEN_SIGNING_KEY" "SANCHORIS_CREDENTIAL_KEY" "SANCHORIS_STRIPE_SECRET_KEY"
     "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
 
-;; Known exceptions, by template: the sanlang server (sancode-org/sanlang apps/server) reads STRIPE_SECRET_KEY itself and
-;; has no `_SSM_PARAM` path yet, so its Stripe variant still resolves the key into the environment (docs/017-sanlang.md).
-;; Remove the entry once sanlang reads the key from SSM at cold start.
-(def plaintext-secret-exceptions
-  {"sanlang" #{"STRIPE_SECRET_KEY"}})
-
 (deftest covers-every-san-stack
   (is (= #{"cognito" "sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"}
          (set (map (comp #(str/replace % #"-without-ssm$" "") first) (templates))))))
@@ -130,7 +124,7 @@
 (deftest secrets-read-at-cold-start-have-ssm-get-parameters
   (let [templates (into {} (templates))]
     (testing "Stripe variants have `_SSM_PARAM` variables, so the check is not vacuous"
-      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names (templates module))) module)))
     (doseq [[module template] templates
             :when (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names template))]
@@ -163,13 +157,7 @@
       (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (seq (environment-variable-names (templates module))) module)))
     (doseq [[module template] templates]
-      (is (empty? (->> (environment-variable-names template)
-                       (filter plaintext-secret-names)
-                       (remove (get plaintext-secret-exceptions module #{}))))
-          module))
-    (testing "every exception is still needed"
-      (doseq [[module names] plaintext-secret-exceptions]
-        (is (= names (set (filter names (environment-variable-names (templates module))))) module)))))
+      (is (empty? (filter plaintext-secret-names (environment-variable-names template))) module))))
 
 (deftest cognito-google-client-secret-is-a-noecho-parameter
   (let [template (cognito/cfn {})]

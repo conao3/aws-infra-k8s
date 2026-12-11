@@ -1,5 +1,6 @@
 (ns conao3.aws-infra-k8s.sanlang-test
   (:require
+   [clojure.string :as str]
    [clojure.test :refer [deftest is run-tests testing]]
    [cheshire.core :as json]
    [conao3.aws-infra-k8s :as cli]
@@ -69,6 +70,12 @@
 
 (defn- statement [actions resource] {:Effect "Allow" :Action actions :Resource {"Fn::GetAtt" [resource :Arn]}})
 
+(def stripe-secret-key-statement
+  {:Effect "Allow" :Action "ssm:GetParameters"
+   :Resource [{"Fn::Sub" "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/sanlang/stripe-secret-key"}]})
+
+(def stripe-secret-key-ssm-param {"Fn::Sub" "/${Prefix}/sanlang/stripe-secret-key"})
+
 (deftest least-privilege-and-tables
   (let [template (sanlang/cfn stripe-param)
         usage (properties template :UsageTable)
@@ -85,11 +92,18 @@
             [[:TranslateRole :TranslateLogGroup [(statement ["dynamodb:UpdateItem"] :UsageTable)
                                                  (statement ["dynamodb:GetItem"] :UsersTable)]]
              [:ApiRole :ApiLogGroup [(statement ["dynamodb:GetItem"] :UsageTable)
-                                     (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)]]
+                                     (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
+                                     stripe-secret-key-statement]]
              [:BillingRole :BillingLogGroup [(statement ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
-                                             (statement ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)]]]]
+                                             (statement ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)
+                                             stripe-secret-key-statement]]]]
       (is (= (into [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] log)] statements)
              (get-in (properties template id) [:Policies 0 :PolicyDocument :Statement]))))
+    (testing "without Stripe the api role reads no SSM parameter"
+      (is (= [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] :ApiLogGroup)
+              (statement ["dynamodb:GetItem"] :UsageTable)
+              (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)]
+             (get-in (properties (sanlang/cfn param) :ApiRole) [:Policies 0 :PolicyDocument :Statement]))))
     (is (empty? (of-type template "AWS::Lambda::Url")))))
 
 (deftest stripe-billing
@@ -106,16 +120,17 @@
            (:CodeUri billing)))
     (is (= {:USERS_TABLE {:Ref :UsersTable}
             :BILLING_QUEUE_URL {:Ref :BillingQueue}
-            :STRIPE_SECRET_KEY {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
+            :STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICE_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}}
            (get-in billing [:Environment :Variables])))
     (is (= {:Schedule "rate(5 minutes)" :Name {"Fn::Sub" "${Prefix}-sanlang-billing-drain"} :Enabled true}
            (select-keys (get-in billing [:Events :Drain :Properties]) [:Schedule :Name :Enabled])))
     (is (= "Schedule" (get-in billing [:Events :Drain :Type])))
-    (is (= {:STRIPE_SECRET_KEY {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
+    (is (= {:STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICE_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}
             :STRIPE_PORTAL_CONFIG {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-portal-config:2}}"}}
-           (select-keys api-env [:STRIPE_SECRET_KEY :STRIPE_PRICE_PRO :STRIPE_PORTAL_CONFIG])))
+           (select-keys api-env [:STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PORTAL_CONFIG])))
+    (is (not (contains? api-env :STRIPE_SECRET_KEY)))
     (is (not-any? #(re-find #"^STRIPE_" (name %)) (keys (get-in (properties template :TranslateFunction) [:Environment :Variables]))))
     (is (= [{"Fn::Sub" "${Prefix}-sanlang-billing"} 180 345600 5 {"Fn::GetAtt" [:BillingDlq :Arn]}]
            [(:QueueName queue) (:VisibilityTimeout queue) (:MessageRetentionPeriod queue)
@@ -141,8 +156,7 @@
     (testing "without the SSM parameters versions are not pinned"
       (let [unversioned (get-in (properties (sanlang/cfn (assoc param :stripe? true)) :BillingFunction)
                                 [:Environment :Variables])]
-        (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key}}"}
-               (:STRIPE_SECRET_KEY unversioned)))
+        (is (= stripe-secret-key-ssm-param (:STRIPE_SECRET_KEY_SSM_PARAM unversioned)))
         (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro}}"}
                (:STRIPE_PRICE_PRO unversioned)))))))
 
@@ -283,10 +297,11 @@
     (is (= ["/dev-k8s/sanlang/"] trimmed))
     (is (some #{"StripeEventSourceName=aws.partner/stripe.com/ed_test"} (second commands)))
     (is (contains? (:Resources template) :BillingFunction))
-    (is (= {(keyword "Fn::Sub") "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
-           (get-in template [:Resources :ApiFunction :Properties :Environment :Variables :STRIPE_SECRET_KEY])))
-    (is (= {(keyword "Fn::Sub") "{{resolve:ssm:/${Prefix}/sanlang/stripe-secret-key:3}}"}
-           (get-in template [:Resources :BillingFunction :Properties :Environment :Variables :STRIPE_SECRET_KEY])))
+    (doseq [function [:ApiFunction :BillingFunction]
+            :let [env (get-in template [:Resources function :Properties :Environment :Variables])]]
+      (is (= {(keyword "Fn::Sub") "/${Prefix}/sanlang/stripe-secret-key"} (:STRIPE_SECRET_KEY_SSM_PARAM env)) (name function))
+      (is (not (contains? env :STRIPE_SECRET_KEY)) (name function)))
+    (is (not (str/includes? (json/generate-string template) "rk_test")))
     (is (= 2 (count commands)))))
 
 (deftest ssm-values-requires-every-parameter

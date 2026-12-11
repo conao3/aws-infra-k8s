@@ -64,8 +64,10 @@ item actions on these exact tables and queue:
 | Function | Permissions |
 |---|---|
 | `translate` | `dynamodb:UpdateItem` on usage; `dynamodb:GetItem` on users |
-| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users |
-| `billing` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` on the billing queue |
+| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `billing` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` on the billing queue; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+
+No role has a `kms:` permission.
 
 No VPC, NAT or public Lambda Function URLs are used. Lambda supplies the
 reserved `AWS_REGION` variable automatically.
@@ -146,8 +148,8 @@ from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
 `TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
 prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,
-`STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
-`STRIPE_SECRET_KEY` is unset and the app disables billing.
+`STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
+`STRIPE_SECRET_KEY_SSM_PARAM` is unset and the app disables billing.
 Translate additionally receives the production container paths:
 `LLAMA_SERVER=/opt/bin/llama-server`, `LLAMA_PORT=8081`,
 `MODEL_PATH=/opt/models/model.gguf`, `ADAPTER_PATH=/opt/models/adapter.gguf`.
@@ -171,19 +173,24 @@ all exist; `deploy sanlang` reads them with `aws ssm get-parameters`, checks tha
 no value under `/<prefix>/sanlang/` has leading or trailing whitespace, and only
 then adds the billing resources, the Stripe variables of `api` and the stack
 parameter `StripeEventSourceName`. Without them the stack has the users table,
-the limits and the billing routes, and no billing resources. The template
-references each value with a versioned dynamic reference
+the limits and the billing routes, and no billing resources. The functions get
+only the name of `stripe-secret-key` in `STRIPE_SECRET_KEY_SSM_PARAM` and read
+the key once at cold start with `ssm:GetParameters` (scoped to that parameter),
+so the key is never in the template or the Lambda configuration and a new key
+reaches them at their next cold start. The template references each of the
+other values with a versioned dynamic reference
 (`{{resolve:ssm:/<prefix>/sanlang/<name>:<version>}}`), so a new value reaches
 the functions on the next `deploy sanlang`.
 
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
-| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api, billing |
+| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
 | `stripe-price-pro` | Price ID of `Sanlang Pro` (monthly, lookup key `sanlang_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the Pro price | `STRIPE_PORTAL_CONFIG` | api |
 | `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
 
 ```bash
+aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanlang/stripe-secret-key --value '<rk_...>'
 aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanlang/stripe-price-pro --value '<price id>'
 ```
 
@@ -203,7 +210,7 @@ cancels duplicate or unsupported trial subscriptions in Stripe, applies each
 message and deletes it. A message body is the EventBridge envelope of one
 Stripe event (`detail` is the Stripe event object). A message it cannot apply
 (unknown price or payment method not yet attached) must not be deleted, so that it moves to the DLQ after 5 receives. Billing
-receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICE_PRO` and `STRIPE_SECRET_KEY`. The portal
+receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICE_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
 On the Stripe side (test mode on dev, live mode on prd):
@@ -226,15 +233,16 @@ On the Stripe side (test mode on dev, live mode on prd):
    also lists it. It turns from `PENDING` to `ACTIVE` once the stack's bus exists.
 5. `deploy sanlang`.
 
-The values end up in the Lambda configuration in plain text, so the key is a
-restricted key.
+The price and portal IDs end up in the Lambda configuration in plain text; the
+key does not. Still use a restricted key.
 
 ## Offline checks (safe; no AWS calls)
 
 `clojure -M:test` runs every `clojure.test` namespace offline (`test/conao3/aws_infra_k8s/test_runner.clj`): the
 Sanlang invariants (`sanlang_test.clj`) and the policy guards over all san* templates (`policy_test.clj`: every SQS
-queue sets `SqsManagedSseEnabled` to `false`, no `resolve:secretsmanager:` reference, no plaintext secret in a
-Lambda environment, with one listed exception: Sanlang's `STRIPE_SECRET_KEY`, which the Sanlang server reads directly). `make test` points at an absent root executable. The Nix formatter is for Nix only.
+queue sets `SqsManagedSseEnabled` to `false`, no DynamoDB table sets `SSEEnabled` to `true`, no `kms:` action in any
+IAM statement, no `resolve:secretsmanager:` or `resolve:ssm-secure:` reference, no plaintext secret in a Lambda
+environment, and `ssm:GetParameters` wherever a function gets an `_SSM_PARAM` variable). `make test` points at an absent root executable. The Nix formatter is for Nix only.
 
 ```bash
 nix develop --command clojure -M:test
