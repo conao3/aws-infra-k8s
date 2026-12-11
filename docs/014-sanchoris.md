@@ -11,14 +11,14 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Work queue | SQS FIFO `<prefix>-sanchoris-work.fifo` (content-based deduplication for the schedules, visibility timeout 720 s = 6 x the worker timeout, `maxReceiveCount` 5) and DLQ `-work-dlq.fifo`; standard queue `-dispatcher-dlq` for stream records the dispatcher gave up on |
 | Timers | EventBridge Scheduler group `<prefix>-sanchoris`, the role that lets schedules send to the work queue, and the rate schedules (`rate-schedules`: `github.poll` and `config.poll` every 5 minutes, `workspace.sweep` every minute). The dispatcher and the worker create one-time schedules in the same group |
 | HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures and the OAuth states itself |
-| Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs). `$connect` has a REQUEST authorizer (the api Lambda, identity source `route.request.header.Authorization`), whose context carries the User, thread and Workspace of the connection |
-| Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT` and `MODIFY`, batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
+| Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs). `$connect` has a REQUEST authorizer (the api Lambda) with an empty identity source, because agents and Hosts send their token as `Authorization: Bearer` and browsers, which cannot set headers on a WebSocket, send it in the `token` query parameter; API Gateway therefore calls the authorizer on every `$connect` and caches nothing. Its context carries the User, thread and Workspace of the connection |
+| Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with a public subnet `10.1.0.0/24`; a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
 
-The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.clj`): each entry has a name, the artifact (`code`), timeout, memory, the environment groups (`env-vars`), the secrets in its environment (`secrets`), and the permission groups (`grant-statements`).
+The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.clj`): each entry has a name, the artifact (`code`), timeout, memory, the environment groups (`env-vars`), the SSM values it needs (`secrets`), and the permission groups (`grant-statements`).
 
 | Function | Artifact | Trigger | Timeout / memory |
 |----------|----------|---------|------------------|
@@ -31,17 +31,19 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 ## Prerequisites
 
 1. `deploy cognito` with the sanchoris app client (export `<prefix>-SanchorisUserPoolClient`): authorization code, no secret, Google only, callback `<origin>/auth/callback` and logout `<origin>/login`. The stack imports `<prefix>-UserPool` and this client.
-2. SSM SecureString parameters under `/<prefix>/sanchoris/`. `deploy sanchoris` reads them and passes them to the stack as `NoEcho` parameters, through a file of mode 600 that it deletes; the stack puts them into the environment of the functions that need them. A new value reaches the functions with the next deploy.
+2. SSM SecureString parameters under `/<prefix>/sanchoris/`. `deploy sanchoris` checks that every one exists before it creates a change set.
+   - Secret values (`ssm-cold-start-secrets`) never enter the stack: a function gets only the parameter name in `<VARIABLE>_SSM_PARAM` and reads the values with `ssm:GetParameters` (`WithDecryption`) at cold start. Its role may read only the names it gets, and decrypt only through SSM. A new value reaches a function at its next cold start; to force it, deploy or update the function's configuration.
+   - Non-secret IDs are read by `deploy sanchoris` and passed to the stack as `NoEcho` parameters, through a file of mode 600 that it deletes; the stack puts them into the environment. A new value reaches the functions with the next deploy.
 
-   | Name | Variable |
-   |------|----------|
-   | `github-app-id` | `GITHUB_APP_ID` |
-   | `github-app-private-key` | `GITHUB_APP_PRIVATE_KEY` (PEM) |
-   | `github-app-client-id` | `GITHUB_APP_CLIENT_ID` |
-   | `github-app-client-secret` | `GITHUB_APP_CLIENT_SECRET` |
-   | `github-webhook-secret` | `GITHUB_WEBHOOK_SECRET` |
-   | `thread-token-signing-key` | `THREAD_TOKEN_SIGNING_KEY` (32+ bytes) |
-   | `credential-key` | `SANCHORIS_CREDENTIAL_KEY` (32 random bytes in base64) |
+   | Name | Variable | How the function gets it |
+   |------|----------|--------------------------|
+   | `github-app-id` | `GITHUB_APP_ID` | environment |
+   | `github-app-private-key` | `GITHUB_APP_PRIVATE_KEY` (PEM) | `GITHUB_APP_PRIVATE_KEY_SSM_PARAM` |
+   | `github-app-client-id` | `GITHUB_APP_CLIENT_ID` (api only) | environment |
+   | `github-app-client-secret` | `GITHUB_APP_CLIENT_SECRET` (api only) | `GITHUB_APP_CLIENT_SECRET_SSM_PARAM` |
+   | `github-webhook-secret` | `GITHUB_WEBHOOK_SECRET` (api only) | `GITHUB_WEBHOOK_SECRET_SSM_PARAM` |
+   | `thread-token-signing-key` | `THREAD_TOKEN_SIGNING_KEY` (32+ bytes) | `THREAD_TOKEN_SIGNING_KEY_SSM_PARAM` |
+   | `credential-key` | `SANCHORIS_CREDENTIAL_KEY` (32 random bytes in base64) | `SANCHORIS_CREDENTIAL_KEY_SSM_PARAM` |
 
    ```bash
    aws ssm put-parameter --type SecureString --name /dev-k8s/sanchoris/thread-token-signing-key --value "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
@@ -59,14 +61,14 @@ Fargate registers and reuses a derived task definition per base revision and ima
 
 Both `dev-k8s-sanchoris` and `prd-k8s-sanchoris` APIs integrate with Stripe: `dev` uses a Stripe test environment and `prd` uses Stripe live mode. Keep the API key and webhook signing secret in SSM SecureString parameters under `/<prefix>/sanchoris/`. Keep the price and Portal configuration IDs in the same Stripe environment as the API key.
 
-| SSM name | API environment variable |
-|---|---|
-| `stripe-secret-key` | `SANCHORIS_STRIPE_SECRET_KEY` |
-| `stripe-webhook-secret` | `SANCHORIS_STRIPE_WEBHOOK_SECRET` |
-| `stripe-price-pro` | `SANCHORIS_STRIPE_PRICE_PRO` |
-| `stripe-price-max` | `SANCHORIS_STRIPE_PRICE_MAX` |
-| `stripe-price-ultra` | `SANCHORIS_STRIPE_PRICE_ULTRA` |
-| `stripe-portal-config` | `SANCHORIS_STRIPE_PORTAL_CONFIG` |
+| SSM name | API environment variable | How the api gets it |
+|---|---|---|
+| `stripe-secret-key` | `SANCHORIS_STRIPE_SECRET_KEY` | `SANCHORIS_STRIPE_SECRET_KEY_SSM_PARAM`, at cold start |
+| `stripe-webhook-secret` | `SANCHORIS_STRIPE_WEBHOOK_SECRET` | `SANCHORIS_STRIPE_WEBHOOK_SECRET_SSM_PARAM`, at cold start |
+| `stripe-price-pro` | `SANCHORIS_STRIPE_PRICE_PRO` | environment |
+| `stripe-price-max` | `SANCHORIS_STRIPE_PRICE_MAX` | environment |
+| `stripe-price-ultra` | `SANCHORIS_STRIPE_PRICE_ULTRA` | environment |
+| `stripe-portal-config` | `SANCHORIS_STRIPE_PORTAL_CONFIG` | environment |
 
 The deploy command accepts only test API keys (`sk_test_` or `rk_test_`) for `dev-k8s` and only live API keys (`sk_live_` or `rk_live_`) for `prd-k8s`. Register the webhook at `<public URL>/webhooks/stripe` (`https://dev-sanchoris.sancode.dev/webhooks/stripe` in dev, `https://sanchoris.sancode.dev/webhooks/stripe` in prd) and configure the Portal in the matching Stripe environment to manage the three Sanchoris prices.
 
@@ -88,7 +90,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
-| The secrets | SSM (above), `NoEcho` |
+| The non-secret IDs | SSM (above), `NoEcho` |
 
 The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
 
