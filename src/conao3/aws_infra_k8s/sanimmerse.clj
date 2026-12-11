@@ -35,8 +35,10 @@
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
    "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM パラメータ (String、`/<prefix>/sanimmerse/<名前>`)。Stripe・Apple のそれぞれ全部あるときだけ使う ---
+;; --- SSM パラメータ (`/<prefix>/sanimmerse/<名前>`)。Stripe・Apple のそれぞれ全部あるときだけ使う ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
+;; secret-parameters の名前は SecureString。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、コールドスタートで値を読む。
+;; それ以外は String で、`<環境変数>` に動的参照で入れる
 
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
@@ -50,6 +52,8 @@
   [["apple-key-id" "APPLE_KEY_ID" #{:api}]
    ["apple-team-id" "APPLE_TEAM_ID" #{:api}]
    ["apple-private-key" "APPLE_PRIVATE_KEY" #{:api}]])
+
+(def secret-parameters #{"stripe-secret-key" "apple-private-key"})
 
 (defn- ssm-name [prefix name] (format "/%s/sanimmerse/%s" prefix name))
 
@@ -69,10 +73,7 @@
             "}}")))
 
 (defn- ssm-env [parameters versions function]
-  (into {}
-        (for [[name env-name functions] parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanimmerse" parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secure-transport-deny [action resource-arn]
   {:Sid "DenyInsecureTransport"
@@ -99,9 +100,15 @@
      pitr? (assoc :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true})
      protect? (assoc :DeletionProtectionEnabled true))})
 
-;; 小文字のメールアドレス。属性は userId・plan・Stripe の顧客と契約
+;; 旧アカウント表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す
 (defn resource-users-table []
   (table "users" [["email" "HASH"]] :protect? true :pitr? true))
+
+;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・plan・Stripe の顧客と契約。環境変数 USERS_TABLE で渡す
+(defn resource-accounts-table []
+  (assoc (table "accounts" [["subject" "HASH"]] :protect? true :pitr? true)
+         :DeletionPolicy "Retain"
+         :UpdateReplacePolicy "Retain"))
 
 ;; アカウントの項目。sk は A#<活動 ID>・R#<field>#<service>#<value>・S・O#<端末>#<アプリ>・T#<トークンのハッシュ>
 (defn resource-data-table []
@@ -213,36 +220,43 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
-(defn resource-api-function-role []
+(defn- secret-statements
+  "function が読む SecureString のパラメータだけを読める権限。"
+  [function parameters]
+  (c.util/ssm-secret-statements "sanimmerse" (c.util/ssm-secret-names parameters secret-parameters function)))
+
+(defn resource-api-function-role [stripe? apple?]
   (lambda-role
    "sanimmerse-api"
    :ApiLogGroup
-   [{:Effect "Allow"
-     :Action item-actions
-     :Resource [(get-att :UsersTable :Arn)
-                (get-att :DataTable :Arn)
-                (get-att :TokensTable :Arn)]}
-    ;; 署名付き URL の転送先。ListBucket があると無いキーが 404 (NoSuchKey) になる
-    {:Effect "Allow"
-     :Action "s3:GetObject"
-     :Resource (sub "${DownloadsBucket.Arn}/*")}
-    {:Effect "Allow"
-     :Action "s3:ListBucket"
-     :Resource (get-att :DownloadsBucket :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action item-actions
+           :Resource [(get-att :AccountsTable :Arn)
+                      (get-att :DataTable :Arn)
+                      (get-att :TokensTable :Arn)]}
+          ;; 署名付き URL の転送先。ListBucket があると無いキーが 404 (NoSuchKey) になる
+          {:Effect "Allow"
+           :Action "s3:GetObject"
+           :Resource (sub "${DownloadsBucket.Arn}/*")}
+          {:Effect "Allow"
+           :Action "s3:ListBucket"
+           :Resource (get-att :DownloadsBucket :Arn)}]
+         (secret-statements :api (concat (when stripe? stripe-parameters) (when apple? apple-parameters))))))
 
 (defn resource-billing-function-role []
   (lambda-role
    "sanimmerse-billing"
    :BillingLogGroup
-   [{:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
-     :Resource (get-att :UsersTable :Arn)}
-    {:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
-     :Resource (get-att :DataTable :Arn)}
-    {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :BillingQueue :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
+           :Resource (get-att :AccountsTable :Arn)}
+          {:Effect "Allow"
+           :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+           :Resource (get-att :DataTable :Arn)}
+          {:Effect "Allow"
+           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
+           :Resource (get-att :BillingQueue :Arn)}]
+         (secret-statements :billing stripe-parameters))))
 
 ;; --- Lambda (同じ成果物、ハンドラだけ違う) ---
 
@@ -267,7 +281,7 @@
     :Environment
     {:Variables
      (merge
-      {:USERS_TABLE {:Ref :UsersTable}
+      {:USERS_TABLE {:Ref :AccountsTable}
        :DATA_TABLE {:Ref :DataTable}
        :TOKENS_TABLE {:Ref :TokensTable}
        :DOWNLOADS_BUCKET {:Ref :DownloadsBucket}
@@ -298,7 +312,7 @@
     :Environment
     {:Variables
      (merge
-      {:USERS_TABLE {:Ref :UsersTable}
+      {:USERS_TABLE {:Ref :AccountsTable}
        :DATA_TABLE {:Ref :DataTable}
        :BILLING_QUEUE_URL {:Ref :BillingQueue}}
       (ssm-env stripe-parameters versions :billing))}
@@ -410,12 +424,13 @@
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanimmerse-http-access"))
 
       :UsersTable (resource-users-table)
+      :AccountsTable (resource-accounts-table)
       :DataTable (resource-data-table)
       :TokensTable (resource-tokens-table)
       :DownloadsBucket (resource-downloads-bucket)
       :DownloadsBucketPolicy (resource-downloads-bucket-policy)
 
-      :ApiFunctionRole (resource-api-function-role)
+      :ApiFunctionRole (resource-api-function-role stripe? apple?)
       :ApiFunction (resource-api-function code-uri stripe? apple? ssm-versions)
 
       :HttpApi (resource-http-api)
@@ -442,6 +457,7 @@
      (a.cfn/list-outputs
       {:SanimmersePublicUrl (public-url)
        :SanimmerseUsersTable {:Ref :UsersTable}
+       :SanimmerseAccountsTable {:Ref :AccountsTable}
        :SanimmerseDataTable {:Ref :DataTable}
        :SanimmerseTokensTable {:Ref :TokensTable}
        :SanimmerseDownloadsBucket {:Ref :DownloadsBucket}

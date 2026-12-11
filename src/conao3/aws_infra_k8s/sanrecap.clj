@@ -72,8 +72,9 @@
 (defn- import-value [export-suffix]
   {"Fn::ImportValue" (sub (str "${Prefix}-" export-suffix))})
 
-;; --- ユーザー (管理人だけが登録する) ---
+;; --- アカウント ---
 
+;; 旧ユーザー表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す
 (defn resource-users-table []
   {:Type "AWS::DynamoDB::Table"
    :DeletionPolicy "Retain"
@@ -86,6 +87,20 @@
     ;; 小文字にしたメールアドレス。属性は userId (ジョブ・利用量のキー) と plan
     :AttributeDefinitions [{:AttributeName "email" :AttributeType "S"}]
     :KeySchema [{:AttributeName "email" :KeyType "HASH"}]}})
+
+;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・plan・Stripe の契約。
+;; 無料体験のカードの登録 (trial#<sha256>) も同じ表に置く。環境変数 USERS_TABLE で渡す
+(defn resource-accounts-table []
+  {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
+   :Properties
+   {:TableName (prefix-name "accounts")
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
+    :BillingMode "PAY_PER_REQUEST"
+    :AttributeDefinitions [{:AttributeName "sub" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "sub" :KeyType "HASH"}]}})
 
 ;; 利用量。キーは (userId, sk)。sk は `videos#<期間>` (動画の本数) と `session#<ジョブ ID>` (面接ごとのターン数)。
 ;; 面接の項目だけ expiresAt (epoch 秒) で TTL 削除する。本文は持たない
@@ -217,45 +232,67 @@
    :Action "s3:ListBucket"
    :Resource (get-att :UploadsBucket :Arn)})
 
-(defn resource-api-function-role []
+;; --- SecureString の SSM パラメータ (`/<prefix>/sanrecap/<名前>`)。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、
+;; コールドスタートで値を読む。[名前 環境変数 渡す関数]
+
+(def secret-parameters
+  [["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api :worker}]
+   ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]])
+
+(defn- active-secret-parameters [stripe?]
+  (filter (fn [[name]] (or stripe? (not= name "stripe-secret-key"))) secret-parameters))
+
+(defn- secret-env [function stripe?]
+  (c.util/ssm-env "sanrecap" (active-secret-parameters stripe?) (constantly true) nil function))
+
+(defn- secret-statements [function stripe?]
+  (c.util/ssm-secret-statements
+   "sanrecap"
+   (c.util/ssm-secret-names (active-secret-parameters stripe?) (constantly true) function)))
+
+(defn resource-api-function-role [stripe?]
   (lambda-role
    :ApiLogGroup
-   [{:Effect "Allow"
-     :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem"]
-     :Resource (get-att :JobsTable :Arn)}
-    ;; PutItem は初回のログインでの自動登録 (条件式で既存の行を上書きしない)
-    {:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
-     :Resource (get-att :UsersTable :Arn)}
-    {:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
-     :Resource (get-att :UsageTable :Arn)}
-    ;; クリップの一覧は表全体を Scan で読む (小さい表)
-    {:Effect "Allow"
-     :Action ["dynamodb:Scan" "dynamodb:GetItem"]
-     :Resource (get-att :ClipsTable :Arn)}
-    {:Effect "Allow"
-     :Action "sns:Publish"
-     :Resource {:Ref :JobsTopic}}
-    ;; PutObject は署名付き POST の署名者として要る
-    {:Effect "Allow"
-     :Action ["s3:PutObject" "s3:GetObject" "s3:DeleteObject"]
-     :Resource (uploads-objects-arn)}
-    (uploads-list-statement)]))
+   (concat
+    [{:Effect "Allow"
+      :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem"]
+      :Resource (get-att :JobsTable :Arn)}
+     ;; PutItem は初回のログインでの自動登録 (条件式で既存の行を上書きしない)、UpdateItem はプランの付け替え (管理人・無効化)
+     {:Effect "Allow"
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+      :Resource (get-att :AccountsTable :Arn)}
+     {:Effect "Allow"
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+      :Resource (get-att :UsageTable :Arn)}
+     ;; クリップの一覧は表全体を Scan で読む (小さい表)
+     {:Effect "Allow"
+      :Action ["dynamodb:Scan" "dynamodb:GetItem"]
+      :Resource (get-att :ClipsTable :Arn)}
+     {:Effect "Allow"
+      :Action "sns:Publish"
+      :Resource {:Ref :JobsTopic}}
+     ;; PutObject は署名付き POST の署名者として要る
+     {:Effect "Allow"
+      :Action ["s3:PutObject" "s3:GetObject" "s3:DeleteObject"]
+      :Resource (uploads-objects-arn)}
+     (uploads-list-statement)]
+   (secret-statements :api stripe?))))
 
 (defn resource-worker-function-role []
   (lambda-role
    :WorkerLogGroup
-   [{:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
-     :Resource (get-att :JobsTable :Arn)}
-    {:Effect "Allow"
-     :Action "sqs:SendMessage"
-     :Resource (get-att :JobsDlq :Arn)}
-    {:Effect "Allow"
-     :Action ["s3:GetObject" "s3:DeleteObject"]
-     :Resource (uploads-objects-arn)}
-    (uploads-list-statement)]))
+   (concat
+    [{:Effect "Allow"
+      :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
+      :Resource (get-att :JobsTable :Arn)}
+     {:Effect "Allow"
+      :Action "sqs:SendMessage"
+      :Resource (get-att :JobsDlq :Arn)}
+     {:Effect "Allow"
+      :Action ["s3:GetObject" "s3:DeleteObject"]
+      :Resource (uploads-objects-arn)}
+     (uploads-list-statement)]
+   (secret-statements :worker false))))
 
 ;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → SQS → billing Lambda → users 表) ---
 ;; SSM パラメータ `/<prefix>/sanrecap/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` が
@@ -266,9 +303,6 @@
 
 (defn- stripe-ref [name]
   (sub (str "{{resolve:ssm:/${Prefix}/sanrecap/" name "}}")))
-
-(defn- ai-gateway-api-key-ref []
-  (sub "{{resolve:ssm:/${Prefix}/sanrecap/ai-gateway-api-key}}"))
 
 (defn resource-stripe-dlq []
   {:Type "AWS::SQS::Queue"
@@ -327,13 +361,15 @@
 (defn resource-billing-function-role []
   (lambda-role
    :BillingLogGroup
-   [{:Effect "Allow"
-     ;; 契約状態の更新 (attribute_exists) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
-     :Action ["dynamodb:UpdateItem" "dynamodb:PutItem"]
-     :Resource (get-att :UsersTable :Arn)}
+   (list*
+    {:Effect "Allow"
+     ;; 既存の契約の読み出し、契約状態の更新 (attribute_exists) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
+     :Action ["dynamodb:GetItem" "dynamodb:UpdateItem" "dynamodb:PutItem"]
+     :Resource (get-att :AccountsTable :Arn)}
     {:Effect "Allow"
      :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :StripeQueue :Arn)}]))
+     :Resource (get-att :StripeQueue :Arn)}
+    (secret-statements :billing true))))
 
 (defn resource-billing-function [code-uri]
   {:Type "AWS::Serverless::Function"
@@ -350,12 +386,13 @@
     :Role (get-att :BillingFunctionRole :Arn)
     :Environment
     {:Variables
-     {:USERS_TABLE {:Ref :UsersTable}
-      :BILLING_QUEUE_URL {:Ref :StripeQueue}
-      :STRIPE_SECRET_KEY (stripe-ref "stripe-secret-key")
-      :STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
-      :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
-      :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")}}
+     (merge
+      {:USERS_TABLE {:Ref :AccountsTable}
+       :BILLING_QUEUE_URL {:Ref :StripeQueue}
+       :STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
+       :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
+       :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")}
+      (secret-env :billing true))}
     :Events
     {:Drain {:Type "Schedule"
              :Properties {:Schedule "rate(5 minutes)"
@@ -366,10 +403,9 @@
 ;; --- Lambda ---
 
 (defn- stripe-api-env
-  "Checkout と契約の管理に使う Stripe のキーと価格 ID (SSM の動的参照)。"
+  "Checkout と契約の管理に使う Stripe の価格 ID (SSM の動的参照)。秘密鍵は secret-env が渡す。"
   []
-  {:STRIPE_SECRET_KEY (stripe-ref "stripe-secret-key")
-   :STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
+  {:STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
    :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
    :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")
    ;; 契約の管理画面の設定 (Stripe のアカウントは sanplan と共用なので、sanrecap 用の設定を明示する)
@@ -393,7 +429,6 @@
     {:Variables
      (merge
       {:AI_GATEWAY_MODEL {:Ref :AiGatewayModel}
-      :AI_GATEWAY_API_KEY (ai-gateway-api-key-ref)
       :SPEECH_MODEL {"Fn::If" ["HasSpeechModel" {:Ref :SpeechModel} {:Ref "AWS::NoValue"}]}
       :SPEECH_VOICE {"Fn::If" ["HasSpeechVoice" {:Ref :SpeechVoice} {:Ref "AWS::NoValue"}]}
       :ALLOWED_ORIGINS (str/join "," (c.sanrecap-extension/origins))
@@ -402,13 +437,14 @@
       :AUTH_DOMAIN (import-value "UserPoolDomain")
       ;; ID トークンの aud がこのクライアントのものか、API で確かめる
       :COGNITO_CLIENT_ID (import-value "SanrecapUserPoolClient")
-      :USERS_TABLE {:Ref :UsersTable}
+      :USERS_TABLE {:Ref :AccountsTable}
       :USAGE_TABLE {:Ref :UsageTable}
       :CLIPS_TABLE {:Ref :ClipsTable}
       :JOBS_TABLE {:Ref :JobsTable}
       :JOBS_TOPIC_ARN {:Ref :JobsTopic}
       :UPLOADS_BUCKET {:Ref :UploadsBucket}}
       (role-model-env :TurnModel)
+      (secret-env :api stripe?)
       (when stripe? (stripe-api-env)))}
     :Events
     {;; /healthz と /account (アカウントページの HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。それ以外のパスは既定のオーソライザー (Cognito) で守る
@@ -452,9 +488,9 @@
     {:Variables
      (merge
       {:AI_GATEWAY_MODEL {:Ref :AiGatewayModel}
-       :AI_GATEWAY_API_KEY (ai-gateway-api-key-ref)
        :JOBS_TABLE {:Ref :JobsTable}
        :UPLOADS_BUCKET {:Ref :UploadsBucket}}
+      (secret-env :worker false)
       (role-model-env :SessionModel :DebriefModel))}
     :Events
     {:JobsNotification {:Type "SNS"
@@ -638,6 +674,7 @@
      :ApiAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanrecap-api-access"))
 
      :UsersTable (resource-users-table)
+     :AccountsTable (resource-accounts-table)
      :UsageTable (resource-usage-table)
      :ClipsTable (resource-clips-table)
      :UploadsBucket (resource-uploads-bucket)
@@ -648,7 +685,7 @@
      :JobsDlq (resource-jobs-dlq)
      :JobsDlqPolicy (resource-jobs-dlq-policy)
 
-     :ApiFunctionRole (resource-api-function-role)
+     :ApiFunctionRole (resource-api-function-role (:stripe? param))
      :WorkerFunctionRole (resource-worker-function-role)
      :ApiFunction (resource-api-function (:code-uri param) (:stripe? param))
      :WorkerFunction (resource-worker-function (:code-uri param))
@@ -681,6 +718,7 @@
       :SanrecapApiFunction {:Ref :ApiFunction}
       :SanrecapWorkerFunction {:Ref :WorkerFunction}
       :SanrecapUsersTable {:Ref :UsersTable}
+      :SanrecapAccountsTable {:Ref :AccountsTable}
       :SanrecapUsageTable {:Ref :UsageTable}
       :SanrecapClipsTable {:Ref :ClipsTable}
       :SanrecapUploadsBucket {:Ref :UploadsBucket}
@@ -715,11 +753,25 @@
         {:keys [valid source]} (json/parse-string out keyword)]
     (when (= (count valid) (count names)) source)))
 
+(defn- ensure-ssm-parameters-exist
+  "Lambda がコールドスタートで読む SSM パラメータ `/<prefix>/sanrecap/<名前>` が無ければ、deploy の前に止める。値は読まない。
+   stripe-secret-key は stripe-event-source が Stripe の経路の有無と一緒に確かめる。"
+  [prefix names]
+  (let [names (map #(format "/%s/sanrecap/%s" prefix %) names)
+        found (-> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters" "--names"
+                         (concat names ["--query" "Parameters[*].Name" "--output" "json"]))
+                  :out
+                  (json/parse-string))
+        missing (remove (set found) names)]
+    (when (seq missing)
+      (throw (ex-info (str "missing SSM parameter(s): " (str/join " " missing)) {:missing missing})))))
+
 (defn deploy [param]
   (let [file (fs/file "target/cfn/sanrecap.json")
         prefix (-> param :prefix)
         stack-name (str prefix "-" "sanrecap")
         api-cert (or (System/getenv "SANRECAP_API_CERTIFICATE_ARN") (api-certificate-arn prefix))
+        _ (ensure-ssm-parameters-exist prefix ["ai-gateway-api-key"])
         stripe-source (stripe-event-source prefix)
         code-uri (str (fs/absolutize
                        (or (System/getenv "SANRECAP_DIST")
@@ -738,7 +790,8 @@
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
     (c.util/ensure-trimmed-ssm-values (format "/%s/sanrecap/" prefix))
     (c.util/ensure-stack-deployable stack-name)
-    ;; AI Gateway のキーとモデル ID は SSM パラメータ (String) に先に置いておく。モデル ID は名前だけを渡し、キーはテンプレートが動的参照で読む (スタックのパラメータに値を出さない)
+    ;; AI Gateway のキー (SecureString) とモデル ID (String) は SSM パラメータに先に置いておく。どちらも名前だけを渡す
+    ;; (モデル ID はスタックのパラメータ、キーは Lambda がコールドスタートで読む)
     (c.util/eshell "sam" "deploy"
                    "--template-file" (str (fs/path file))
                    "--stack-name" stack-name
