@@ -75,7 +75,7 @@
                          (mapcat (fn [[_ resource]] (keys (get-in resource [:Properties :Environment :Variables])))
                                  (resources-of-type template #{"AWS::Serverless::Function" "AWS::Lambda::Function"}))))))
 
-;; Secrets that must reach a Lambda only as `<NAME>_SSM_PARAM` (a SecureString read at cold start), never as a value.
+;; Secrets that must reach a Lambda only as `<NAME>_SSM_PARAM` (a String parameter read at cold start), never as a value.
 (def plaintext-secret-names
   #{"STRIPE_SECRET_KEY" "SANMEMORY_CREDENTIAL_KEY" "SANPDF_ENTITLEMENT_SECRET" "SANPDF_ENTITLEMENT_PRIVATE_KEY"
     "AI_GATEWAY_API_KEY" "APPLE_PRIVATE_KEY" "FREEE_CLIENT_SECRET" "GITHUB_APP_PRIVATE_KEY" "GITHUB_APP_CLIENT_SECRET"
@@ -102,6 +102,39 @@
       (testing (str module " " (name id))
         (is (contains? (:Properties queue) :SqsManagedSseEnabled))
         (is (false? (get-in queue [:Properties :SqsManagedSseEnabled])))))))
+
+(defn- policy-statements
+  "Every IAM statement in the template: inline role policies, managed policies and SAM `Policies`."
+  [template]
+  (for [[_ resource] (:Resources template)
+        :let [props (:Properties resource)]
+        document (concat (map :PolicyDocument (:Policies props))
+                         [(:PolicyDocument props)])
+        :when (map? document)
+        statement (let [st (:Statement document)] (if (map? st) [st] st))]
+    statement))
+
+(defn- actions [statement]
+  (let [action (:Action statement)] (if (string? action) [action] action)))
+
+(deftest no-kms-actions
+  (let [templates (into {} (templates))]
+    (testing "the check sees the role statements of every stack with Lambda functions"
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+        (is (seq (policy-statements (templates module))) module)))
+    (doseq [[module template] templates]
+      (is (empty? (filter #(str/starts-with? (str/lower-case %) "kms:") (mapcat actions (policy-statements template))))
+          module)
+      (is (not (str/includes? (json/generate-string template) "resolve:ssm-secure:")) module))))
+
+(deftest secrets-read-at-cold-start-have-ssm-get-parameters
+  (let [templates (into {} (templates))]
+    (testing "Stripe variants have `_SSM_PARAM` variables, so the check is not vacuous"
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris"]]
+        (is (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names (templates module))) module)))
+    (doseq [[module template] templates
+            :when (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names template))]
+      (is (some #(= "ssm:GetParameters" %) (mapcat actions (policy-statements template))) module))))
 
 (defn- tables [template]
   (resources-of-type template #{"AWS::DynamoDB::Table"}))
@@ -172,7 +205,7 @@
     (assoc @seen :secret secret)))
 
 (deftest cognito-deploy-passes-the-secret-through-a-private-file
-  (let [{:keys [args file permissions overrides secret]} (deploy-cognito-with-ssm-type "SecureString")]
+  (let [{:keys [args file permissions overrides secret]} (deploy-cognito-with-ssm-type "String")]
     (is (not-any? #(str/includes? % secret) args))
     (is (str/ends-with? (str file) ".yaml"))
     (is (= "rw-------" permissions))
@@ -180,8 +213,9 @@
             "SanlangWebOrigin" "" "GoogleClientSecret" secret}
            overrides))
     (is (not (fs/exists? file))))
-  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be a SecureString"
-                        (deploy-cognito-with-ssm-type "String"))))
+  (testing "a SecureString (KMS-billed) parameter is refused"
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be a String"
+                          (deploy-cognito-with-ssm-type "SecureString")))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.policy-test)]

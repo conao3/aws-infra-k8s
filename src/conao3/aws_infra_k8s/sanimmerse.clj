@@ -37,8 +37,8 @@
 
 ;; --- SSM パラメータ (`/<prefix>/sanimmerse/<名前>`)。Stripe・Apple のそれぞれ全部あるときだけ使う ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
-;; secret-parameters の名前は SecureString。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、コールドスタートで値を読む。
-;; それ以外は String で、`<環境変数>` に動的参照で入れる
+;; パラメータはすべて Standard の String (KMS を使わない)。secret-parameters の名前は Lambda に `<環境変数>_SSM_PARAM`
+;; (パラメータ名) を渡し、コールドスタートで値を読む。それ以外は `<環境変数>` に動的参照で入れる
 
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
@@ -217,7 +217,7 @@
              statements)}}]}})
 
 (defn- secret-statements
-  "function が読む SecureString のパラメータだけを読める権限。"
+  "function が読む秘密のパラメータだけを読める権限 (`ssm:GetParameters`)。"
   [function parameters]
   (c.util/ssm-secret-statements "sanimmerse" (c.util/ssm-secret-names parameters secret-parameters function)))
 

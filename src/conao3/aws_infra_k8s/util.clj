@@ -45,7 +45,8 @@
 
 (defn ssm-env
   "Lambda environment for parameters ([ssm-name env-name functions]) that function reads.
-   A name in secrets becomes `<ENV>_SSM_PARAM` holding the parameter name (the Lambda reads the SecureString at cold start);
+   A name in secrets becomes `<ENV>_SSM_PARAM` holding the parameter name (the Lambda reads the String parameter at cold
+   start, so the value never enters the template or the Lambda configuration);
    any other name becomes `<ENV>` holding (ref-fn name), a dynamic reference to a String parameter."
   [product parameters secrets ref-fn function]
   (into {}
@@ -56,19 +57,15 @@
             [(keyword env-name) (ref-fn name)]))))
 
 (defn ssm-secret-statements
-  "IAM statements that let a Lambda read exactly the SecureString parameters `/${Prefix}/<product>/<name>` in names:
-   `ssm:GetParameters` on their ARNs and `kms:Decrypt` only through SSM in this Region (the AWS managed key `aws/ssm`
-   has no fixed ARN, so the key is scoped with `kms:ViaService`). Empty when names is empty."
+  "IAM statements that let a Lambda read exactly the secret parameters `/${Prefix}/<product>/<name>` in names:
+   `ssm:GetParameters` on their ARNs. The parameters are Standard `String` (no KMS key, so no `kms:Decrypt` and no
+   KMS request charge). Empty when names is empty."
   [product names]
   (when (seq names)
     [{:Effect "Allow"
       :Action "ssm:GetParameters"
       :Resource (mapv #(hash-map "Fn::Sub" (format "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/%s/%s" product %))
-                      names)}
-     {:Effect "Allow"
-      :Action "kms:Decrypt"
-      :Resource {"Fn::Sub" "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*"}
-      :Condition {:StringEquals {"kms:ViaService" {"Fn::Sub" "ssm.${AWS::Region}.amazonaws.com"}}}}]))
+                      names)}]))
 
 (defn get-stack-status [stack-name]
   (->> (or (-> (eshell {:out :string :continue true} "aws" "cloudformation" "describe-stacks" "--stack-name" stack-name)

@@ -218,7 +218,7 @@
    :Action "s3:ListBucket"
    :Resource (get-att :UploadsBucket :Arn)})
 
-;; --- SecureString の SSM パラメータ (`/<prefix>/sanrecap/<名前>`)。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、
+;; --- 秘密の SSM パラメータ (Standard の String、`/<prefix>/sanrecap/<名前>`)。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、
 ;; コールドスタートで値を読む。[名前 環境変数 渡す関数]
 
 (def secret-parameters
@@ -774,7 +774,7 @@
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
     (c.util/ensure-trimmed-ssm-values (format "/%s/sanrecap/" prefix))
     (c.util/ensure-stack-deployable stack-name)
-    ;; AI Gateway のキー (SecureString) とモデル ID (String) は SSM パラメータに先に置いておく。どちらも名前だけを渡す
+    ;; AI Gateway のキーとモデル ID (どちらも String) は SSM パラメータに先に置いておく。どちらも名前だけを渡す
     ;; (モデル ID はスタックのパラメータ、キーは Lambda がコールドスタートで読む)
     (c.util/eshell "sam" "deploy"
                    "--template-file" (str (fs/path file))

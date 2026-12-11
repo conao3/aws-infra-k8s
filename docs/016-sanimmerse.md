@@ -42,7 +42,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | `api` | On `accounts`, `data` and `tokens`: `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` (transactions are authorized through the item actions). `s3:GetObject` on the downloads bucket's objects and `s3:ListBucket` on the bucket (a missing key then answers 404) |
 | `billing` | `GetItem`, `UpdateItem` on `accounts`; `GetItem`, `Query`, `PutItem`, `UpdateItem` on `data`; receive and delete on the billing queue |
 
-With Stripe or Sign in with Apple configured, each role also has `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com` (`api`: `stripe-secret-key` and `apple-private-key`; `billing`: `stripe-secret-key`).
+With Stripe or Sign in with Apple configured, each role also has `ssm:GetParameters` on exactly the secret parameters the function reads, and no `kms:` permission (`api`: `stripe-secret-key` and `apple-private-key`; `billing`: `stripe-secret-key`).
 
 Both write only to their own log group.
 
@@ -74,11 +74,11 @@ The prd `cognito` stack also holds the sanplan, sanrecap and sanchoris clients, 
 
 ## Stripe
 
-Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/sanimmerse/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` must all exist; `deploy sanimmerse` reads them with `aws ssm get-parameters` and, only then, adds the billing queue, bus, rule and function and the Stripe variables of `api`. `stripe-secret-key` is a `SecureString`: the functions get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value at cold start, so a new key reaches them at their next cold start. The others are `String`, referenced with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanimmerse/<name>:<version>}}`), so a new value reaches the functions on the next `deploy sanimmerse`.
+Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/sanimmerse/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` must all exist; `deploy sanimmerse` reads them with `aws ssm get-parameters` and, only then, adds the billing queue, bus, rule and function and the Stripe variables of `api`. All six are `String` (no KMS key). For `stripe-secret-key` the functions get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value at cold start, so a new key reaches them at their next cold start. The others are referenced with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanimmerse/<name>:<version>}}`), so a new value reaches the functions on the next `deploy sanimmerse`.
 
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
-| `stripe-secret-key` | Stripe restricted key (`rk_...`), SecureString | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
+| `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
 | `stripe-price-pro` | Price ID of `Sanimmerse Pro` (USD 20 a month, lookup key `sanimmerse_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-price-max` | Price ID of `Sanimmerse Max` (USD 100 a month, lookup key `sanimmerse_max_monthly`) | `STRIPE_PRICE_MAX` | api, billing |
 | `stripe-price-ultra` | Price ID of `Sanimmerse Ultra` (USD 200 a month, lookup key `sanimmerse_ultra_monthly`) | `STRIPE_PRICE_ULTRA` | api, billing |
@@ -86,7 +86,7 @@ Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/
 | `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
 
 ```bash
-aws ssm put-parameter --type SecureString --name /dev-k8s/sanimmerse/stripe-secret-key --value '<rk_...>'
+aws ssm put-parameter --type String --name /dev-k8s/sanimmerse/stripe-secret-key --value '<rk_...>'
 aws ssm put-parameter --type String --name /dev-k8s/sanimmerse/stripe-price-pro --value '<price id>'
 ```
 
@@ -94,16 +94,16 @@ On the Stripe side (test mode on dev, live mode on prd): the three products with
 
 ## Sign in with Apple
 
-The api function signs the client secret of the Sign in with Apple REST API (`https://appleid.apple.com/auth/token` and `/auth/revoke`) with a Sign in with Apple key of the team (Apple Developer → Keys, service Sign in with Apple, primary App ID `dev.sancode.sanimmerse`). The three parameters `/<prefix>/sanimmerse/apple-{key-id,team-id,private-key}` must all exist; `deploy sanimmerse` reads them like the Stripe ones and, only then, adds the variables to `api`: `APPLE_KEY_ID` and `APPLE_TEAM_ID` (String) with versioned dynamic references, and `APPLE_PRIVATE_KEY_SSM_PARAM`, the name of the SecureString `apple-private-key` that `api` reads at cold start. The same key serves dev and prd.
+The api function signs the client secret of the Sign in with Apple REST API (`https://appleid.apple.com/auth/token` and `/auth/revoke`) with a Sign in with Apple key of the team (Apple Developer → Keys, service Sign in with Apple, primary App ID `dev.sancode.sanimmerse`). The three parameters `/<prefix>/sanimmerse/apple-{key-id,team-id,private-key}` must all exist; `deploy sanimmerse` reads them like the Stripe ones and, only then, adds the variables to `api`: `APPLE_KEY_ID` and `APPLE_TEAM_ID` (String) with versioned dynamic references, and `APPLE_PRIVATE_KEY_SSM_PARAM`, the name of the String parameter `apple-private-key` that `api` reads at cold start. The same key serves dev and prd.
 
 | Name | Value | Variable |
 |------|-------|----------|
 | `apple-key-id` | Key ID (10 characters) | `APPLE_KEY_ID` |
 | `apple-team-id` | Team ID `Z4383RWSA2` | `APPLE_TEAM_ID` |
-| `apple-private-key` | The `.p8` file as it is (PKCS #8 PEM, several lines), SecureString | `APPLE_PRIVATE_KEY_SSM_PARAM` |
+| `apple-private-key` | The `.p8` file as it is (PKCS #8 PEM, several lines) | `APPLE_PRIVATE_KEY_SSM_PARAM` |
 
 ```bash
-aws ssm put-parameter --type SecureString --name /dev-k8s/sanimmerse/apple-private-key --value file://AuthKey_<key id>.p8
+aws ssm put-parameter --type String --name /dev-k8s/sanimmerse/apple-private-key --value file://AuthKey_<key id>.p8
 ```
 
 The key stays out of the Lambda configuration; it can only sign Sign in with Apple requests of this team.

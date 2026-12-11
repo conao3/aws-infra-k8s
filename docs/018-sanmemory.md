@@ -33,13 +33,13 @@ flowchart LR
 
 Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter Store Standard under `/<prefix>/sanmemory/`.
 
-- `credential-key` and `stripe-secret-key` are `SecureString` (AWS managed key `aws/ssm`). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters` (with decryption); its role has `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com`. A new value reaches a function at its next cold start.
-- The others are `String`, injected with version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanmemory/<name>:<version>}}`, so a new value reaches the functions on the next `deploy sanmemory`.
+- `credential-key` and `stripe-secret-key` are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
+- The others are injected with version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanmemory/<name>:<version>}}`, so a new value reaches the functions on the next `deploy sanmemory`.
 
 | SSM Parameter | App Environment Variable | Lambda Functions | Source / Origin |
 |---|---|---|---|
-| `/<prefix>/sanmemory/credential-key` (SecureString) | `SANMEMORY_CREDENTIAL_KEY_SSM_PARAM` | `api`, `billing` | Auto-generated 32-byte base64 key (`openssl rand -base64 32`), seals per-store BYO LLM API keys with AES-256-GCM (`aad = store_id`) |
-| `/<prefix>/sanmemory/stripe-secret-key` (SecureString) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Stripe Dashboard restricted key (`rk_test_...` on dev, `rk_live_...` on prd) |
+| `/<prefix>/sanmemory/credential-key` (String) | `SANMEMORY_CREDENTIAL_KEY_SSM_PARAM` | `api`, `billing` | Auto-generated 32-byte base64 key (`openssl rand -base64 32`), seals per-store BYO LLM API keys with AES-256-GCM (`aad = store_id`) |
+| `/<prefix>/sanmemory/stripe-secret-key` (String) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Stripe Dashboard restricted key (`rk_test_...` on dev, `rk_live_...` on prd) |
 | `/<prefix>/sanmemory/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Stripe product `sanmemory Pro` (USD 20/mo) price ID |
 | `/<prefix>/sanmemory/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Stripe product `sanmemory Max` (USD 100/mo) price ID |
 | `/<prefix>/sanmemory/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Stripe product `sanmemory Ultra` (USD 200/mo) price ID |

@@ -40,8 +40,8 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 ## Prerequisites
 
 1. `deploy cognito` with the sanchoris app client (export `<prefix>-SanchorisUserPoolClient`): authorization code, no secret, Google only, callback `<origin>/auth/callback` and logout `<origin>/login`. The stack imports `<prefix>-UserPool` and this client.
-2. SSM SecureString parameters under `/<prefix>/sanchoris/`. `deploy sanchoris` checks that every one exists before it creates a change set.
-   - Secret values (`ssm-cold-start-secrets`) never enter the stack: a function gets only the parameter name in `<VARIABLE>_SSM_PARAM` and reads the values with `ssm:GetParameters` (`WithDecryption`) at cold start. Its role may read only the names it gets, and decrypt only through SSM. A new value reaches a function at its next cold start; to force it, deploy or update the function's configuration.
+2. SSM `String` parameters (Standard, no KMS) under `/<prefix>/sanchoris/`. `deploy sanchoris` checks that every one exists before it creates a change set.
+   - Secret values (`ssm-cold-start-secrets`) never enter the stack: a function gets only the parameter name in `<VARIABLE>_SSM_PARAM` and reads the values with `ssm:GetParameters` at cold start. Its role may read only the names it gets and has no `kms:` permission. A new value reaches a function at its next cold start; to force it, deploy or update the function's configuration.
    - Non-secret IDs are read by `deploy sanchoris` and passed to the stack as `NoEcho` parameters, through a file of mode 600 that it deletes; the stack puts them into the environment. A new value reaches the functions with the next deploy.
 
    | Name | Variable | How the function gets it |
@@ -55,7 +55,7 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
    | `credential-key` | `SANCHORIS_CREDENTIAL_KEY` (32 random bytes in base64) | `SANCHORIS_CREDENTIAL_KEY_SSM_PARAM` |
 
    ```bash
-   aws ssm put-parameter --type SecureString --name /dev-k8s/sanchoris/thread-token-signing-key --value "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+   aws ssm put-parameter --type String --name /dev-k8s/sanchoris/thread-token-signing-key --value "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
    ```
 
 3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the functions built there by `nix develop .#lambda --command make lambda`.
@@ -68,7 +68,7 @@ Fargate registers and reuses a derived task definition per base revision and ima
 
 ## Stripe
 
-Both `dev-k8s-sanchoris` and `prd-k8s-sanchoris` APIs integrate with Stripe: `dev` uses a Stripe test environment and `prd` uses Stripe live mode. Keep the API key and webhook signing secret in SSM SecureString parameters under `/<prefix>/sanchoris/`. Keep the price and Portal configuration IDs in the same Stripe environment as the API key.
+Both `dev-k8s-sanchoris` and `prd-k8s-sanchoris` APIs integrate with Stripe: `dev` uses a Stripe test environment and `prd` uses Stripe live mode. Keep the API key and webhook signing secret in SSM `String` parameters under `/<prefix>/sanchoris/`. Keep the price and Portal configuration IDs in the same Stripe environment as the API key.
 
 | SSM name | API environment variable | How the api gets it |
 |---|---|---|

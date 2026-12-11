@@ -34,8 +34,8 @@
 
 ;; SSM parameters under /<prefix>/sanmemory/<name>
 ;; [ssm-name env-var #{functions}]
-;; Names in secret-parameters are SecureString: the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the
-;; value at cold start. The others are String parameters resolved into `<env-var>` by a dynamic reference.
+;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM`
+;; (the parameter name) and reads the value at cold start; the others are resolved into `<env-var>` by a dynamic reference.
 (def core-parameters
   [["credential-key" "SANMEMORY_CREDENTIAL_KEY" #{:api :billing}]])
 
@@ -64,7 +64,7 @@
   (c.util/ssm-env "sanmemory" parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secret-statements
-  "Read access to the SecureString parameters function reads."
+  "Read access (`ssm:GetParameters`) to the secret parameters function reads."
   [function stripe?]
   (c.util/ssm-secret-statements
    "sanmemory"

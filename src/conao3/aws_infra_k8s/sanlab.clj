@@ -41,8 +41,8 @@
 
 ;; --- SSM parameters (`/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
 ;; [param-name env-var-name target-functions]. nil env-var-name is passed as a stack parameter.
-;; Names in secret-parameters are SecureString: the Lambda gets `<ENV>_SSM_PARAM` (the parameter name) and reads the
-;; value at cold start. The others are String parameters resolved into `<ENV>` by a dynamic reference.
+;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<ENV>_SSM_PARAM`
+;; (the parameter name) and reads the value at cold start; the others are resolved into `<ENV>` by a dynamic reference.
 
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
@@ -211,7 +211,7 @@
              statements)}}]}})
 
 (defn- secret-statements
-  "Read access to the SecureString parameters function reads."
+  "Read access (`ssm:GetParameters`) to the secret parameters function reads."
   [function stripe?]
   (c.util/ssm-secret-statements
    "sanlab"

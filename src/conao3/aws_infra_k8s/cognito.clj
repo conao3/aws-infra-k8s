@@ -56,8 +56,9 @@
     :ProviderDetails
     {:authorize_scopes "email openid profile"
      ;; クライアント ID は SSM Parameter Store (String) の動的参照。
-     ;; シークレットは SecureString の `/{prefix}/cognito/google-client-secret` を deploy が読み、NoEcho のパラメータで渡す
-     ;; (ssm-secure の動的参照は UserPoolIdentityProvider に使えず、Secrets Manager は有料なので使わない)
+     ;; シークレットは String の `/{prefix}/cognito/google-client-secret` を deploy が読み、NoEcho のパラメータで渡す
+     ;; (String の動的参照 resolve:ssm は値を秘密として伏せない。ssm-secure の動的参照は UserPoolIdentityProvider に使えず、
+     ;; SecureString は KMS の復号、Secrets Manager は秘密ごとに課金されるので使わない)
      :client_id (sub "{{resolve:ssm:/${Prefix}/cognito/google-client-id}}")
      :client_secret {:Ref :GoogleClientSecret}}
     :AttributeMapping
@@ -367,7 +368,7 @@
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix :DomainName :CertificateArn])
      {:GoogleClientSecret {:Type "String" :NoEcho true
-                           :Description "Google OAuth client secret, read by deploy from the SecureString SSM parameter /<prefix>/cognito/google-client-secret"}
+                           :Description "Google OAuth client secret, read by deploy from the String SSM parameter /<prefix>/cognito/google-client-secret"}
       :SanlangWebOrigin {:Type "String" :Default ""
                          :Description "Sanlang web origin without trailing slash; empty uses the environment default"
                          :AllowedPattern "|https://[^/\\s]+|http://localhost(:[0-9]+)?"}})
@@ -421,18 +422,20 @@
                         {:prefix (:prefix param)})))))
 
 (defn- google-client-secret
-  "SecureString の SSM パラメータ `/<prefix>/cognito/google-client-secret` を復号して読む。無い、空、SecureString でなければ止める。"
+  "String の SSM パラメータ `/<prefix>/cognito/google-client-secret` を読む。無い、空、String でなければ止める
+   (SecureString は読むたびに KMS の復号が課金されるので受け付けない)。"
   [prefix]
   (let [name (format "/%s/cognito/google-client-secret" prefix)
         {:keys [Type Value]} (-> (c.util/eshell {:out :string :continue true} "aws" "ssm" "get-parameter" "--region" "ap-northeast-1"
-                                                "--name" name "--with-decryption" "--output" "json")
+                                                "--name" name "--output" "json")
                                  :out
                                  (json/parse-string true)
                                  :Parameter)]
     (when (str/blank? Value)
-      (throw (ex-info (str "set the SecureString SSM parameter first: " name) {:name name})))
-    (when-not (= "SecureString" Type)
-      (throw (ex-info (str "the SSM parameter must be a SecureString: " name) {:name name :type Type})))
+      (throw (ex-info (str "set the String SSM parameter first: " name) {:name name})))
+    (when-not (= "String" Type)
+      (throw (ex-info (str "the SSM parameter must be a String (not a SecureString, which bills KMS): " name)
+                      {:name name :type Type})))
     Value))
 
 (defn deploy [param]
@@ -449,7 +452,7 @@
     (c.util/ensure-trimmed-ssm-values (format "/%s/cognito/" (-> param :prefix)))
     (c.util/ensure-stack-deployable stack-name)
     ;; Google の client_id はテンプレートが SSM パラメータ `/{prefix}/cognito/google-client-id` を動的参照で受ける。
-    ;; client_secret は SecureString から読み、mode 600 の一時ファイルで NoEcho のパラメータ GoogleClientSecret に渡す
+    ;; client_secret は String の SSM パラメータから読み、mode 600 の一時ファイルで NoEcho のパラメータ GoogleClientSecret に渡す
     ;; (eshell は引数を表示するので、値をコマンドラインに載せない)。sam は .json を読まないので、JSON (YAML の部分集合) を .yaml に書く
     (let [overrides {:Env (-> param :env)
                      :Prefix (-> param :prefix)

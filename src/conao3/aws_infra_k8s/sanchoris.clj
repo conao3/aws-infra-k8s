@@ -86,9 +86,9 @@
 (def channel-stage-name "prod")
 (def channel-routes ["$connect" "$disconnect" "$default"])
 
-;; --- SSM パラメータ (SecureString、`/<prefix>/sanchoris/<名前>`) ---
+;; --- SSM パラメータ (Standard の String、`/<prefix>/sanchoris/<名前>`。KMS を使わない) ---
 ;; 秘密値 (`ssm-cold-start-secrets`) はパラメータ名 (`<ENV>_SSM_PARAM`) のみを Lambda 環境変数へ渡し、
-;; コールドスタート時に `ssm:GetParameters` (WithDecryption) で読み込む。非秘密 ID はスタックパラメータから渡す。
+;; コールドスタート時に `ssm:GetParameters` で読み込む。非秘密 ID はスタックパラメータから渡す。
 
 (def secrets
   [["GITHUB_APP_ID" "github-app-id"]

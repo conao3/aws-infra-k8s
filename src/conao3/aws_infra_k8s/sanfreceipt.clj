@@ -42,8 +42,8 @@
 
 ;; --- SSM パラメータ (`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
-;; secret-parameters の名前は SecureString。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、コールドスタートで値を読む。
-;; それ以外は String で、`<環境変数>` に動的参照で入れる
+;; パラメータはすべて Standard の String (KMS を使わない)。secret-parameters の名前は Lambda に `<環境変数>_SSM_PARAM`
+;; (パラメータ名) を渡し、コールドスタートで値を読む。それ以外は `<環境変数>` に動的参照で入れる
 
 (def ssm-parameters
   [["freee-client-id" "FREEE_CLIENT_ID" #{:api}]
@@ -77,7 +77,7 @@
   (c.util/ssm-env "sanfreceipt" ssm-parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secret-statements
-  "function が読む SecureString のパラメータだけを読める権限。"
+  "function が読む秘密のパラメータだけを読める権限 (`ssm:GetParameters`)。"
   [function]
   (c.util/ssm-secret-statements "sanfreceipt" (c.util/ssm-secret-names ssm-parameters secret-parameters function)))
 

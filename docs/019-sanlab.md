@@ -44,18 +44,18 @@ Two stacks per environment, plus the shared `cognito` stack:
 
 | Function | Permissions |
 |---|---|
-| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; with Stripe, `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com` (`stripe-secret-key`) |
-| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `Scan`, `PutItem`, `UpdateItem`, `DeleteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `<prefix>-sanlab-billing`; `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com` (`stripe-secret-key`) |
+| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
+| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `Scan`, `PutItem`, `UpdateItem`, `DeleteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `<prefix>-sanlab-billing`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
 
 ## SSM Parameters and Secrets Manager Inventory
 
-Secrets Manager is not used (`0` secrets). All Stripe parameters are stored in SSM Parameter Store Standard. `stripe-secret-key` is a `SecureString`: `api` and `billing` get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value once at cold start, so a new key reaches them at their next cold start. The others are `String`, injected via version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanlab/<name>:<version>}}` so updated values roll out to Lambda on the next `deploy sanlab`.
+Secrets Manager is not used (`0` secrets). All Stripe parameters are stored in SSM Parameter Store Standard. All are `String` (no KMS key). For `stripe-secret-key`, `api` and `billing` get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value once at cold start, so a new key reaches them at their next cold start. The others are injected via version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanlab/<name>:<version>}}` so updated values roll out to Lambda on the next `deploy sanlab`.
 
 Billing resources and Stripe environment variables are included **only when all 6 parameters exist**.
 
 | SSM Parameter | App Environment Variable | Consuming Lambda Function(s) | Value Origin |
 |---|---|---|---|
-| `/<prefix>/sanlab/stripe-secret-key` (SecureString) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Manual (Stripe Dashboard restricted key `rk_test_...` on dev, `rk_live_...` on prd) |
+| `/<prefix>/sanlab/stripe-secret-key` (String) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Manual (Stripe Dashboard restricted key `rk_test_...` on dev, `rk_live_...` on prd) |
 | `/<prefix>/sanlab/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Pro`, USD 20/mo) |
 | `/<prefix>/sanlab/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Max`, USD 100/mo) |
 | `/<prefix>/sanlab/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Ultra`, USD 200/mo) |
@@ -161,10 +161,10 @@ Run in Stripe **test mode** for `dev` and **live mode** for `prd`. Register `ale
 1. Run `scripts/stripe-setup.mjs` in `sancode-org/sanlab` to create or locate the `Sanlab Pro` ($20/mo), `Sanlab Max` ($100/mo), and `Sanlab Ultra` ($200/mo) prices and the Customer Portal configuration (`bpc_...`).
 2. Create a Stripe restricted key (`rk_test_...` / `rk_live_...`) with read access to Customers, Products, Prices, and Payment Methods (trial card fingerprint checks) and write access to Checkout Sessions, Customer Portal, and Subscriptions.
 3. In Stripe Dashboard (Developers → Workbench → Event destinations → Add destination → Amazon EventBridge), create destination `<prefix>-sanlab-billing` targeting the environment's AWS account ID in `ap-northeast-1` with snapshot payloads for `customer.subscription.created`, `customer.subscription.updated`, and `customer.subscription.deleted`. Note the partner event source name (`aws.partner/stripe.com/ed_...`, also visible via `aws events list-event-sources`).
-4. Write the six parameters to SSM Parameter Store (the secret key as `SecureString`, the rest as `String`) in `ap-northeast-1` (ensure no leading or trailing whitespace):
+4. Write the six parameters to SSM Parameter Store (all as `String`) in `ap-northeast-1` (ensure no leading or trailing whitespace):
    ```bash
    PREFIX=dev-k8s   # or prd-k8s
-   aws ssm put-parameter --type SecureString --overwrite --name "/${PREFIX}/sanlab/stripe-secret-key" --value '<rk_...>'
+   aws ssm put-parameter --type String --overwrite --name "/${PREFIX}/sanlab/stripe-secret-key" --value '<rk_...>'
    aws ssm put-parameter --type String --overwrite --name "/${PREFIX}/sanlab/stripe-price-pro"     --value '<price_...>'
    aws ssm put-parameter --type String --overwrite --name "/${PREFIX}/sanlab/stripe-price-max"     --value '<price_...>'
    aws ssm put-parameter --type String --overwrite --name "/${PREFIX}/sanlab/stripe-price-ultra"   --value '<price_...>'
