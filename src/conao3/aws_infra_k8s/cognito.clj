@@ -55,10 +55,10 @@
     :UserPoolId {:Ref :UserPool}
     :ProviderDetails
     {:authorize_scopes "email openid profile"
-     ;; SSM Parameter Store (String) の動的参照。値はコマンドラインにもパラメータにも出ない。
-     ;; ssm-secure (SecureString) は UserPoolIdentityProvider に使えないので平文の String を読む
+     ;; 動的参照。値はコマンドラインにもパラメータにも出ない。
+     ;; クライアント ID は SSM Parameter Store (String)、シークレットは Secrets Manager (SecretString が値そのもの)
      :client_id (sub "{{resolve:ssm:/${Prefix}/cognito/google-client-id}}")
-     :client_secret (sub "{{resolve:ssm:/${Prefix}/cognito/google-client-secret}}")}
+     :client_secret (sub "{{resolve:secretsmanager:/${Prefix}/cognito/google-client-secret}}")}
     :AttributeMapping
     {:email "email"
      :email_verified "email_verified"
@@ -430,8 +430,8 @@
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
     (c.util/ensure-trimmed-ssm-values (format "/%s/cognito/" (-> param :prefix)))
     (c.util/ensure-stack-deployable stack-name)
-    ;; Google の client_id / client_secret は、テンプレートが SSM パラメータ
-    ;; `/{prefix}/cognito/google-client-{id,secret}` の動的参照で受けるので、ここでは取得しない
+    ;; Google の client_id は SSM パラメータ `/{prefix}/cognito/google-client-id`、client_secret は Secrets Manager の
+    ;; シークレット `/{prefix}/cognito/google-client-secret` をテンプレートが動的参照で受けるので、ここでは取得しない
     (let [overrides {:Env (-> param :env)
                      :Prefix (-> param :prefix)
                      :DomainName (-> param :domain-name)
