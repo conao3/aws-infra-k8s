@@ -37,8 +37,12 @@
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
    "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM parameters (String, `/<prefix>/sanpdf/<name>`). Enabled only when all 6 exist ---
+;; --- SSM parameters (String, `/<prefix>/sanpdf/<name>`) ---
 
+(def core-parameters
+  [["entitlement-secret" "SANPDF_ENTITLEMENT_SECRET" #{:api}]])
+
+;; Enabled only when all 6 exist
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
@@ -225,6 +229,7 @@
        :SANPDF_ADMIN_EMAILS "conao3@sancode.dev"
        ;; With a custom domain, reject requests outside Cloudflare's published IP ranges with 403.
        :SANPDF_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
+      (ssm-env core-parameters versions :api)
       (when stripe? (ssm-env stripe-parameters versions :api)))}}})
 
 (defn resource-billing-function [code-uri versions]
@@ -435,12 +440,17 @@
         prefix (:prefix param)
         stack-name (str prefix "-sanpdf")
         dir (code-uri)
+        core (or (ssm-values prefix core-parameters)
+                 (throw (ex-info (format "missing required SSM parameter(s) under /%s/sanpdf/: %s"
+                                         prefix (str/join ", " (map first core-parameters)))
+                                 {:prefix prefix :parameters (mapv first core-parameters)})))
         stripe (ssm-values prefix stripe-parameters)
+        ssm-versions (merge (update-vals core :version) (update-vals stripe :version))
         cert (or (System/getenv "SANPDF_CERTIFICATE_ARN")
                  (export-value (str prefix "-SanpdfCertificateArn")))]
     (write-template file {:code-uri dir
                           :stripe? (boolean stripe)
-                          :ssm-versions (update-vals stripe :version)})
+                          :ssm-versions ssm-versions})
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
     (c.util/ensure-trimmed-ssm-values (format "/%s/sanpdf/" prefix))
     (c.util/ensure-stack-deployable stack-name)
