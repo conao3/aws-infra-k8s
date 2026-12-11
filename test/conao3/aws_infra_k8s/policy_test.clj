@@ -119,6 +119,8 @@
     (doseq [[module template] templates]
       (is (empty? (filter #(str/starts-with? (str/lower-case %) "kms:") (mapcat actions (policy-statements template))))
           module)
+      (testing "nor in any other form (SAM policy statements, policy templates, conditions)"
+        (is (not (re-find #"(?i)\"kms:" (json/generate-string template))) module))
       (is (not (str/includes? (json/generate-string template) "resolve:ssm-secure:")) module))))
 
 (deftest secrets-read-at-cold-start-have-ssm-get-parameters

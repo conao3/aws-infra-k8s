@@ -54,13 +54,13 @@ misconfigurations:
     statement: node-exporter exposes its host port for Prometheus.
   - id: KSV-0121
     paths: ["k8s/**"]
-    statement: node-exporter mounts /, /proc and /sys read-only to read host metrics.
+    statement: node-exporter mounts /, /proc and /sys to read host metrics.
   - id: KSV-0041
     paths: ["k8s/**"]
-    statement: traefik and kube-state-metrics read Secrets (TLS certificates; secret metadata metrics) as upstream ships them.
+    statement: The traefik and kube-state-metrics ClusterRoles cover Secrets (TLS certificates; Secret metrics).
   - id: KSV-0047
     paths: ["k8s/**"]
-    statement: Prometheus reads node metrics through nodes/proxy as upstream ships it.
+    statement: Prometheus scrapes node and kubelet metrics through nodes/proxy.
   - id: KSV-0014
     paths: ["k8s/**"]
     statement: Existing workloads write to their root filesystem; read-only roots are a separate hardening change.
