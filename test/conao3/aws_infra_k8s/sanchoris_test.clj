@@ -53,3 +53,12 @@
              :MaxAge 3600}]
            (get-in resources [:RecordsBucket :Properties :CorsConfiguration :CorsRules])))
     (is (not (contains? (get-in resources [:DocsBucket :Properties]) :CorsConfiguration)))))
+
+(deftest workspaces-span-three-availability-zones
+  (let [resources (:Resources (template))]
+    (is (= [0 1 2] (for [id [:PublicSubnet :PublicSubnet2 :PublicSubnet3]]
+                     (get-in resources [id :Properties :AvailabilityZone "Fn::Select" 0]))))
+    (is (= "10.1.0.0/24" (get-in resources [:PublicSubnet :Properties :CidrBlock])))
+    (is (contains? resources :PublicSubnetRouteTableAssociation))
+    (is (= {"Fn::Join" ["," [{:Ref :PublicSubnet} {:Ref :PublicSubnet2} {:Ref :PublicSubnet3}]]}
+           (get-in resources [:WorkerFunction :Properties :Environment :Variables :SANCHORIS_ECS_SUBNETS])))))

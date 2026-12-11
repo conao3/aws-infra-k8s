@@ -29,7 +29,11 @@
 ;; 非現行バージョンを消すまでの日数。どちらのバケットもバージョニングは無効なので、有効にしたときに古い版が溜まり続けないための備え
 (def noncurrent-retention-days 30)
 (def vpc-cidr "10.1.0.0/16")
-(def public-subnet-cidr "10.1.0.0/24")
+;; Workspace の公開サブネット (論理 ID、CIDR、AZ の番号)。Fargate Spot の空きを AZ をまたいで探せるよう、東京の 3 つの AZ に置く
+(def public-subnets
+  [[:PublicSubnet "10.1.0.0/24" 0]
+   [:PublicSubnet2 "10.1.1.0/24" 1]
+   [:PublicSubnet3 "10.1.2.0/24" 2]])
 (def workspace-ephemeral-storage-gib 30)
 ;; タスク定義の大きさ。worker が RunTask の overrides で Plan の大きさに置き換える
 (def workspace-cpu "1024")
@@ -327,14 +331,14 @@
     :EnableDnsHostnames true
     :Tags [{:Key "Name" :Value (prefix-name "vpc")}]}})
 
-(defn- availability-zone [] {"Fn::Select" [0 {"Fn::GetAZs" ""}]})
+(defn- availability-zone [index] {"Fn::Select" [index {"Fn::GetAZs" ""}]})
 
-(defn resource-subnet [cidr tag]
+(defn resource-subnet [cidr az-index tag]
   {:Type "AWS::EC2::Subnet"
    :Properties
    {:VpcId {:Ref :Vpc}
     :CidrBlock cidr
-    :AvailabilityZone (availability-zone)
+    :AvailabilityZone (availability-zone az-index)
     :MapPublicIpOnLaunch false
     :Tags [{:Key "Name" :Value (prefix-name tag)}]}})
 
@@ -523,7 +527,7 @@
           :SANCHORIS_ECS_TASK_DEFINITION_ARM64 (prefix-name "workspace-arm64")
           :SANCHORIS_ECS_TASK_DEFINITION_X86_64 (prefix-name "workspace-x86_64")
           :SANCHORIS_ECS_CONTAINER workspace-container
-          :SANCHORIS_ECS_SUBNETS {:Ref :PublicSubnet}
+          :SANCHORIS_ECS_SUBNETS {"Fn::Join" ["," (mapv (fn [[id]] {:Ref id}) public-subnets)]}
           :SANCHORIS_ECS_SECURITY_GROUPS {:Ref :WorkspaceSecurityGroup}
           :SANCHORIS_ECS_ASSIGN_PUBLIC_IP "ENABLED"}))
 
@@ -871,16 +875,20 @@
      {:Vpc (resource-vpc)
       :InternetGateway (resource-internet-gateway)
       :GatewayAttachment (resource-gateway-attachment)
-      :PublicSubnet (resource-subnet public-subnet-cidr "public")
       :PublicRouteTable (resource-route-table "public")
       :PublicRoute (resource-public-route)
-      :PublicSubnetRouteTableAssociation (resource-route-table-association :PublicSubnet :PublicRouteTable)
 
       :WorkspaceSecurityGroup (resource-workspace-security-group)
 
       :WorkspaceRepository (resource-workspace-repository)
       :Cluster (resource-cluster)
       :WorkspaceExecutionRole (resource-workspace-execution-role)}
+     ;; 最初のサブネットは名前 public と関連付けの論理 ID を変えない (置き換えを避ける)
+     (into {} (for [[id cidr az-index] public-subnets
+                    :let [suffix (subs (name id) (count "PublicSubnet"))]
+                    resource [[id (resource-subnet cidr az-index (str "public" (when (seq suffix) (str "-" suffix))))]
+                              [(keyword (str (name id) "RouteTableAssociation")) (resource-route-table-association id :PublicRouteTable)]]]
+                resource))
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
@@ -927,7 +935,8 @@
         :SanchorisDispatcherDlqUrl {:Ref :DispatcherDlq}
         :SanchorisWorkspaceRepositoryUri (get-att :WorkspaceRepository :RepositoryUri)
         :SanchorisCluster {:Ref :Cluster}
-        :SanchorisPublicSubnet {:Ref :PublicSubnet}}))
+        :SanchorisPublicSubnet {:Ref :PublicSubnet}
+        :SanchorisPublicSubnets {"Fn::Join" ["," (mapv (fn [[id]] {:Ref id}) public-subnets)]}}))
      ;; Cloudflare の CNAME の向け先 (カスタムドメインを作ったときだけ)
      {:SanchorisApiDomainTarget {:Condition "UseApiDomains"
                                  :Value (get-att :HttpDomain :RegionalDomainName)}
