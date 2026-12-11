@@ -20,14 +20,27 @@
     (is (= 90 (get-in records ["cleanup" :ExpirationInDays])))
     (is (nil? (get (rules (template) :DocsBucket) "staging")))))
 
-(deftest the-functions-never-delete-objects
-  (let [actions (for [[_ resource] (:Resources (template))
-                      statement (get-in resource [:Properties :Policies 0 :PolicyDocument :Statement])
-                      action (let [a (:Action statement)] (if (string? a) [a] a))]
-                  action)]
-    (is (seq actions))
-    (is (some #{"s3:PutObject"} actions))
-    (is (not-any? #{"s3:DeleteObject" "s3:*"} actions))))
+(defn- role-actions [template role]
+  (for [statement (get-in template [:Resources role :Properties :Policies 0 :PolicyDocument :Statement])
+        :when (= "Allow" (:Effect statement))
+        action (let [a (:Action statement)] (if (string? a) [a] a))]
+    [action (:Resource statement)]))
+
+(deftest only-the-worker-deletes-objects
+  (let [t (template)
+        deletes (fn [role] (set (for [[action resource] (role-actions t role)
+                                      :when (#{"s3:DeleteObject" "s3:*"} action)]
+                                  [action resource])))]
+    (is (= #{["s3:DeleteObject" [{"Fn::Sub" "${DocsBucket.Arn}/*"} {"Fn::Sub" "${RecordsBucket.Arn}/*"}]]}
+           (deletes :WorkerFunctionRole)))
+    (is (empty? (deletes :ApiFunctionRole)))
+    (is (empty? (deletes :DispatcherFunctionRole)))
+    (is (some #{"s3:PutObject"} (map first (role-actions t :ApiFunctionRole))))))
+
+(deftest buckets-drop-incomplete-uploads-and-old-versions
+  (doseq [bucket [:DocsBucket :RecordsBucket]]
+    (is (= {:DaysAfterInitiation 1} (get-in (rules (template) bucket) ["cleanup" :AbortIncompleteMultipartUpload])))
+    (is (= {:NoncurrentDays 30} (get-in (rules (template) bucket) ["cleanup" :NoncurrentVersionExpiration])))))
 
 (deftest the-app-posts-attachments-to-the-records-bucket
   (let [resources (:Resources (template))]

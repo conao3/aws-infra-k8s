@@ -23,9 +23,11 @@
 ;; Plan の retentionDays の最大 (infra/plans.json)
 (def record-retention-days 90)
 ;; records バケットの staging/ (control plane が確認する前のアップロード) を消すまでの日数。
-;; 関数は削除権限を持たないので、確認後のアップロードはこの規則で消える
+;; staging/ の後始末は関数でなくこの規則が行う (削除権限は退会の処理を担う worker だけが持つ)
 (def staging-prefix "staging/")
 (def staging-retention-days 1)
+;; 非現行バージョンを消すまでの日数。どちらのバケットもバージョニングは無効なので、有効にしたときに古い版が溜まり続けないための備え
+(def noncurrent-retention-days 30)
 (def vpc-cidr "10.1.0.0/16")
 (def public-subnet-cidr "10.1.0.0/24")
 (def workspace-ephemeral-storage-gib 30)
@@ -59,7 +61,7 @@
    {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
-    :grants [:tables :docs :records :connections :work-consume :work-send :schedules :ecs]}
+    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :schedules :ecs]}
    {:id "Dispatcher" :name "dispatcher" :code "worker" :timeout dispatcher-timeout-sec :memory 512
     :env common-env
     :secrets common-secrets
@@ -175,6 +177,7 @@
 
 (defn resource-bucket
   "expiration-days があればバケット全体をその日数で、staging-days があれば staging/ をその日数で消す。
+  未完了の multipart upload は 1 日で中止し、非現行バージョンは noncurrent-retention-days で消す。
   post-origin があれば、その origin のブラウザから presigned POST でアップロードできる (CORS)。"
   [expiration-days & {:keys [staging-days post-origin]}]
   {:Type "AWS::S3::Bucket"
@@ -190,7 +193,8 @@
      :LifecycleConfiguration
      {:Rules (cond-> [(cond-> {:Id "cleanup"
                                :Status "Enabled"
-                               :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}
+                               :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}
+                               :NoncurrentVersionExpiration {:NoncurrentDays noncurrent-retention-days}}
                         expiration-days (assoc :ExpirationInDays expiration-days))]
                staging-days (conj {:Id "staging"
                                    :Status "Enabled"
@@ -533,6 +537,10 @@
                     :Resource (get-att :MainTable :Arn)}]
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
+    ;; 退会した User の u/<user>/ を消す (worker だけ。api と dispatcher は消さない)
+    :delete-objects [{:Effect "Allow"
+                      :Action "s3:DeleteObject"
+                      :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
     :connections [{:Effect "Allow"
                    :Action "execute-api:ManageConnections"
                    :Resource [(sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/${ChannelStage}/POST/@connections/*")
