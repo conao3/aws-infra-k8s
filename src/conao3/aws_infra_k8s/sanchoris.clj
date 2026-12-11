@@ -67,7 +67,9 @@
 
 (def channel-routes ["$connect" "$disconnect" "$default"])
 
-;; --- SSM パラメータ (SecureString、`/<prefix>/sanchoris/<名前>`)。値は手で作り、deploy が読んで、スタックの NoEcho のパラメータから Lambda の環境変数に入れる ---
+;; --- SSM パラメータ (SecureString、`/<prefix>/sanchoris/<名前>`) ---
+;; 秘密値 (`ssm-cold-start-secrets`) はパラメータ名 (`<ENV>_SSM_PARAM`) のみを Lambda 環境変数へ渡し、
+;; コールドスタート時に `ssm:GetParameters` (WithDecryption) で読み込む。非秘密 ID はスタックパラメータから渡す。
 
 (def secrets
   [["GITHUB_APP_ID" "github-app-id"]
@@ -86,8 +88,23 @@
    ["SANCHORIS_STRIPE_PRICE_ULTRA" "stripe-price-ultra"]
    ["SANCHORIS_STRIPE_PORTAL_CONFIG" "stripe-portal-config"]])
 
+(def ssm-cold-start-secrets
+  #{"GITHUB_APP_PRIVATE_KEY"
+    "GITHUB_APP_CLIENT_SECRET"
+    "GITHUB_WEBHOOK_SECRET"
+    "THREAD_TOKEN_SIGNING_KEY"
+    "SANCHORIS_CREDENTIAL_KEY"
+    "SANCHORIS_STRIPE_SECRET_KEY"
+    "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
+
+(def env->ssm-name
+  (into {} (into secrets stripe-secrets)))
+
 (defn- deployment-secrets [stripe?]
   (if stripe? (into secrets stripe-secrets) secrets))
+
+(defn- stack-parameter-secrets [stripe?]
+  (remove (comp ssm-cold-start-secrets first) (deployment-secrets stripe?)))
 
 ;; EventBridge Scheduler の定期実行 (sanchoris の docs/architecture.md「GitHub」)
 (def rate-schedules
@@ -555,6 +572,9 @@
            :Resource (get-att :WorkspaceExecutionRole :Arn)
            :Condition {:StringEquals {"iam:PassedToService" "ecs-tasks.amazonaws.com"}}}]))
 
+(defn- function-ssm-secret-names [f]
+  (vec (keep #(when (ssm-cold-start-secrets %) (env->ssm-name %)) (:secrets f))))
+
 (defn resource-function-role [f table-spec]
   {:Type "AWS::IAM::Role"
    :Properties
@@ -568,10 +588,11 @@
       :PolicyDocument
       {:Version "2012-10-17"
        :Statement
-       (into [{:Effect "Allow"
-               :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
-               :Resource (get-att (function-log-group-id f) :Arn)}]
-             (mapcat #(grant-statements % table-spec) (:grants f)))}}]}})
+       (-> [{:Effect "Allow"
+             :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
+             :Resource (get-att (function-log-group-id f) :Arn)}]
+           (into (mapcat #(grant-statements % table-spec) (:grants f)))
+           (into (c.util/ssm-secret-statements "sanchoris" (function-ssm-secret-names f))))}}]}})
 
 (def function-globals
   "全 Lambda に共通の設定。SAM の Globals に置く。"
@@ -591,7 +612,10 @@
     :Role (get-att (function-role-id f) :Arn)
     :Environment {:Variables (into (apply merge (map #(env-vars % table-spec) (:env f)))
                                    (for [env-name (:secrets f)]
-                                     [(keyword env-name) {:Ref (secret-parameter-id env-name)}]))}}})
+                                     (if (ssm-cold-start-secrets env-name)
+                                       [(keyword (str env-name "_SSM_PARAM"))
+                                        (c.util/ssm-param-path "sanchoris" (env->ssm-name env-name))]
+                                       [(keyword env-name) {:Ref (secret-parameter-id env-name)}])))}}})
 
 ;; --- Lambda のトリガー (作業キュー、DynamoDB Streams) ---
 
@@ -764,13 +788,12 @@
 (defn- function-resources [table-spec code-dir stripe?]
   (into {}
         (mapcat (fn [f]
-                  [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
-                   [(function-role-id f) (resource-function-role f table-spec)]
-                   [(function-id f) (resource-function
-                                     (cond-> f
-                                       (and stripe? (= api-function (:id f)))
-                                       (update :secrets into (map first stripe-secrets)))
-                                     table-spec code-dir)]])
+                  (let [f (cond-> f
+                            (and stripe? (= api-function (:id f)))
+                            (update :secrets into (map first stripe-secrets)))]
+                    [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
+                     [(function-role-id f) (resource-function-role f table-spec)]
+                     [(function-id f) (resource-function f table-spec code-dir)]]))
                 functions)))
 
 (defn- route-id [prefix route-key]
@@ -788,7 +811,7 @@
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
       :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
-     (into {} (for [[env-name] (deployment-secrets stripe?)]
+     (into {} (for [[env-name] (stack-parameter-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
@@ -1038,5 +1061,5 @@
                            :template-file packaged
                            :change-set change-set
                            :parameters (merge (deploy-parameters param)
-                                              (update-keys (secret-values (:prefix param) (:stripe? input)) secret-parameter-id))}))))
+                                              (update-keys (apply dissoc (secret-values (:prefix param) (:stripe? input)) ssm-cold-start-secrets) secret-parameter-id))}))))
         (println "change set:" change-set)))))
