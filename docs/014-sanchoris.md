@@ -90,7 +90,7 @@ SANCHORIS_EXECUTE=<change set> nix develop --command clojure -M -m conao3.aws-in
 
 For a dev build from `nix develop .#lambda --command make lambda-dev`, set `SANCHORIS_LAMBDA_DIR` to the absolute path of the sanchoris checkout's `target/lambda-dev` for both commands. Release builds use `target/lambda` by default.
 
-The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts, creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template, without calling AWS.
+The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts and the packaged template to the SAM source bucket (stack `aws-sam-cli-managed-default`; `--template-url` takes up to 1 MB, where `--template-body` stops at 51,200 bytes), creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template, without calling AWS.
 
 | Parameter | Source |
 |-----------|--------|

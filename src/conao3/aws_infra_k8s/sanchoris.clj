@@ -1119,10 +1119,25 @@
 (defn- aws [& args]
   (apply c.util/eshell {:out :string} "aws" (concat args ["--region" "ap-northeast-1"])))
 
+(defn- sam-source-bucket
+  "sam package --resolve-s3 が使うバケット (スタック aws-sam-cli-managed-default の SourceBucket)。"
+  []
+  (str/trim (:out (aws "cloudformation" "describe-stacks" "--stack-name" "aws-sam-cli-managed-default"
+                       "--query" "Stacks[0].Outputs[?OutputKey=='SourceBucket'].OutputValue | [0]" "--output" "text"))))
+
+(defn- upload-template
+  "テンプレートを sam のバケットに置いて URL を返す (--template-body の 51,200 バイトを超えても、--template-url は 1 MB まで渡せる)。"
+  [template-file change-set]
+  (let [bucket (sam-source-bucket)
+        key (str "sanchoris/" change-set ".json")]
+    (aws "s3" "cp" "--only-show-errors" (str template-file) (format "s3://%s/%s" bucket key))
+    (format "https://%s.s3.ap-northeast-1.amazonaws.com/%s" bucket key)))
+
 (defn- create-change-set
   "変更セットを作って待つ。パラメータ (秘密を含む) は mode 600 の一時ファイルで渡す。"
   [{:keys [stack-name template-file change-set parameters]}]
-  (let [file (fs/create-temp-file {:posix-file-permissions "rw-------"})]
+  (let [file (fs/create-temp-file {:posix-file-permissions "rw-------"})
+        template-url (upload-template template-file change-set)]
     (try
       (spit (fs/file file)
             (json/generate-string (for [[k v] parameters]
@@ -1132,7 +1147,7 @@
            "--change-set-name" change-set
            "--change-set-type" (if (c.util/get-stack-status stack-name) "UPDATE" "CREATE")
            "--capabilities" "CAPABILITY_IAM" "CAPABILITY_AUTO_EXPAND"
-           "--template-body" (str "file://" template-file)
+           "--template-url" template-url
            "--parameters" (str "file://" file))
       (finally
         (fs/delete file))))
@@ -1158,8 +1173,6 @@
         (timed "sam package"
           (c.util/eshell "sam" "package" "--region" "ap-northeast-1" "--resolve-s3" "--use-json"
                          "--template-file" (str (fs/path file)) "--output-template-file" (str packaged)))
-        ;; create-change-set の --template-body は 51,200 バイトまでなので、詰めて書き直す
-        (spit (fs/file packaged) (json/generate-string (json/parse-string (slurp (fs/file packaged)))))
         (println (:out (timed "change set"
                          (create-change-set
                           {:stack-name stack-name
