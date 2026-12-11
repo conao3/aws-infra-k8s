@@ -7,7 +7,8 @@
    the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ,
    and the `billing` Lambda draining the queue on a 5-minute schedule.
    Not deployed on k8s and excluded from `deploy all`.
-   Code bundle: `apps/api/dist/lambda` (`index.mjs`, `billing.mjs`, `schema.graphql`, `web/`)."
+   Code bundle: `apps/api/target/lambda` (`bootstrap`, the GraalVM native image of the Clojure API, and `web/`).
+   Both functions run the same `bootstrap`; the Lambda handler name (`index.handler` or `billing.handler`) selects the entry point."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -25,9 +26,10 @@
 ;; SQS visibility timeout is 6x the billing Lambda timeout.
 (def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
 (def log-retention-days 30)
-(def runtime "nodejs24.x")
+(def runtime "provided.al2023")
+(def architecture "x86_64")
 ;; Required entries in the Lambda bundle directory.
-(def dist-entries ["index.mjs" "billing.mjs" "schema.graphql" "web"])
+(def dist-entries ["bootstrap" "web"])
 
 (def item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
@@ -221,7 +223,7 @@
    :Properties
    {:FunctionName (prefix-name "api")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures [architecture]
     :Handler "index.handler"
     :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
@@ -248,7 +250,7 @@
    :Properties
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures [architecture]
     :Handler "billing.handler"
     :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
@@ -424,7 +426,7 @@
 (defn- code-uri []
   (let [dir (str (fs/absolutize
                   (or (System/getenv "SANPDF_DIST")
-                      (fs/expand-home "~/ghq/github.com/sancode-org/sanpdf/apps/api/dist/lambda"))))]
+                      (fs/expand-home "~/ghq/github.com/sancode-org/sanpdf/apps/api/target/lambda"))))]
     (doseq [entry dist-entries]
       (when-not (fs/exists? (fs/path dir entry))
         (throw (ex-info (format "build the Lambda bundle of sanpdf first (%s/%s)" dir entry)

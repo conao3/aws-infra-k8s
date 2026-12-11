@@ -1,6 +1,6 @@
 # 020: sanpdf
 
-The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Node.js Lambda (`api`) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ, and the `billing` Lambda draining the queue every 5 minutes.
+The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Lambda (`api`, the GraalVM native image of the Clojure API) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ, and the `billing` Lambda draining the queue every 5 minutes.
 
 ## Architecture Diagram
 
@@ -8,13 +8,13 @@ The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Browser (Zero-Upload PDF Engine + SPA + GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanpdf / sanpdf.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanpdf-http, $default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanpdf-api (nodejs24.x, arm64, 1024 MB, 29 s)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanpdf-api (provided.al2023, x86_64, 1024 MB, 29 s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanpdfUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanpdf (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   ApiFn -. stateless fetch .-> SaaS["External SaaS (Notion, Airtable, Sheets, HubSpot, Salesforce, Stripe, REST; kintone excluded)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanpdf-stripe)"]
   Bus --> BillingQ["SQS: <prefix>-sanpdf-billing (180 s visibility, maxReceiveCount 5) + DLQ (14 d)"]
-  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (nodejs24.x, arm64, 256 MB, 30 s)"]
+  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, x86_64, 256 MB, 30 s)"]
   BillingQ --> BillingFn
   BillingFn <--> Table
 ```
