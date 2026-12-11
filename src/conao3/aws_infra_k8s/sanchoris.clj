@@ -153,10 +153,13 @@
 (defn- append-only? [table] (:appendOnly table))
 
 (defn resource-table
-  "追記だけの表は TTL を無効にする (過去の expires_at を書いて記録を消させない)。"
+  "追記だけの表は TTL を無効にする (過去の expires_at を書いて記録を消させない)。
+   保存時暗号化は `tables.json` の指定によらず DynamoDB の既定 (AWS 所有キー) にする。KMS (aws/dynamodb) はリクエスト課金がある。"
   [table]
   {:Type "AWS::DynamoDB::Table"
-   :Properties (cond-> (assoc (:properties table) :TableName (prefix-name (:role table)))
+   :Properties (cond-> (assoc (:properties table)
+                              :TableName (prefix-name (:role table))
+                              :SSESpecification {:SSEEnabled false})
                  (and (append-only? table) (get-in table [:properties :TimeToLiveSpecification]))
                  (assoc-in [:TimeToLiveSpecification :Enabled] false))})
 

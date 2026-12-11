@@ -136,6 +136,9 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 - **Access control**: IAM role-based access control
 - **Mount targets**: Private subnets only
 
+#### DynamoDB
+- **Encryption**: Encryption at rest with DynamoDB's default AWS owned key on every san product table. No table uses the AWS managed KMS key `aws/dynamodb` or a customer managed key (KMS requests are billed): sanmemory and sanchoris set `SSESpecification` to `{SSEEnabled: false}`, the others leave it out. `test/conao3/aws_infra_k8s/policy_test.clj` fails when a generated san* table sets `SSEEnabled` to `true`.
+
 #### SQS
 - **Encryption**: None. Server-side encryption stays off on every san product queue and DLQ (sanmemory, sanrecap, sanimmerse, sanfreceipt, sanpdf, sanlab, sanchoris, sanlang and sanplan), and each queue definition sets `SqsManagedSseEnabled` to `false` (SQS turns SSE on by default for new queues, so the setting has to be explicit). The queues carry transient job and billing events only, and queue policies already limit access to the owning stack over TLS. `test/conao3/aws_infra_k8s/policy_test.clj` (`clojure -M:test`) fails when a generated san* queue leaves the setting out or sets it to `true`.
 

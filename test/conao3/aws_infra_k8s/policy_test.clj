@@ -18,7 +18,8 @@
    [conao3.aws-infra-k8s.util :as util]))
 
 ;; Minimal stand-in for sanchoris's infra/tables.json (a main table with a stream and an append-only audit table),
-;; so the test does not depend on a checkout of the sanchoris repository.
+;; so the test does not depend on a checkout of the sanchoris repository. Like the real file, both tables ask for KMS
+;; encryption (`SSEEnabled: true`), which the stack has to override.
 (def sanchoris-table-spec
   {:tables [{:logicalId "MainTable" :role "main" :tableNameEnv "SANCHORIS_TABLE_MAIN"
              :properties {:BillingMode "PAY_PER_REQUEST"
@@ -27,12 +28,14 @@
                           :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
                                       {:AttributeName "sk" :KeyType "RANGE"}]
                           :StreamSpecification {:StreamViewType "NEW_AND_OLD_IMAGES"}
-                          :DeletionProtectionEnabled true}}
+                          :DeletionProtectionEnabled true
+                          :SSESpecification {:SSEEnabled true}}}
             {:logicalId "AuditTable" :role "audit" :tableNameEnv "SANCHORIS_TABLE_AUDIT" :appendOnly true
              :properties {:BillingMode "PAY_PER_REQUEST"
                           :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}]
                           :KeySchema [{:AttributeName "pk" :KeyType "HASH"}]
-                          :DeletionProtectionEnabled true}}]
+                          :DeletionProtectionEnabled true
+                          :SSESpecification {:SSEEnabled true}}}]
    :appendOnlyDeniedActions ["dynamodb:UpdateItem" "dynamodb:DeleteItem"]})
 
 (def sanlang-param {:env "dev" :prefix "dev-k8s" :sanlang-web-origin "https://dev-sanlang.sancode.dev"})
@@ -99,6 +102,23 @@
       (testing (str module " " (name id))
         (is (contains? (:Properties queue) :SqsManagedSseEnabled))
         (is (false? (get-in queue [:Properties :SqsManagedSseEnabled])))))))
+
+(defn- tables [template]
+  (resources-of-type template #{"AWS::DynamoDB::Table"}))
+
+(deftest dynamodb-uses-the-default-aws-owned-key
+  (let [templates (into {} (templates))]
+    (testing "every product stack with tables is checked, so the check is not vacuous"
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+        (is (pos? (count (tables (templates module)))) module)))
+    (doseq [[module template] templates
+            [id table] (tables template)]
+      (testing (str module " " (name id))
+        (is (not (true? (get-in table [:Properties :SSESpecification :SSEEnabled]))))
+        (is (not (contains? (get-in table [:Properties :SSESpecification]) :KMSMasterKeyId)))))
+    (testing "sanchoris overrides the KMS encryption that tables.json asks for"
+      (doseq [[id table] (tables (templates "sanchoris"))]
+        (is (= {:SSEEnabled false} (get-in table [:Properties :SSESpecification])) (name id))))))
 
 (deftest no-secrets-manager-dynamic-references
   (doseq [[module template] (templates)]

@@ -27,7 +27,7 @@ flowchart LR
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with `SanmemoryUserPoolClient` (PKCE, Google IdP) |
 | `<prefix>-sanmemory-certificate` | `deploy sanmemory-certificate` | Regional ACM certificate in `ap-northeast-1` (`<env>-sanmemory.sancode.dev` / `sanmemory.sancode.dev`), export `<prefix>-SanmemoryCertificateArn` |
-| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api` and `billing` Lambdas, DynamoDB `main` and `audit`, S3 `DataBucket`, optional Stripe EventBridge + SQS + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
+| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api` and `billing` Lambdas, DynamoDB `main` and `audit` (encryption at rest with DynamoDB's default AWS owned key, `SSESpecification: {SSEEnabled: false}`, no KMS key), S3 `DataBucket`, optional Stripe EventBridge + SQS + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
 
 ## SSM Parameters and Secrets Manager Inventory
 

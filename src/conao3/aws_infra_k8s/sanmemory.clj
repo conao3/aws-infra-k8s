@@ -116,7 +116,8 @@
     :StreamSpecification {:StreamViewType "NEW_IMAGE"}
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
-    :SSESpecification {:SSEEnabled true}}})
+    ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
+    :SSESpecification {:SSEEnabled false}}})
 
 (defn resource-audit-table []
   {:Type "AWS::DynamoDB::Table"
@@ -133,7 +134,8 @@
     :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled false}
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
-    :SSESpecification {:SSEEnabled true}}})
+    ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
+    :SSESpecification {:SSEEnabled false}}})
 
 (defn resource-data-bucket []
   {:Type "AWS::S3::Bucket"
