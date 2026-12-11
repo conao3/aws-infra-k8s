@@ -1,0 +1,72 @@
+# Findings that `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL` reports and that are accepted.
+# Every entry is scoped to the paths it covers; anything else still fails CI.
+misconfigurations:
+  # --- san* CloudFormation templates generated into target/ (clojure -M:test, clojure -M:write-templates) ---
+  - id: AWS-0096
+    paths: ["target/**"]
+    statement: >-
+      SQS server-side encryption is off on purpose on every san* queue and DLQ (SqsManagedSseEnabled false, enforced by
+      policy_test.clj): the queues hold transient job and billing events, queue policies require TLS, and SSE-KMS bills
+      KMS requests (docs/012-security.md).
+  - id: AWS-0132
+    paths: ["target/**"]
+    statement: >-
+      Buckets use SSE-S3 (AES256). A customer managed KMS key bills per key and per request, which the san* stacks avoid
+      (zero KMS usage).
+  - id: AWS-0095
+    paths: ["target/**"]
+    statement: >-
+      SNS topics (sanchoris AlarmTopic, sanrecap JobsTopic) carry alarm and job notifications without secrets; SSE-KMS
+      would bill KMS requests.
+  - id: AWS-0104
+    paths: ["target/**"]
+    statement: >-
+      sanchoris Workspace tasks need outbound HTTPS to GitHub, package registries and model APIs; they have no inbound
+      rule and do not talk to each other (docs/014-sanchoris.md).
+  - id: AWS-0031
+    paths: ["target/**"]
+    statement: >-
+      The sanchoris workspace repository moves its latest* / runtime-latest* tags on every build by design; release
+      images are referenced by their own tags.
+  - id: AWS-0035
+    paths: ["target/**"]
+    statement: >-
+      False positive: the sanchoris Workspace task volumes are ephemeral task storage (name only), not EFS, so there is
+      no in-transit encryption setting.
+  - id: AWS-0112
+    paths: ["target/**"]
+    statement: >-
+      False positive: the sanrecap AWS::Serverless::Api has no Domain; its custom domain is a separate resource with
+      SecurityPolicy TLS_1_2.
+
+  # --- k3s manifests and the app-admin image (existing cluster workloads, outside the san* serverless stacks) ---
+  - id: KSV-0009
+    paths: ["k8s/**"]
+    statement: efs-csi-driver and node-exporter need the host network.
+  - id: KSV-0010
+    paths: ["k8s/**"]
+    statement: node-exporter needs the host PID namespace.
+  - id: KSV-0017
+    paths: ["k8s/**"]
+    statement: The EFS CSI driver plugin must run privileged to mount volumes.
+  - id: KSV-0024
+    paths: ["k8s/**"]
+    statement: node-exporter exposes its host port for Prometheus.
+  - id: KSV-0121
+    paths: ["k8s/**"]
+    statement: node-exporter mounts /, /proc and /sys read-only to read host metrics.
+  - id: KSV-0041
+    paths: ["k8s/**"]
+    statement: traefik and kube-state-metrics read Secrets (TLS certificates; secret metadata metrics) as upstream ships them.
+  - id: KSV-0047
+    paths: ["k8s/**"]
+    statement: Prometheus reads node metrics through nodes/proxy as upstream ships it.
+  - id: KSV-0014
+    paths: ["k8s/**"]
+    statement: Existing workloads write to their root filesystem; read-only roots are a separate hardening change.
+  - id: KSV-0118
+    paths: ["k8s/**"]
+    statement: Existing workloads use the default security context; pod security settings are a separate hardening change.
+  - id: DS-0002
+    paths: ["docker/app-admin/Dockerfile"]
+    statement: The app-admin image runs as root; a non-root user is a separate hardening change.

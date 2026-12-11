@@ -9,4 +9,6 @@
  {:build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
           :ns-default build}
   :test {:extra-paths ["test"]
-         :main-opts ["-m" "conao3.aws-infra-k8s.test-runner"]}}}
+         :main-opts ["-m" "conao3.aws-infra-k8s.test-runner"]}
+  :write-templates {:extra-paths ["test"]
+                    :main-opts ["-m" "conao3.aws-infra-k8s.write-templates"]}}}

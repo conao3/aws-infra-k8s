@@ -1,0 +1,2 @@
+# Read by `trivy fs` from the working directory (CI: .github/workflows/ci.yml).
+ignorefile: .trivyignore.yaml

@@ -1,0 +1,39 @@
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: cachix/install-nix-action@v32.1.0
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+
+      # Offline: every test stubs external commands, so no AWS credentials are needed (or present).
+      - name: Test
+        run: nix develop --command clojure -M:test
+
+      # Every san* template (cognito and the product stacks, with and without Stripe/Apple) as policy_test builds it.
+      - name: sam validate --lint
+        env:
+          SAM_CLI_TELEMETRY: '0'
+          AWS_EC2_METADATA_DISABLED: 'true'
+        run: |
+          nix develop --command clojure -M:write-templates
+          for template in target/cfn-check/*.json; do
+            nix develop --command sam validate --lint --region ap-northeast-1 --template-file "$template"
+          done
+
+      - name: Trivy
+        run: nix run nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .

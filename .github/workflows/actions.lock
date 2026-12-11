@@ -5,6 +5,9 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/app-admin.yml':
         - 'actions/checkout@v7.0.1'
+    '.github/workflows/ci.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'cachix/install-nix-action@v32.1.0'
     '.github/workflows/deploy-app-admin.yml':
         - 'actions/checkout@v7.0.1'
         - 'aws-actions/amazon-ecr-login@v2.2.0'
@@ -25,3 +28,8 @@ dependencies:
         commit: 'sha1-dc15517bef6b1d2dbba9c6871a971c61ecfbc08e'
         owner_id: 57468012
         repo_id: 220391287
+    'cachix/install-nix-action@v32.1.0':
+        ref: 'v32.1.0'
+        commit: 'sha1-382a9ed9481c7c1f94f68b72ef105b3417c73877'
+        owner_id: 36824654
+        repo_id: 212301524

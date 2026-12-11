@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/banner.png" alt="aws-infra-k8s: Run a low-cost Kubernetes cluster on AWS with Clojure and NixOS" width="880"></p>
 <p align="center"><strong>Run a low-cost Kubernetes cluster on AWS with Clojure and NixOS</strong></p>
-<p align="center"><a href="https://github.com/conao3/aws-infra-k8s/actions/workflows/app-admin.yml"><img src="https://github.com/conao3/aws-infra-k8s/actions/workflows/app-admin.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/aws-infra-k8s" alt="License"></a> <a href="https://github.com/conao3/aws-infra-k8s/stargazers"><img src="https://img.shields.io/github/stars/conao3/aws-infra-k8s?style=flat" alt="GitHub stars"></a></p>
+<p align="center"><a href="https://github.com/conao3/aws-infra-k8s/actions/workflows/ci.yml"><img src="https://github.com/conao3/aws-infra-k8s/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a> <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/aws-infra-k8s" alt="License"></a> <a href="https://github.com/conao3/aws-infra-k8s/stargazers"><img src="https://img.shields.io/github/stars/conao3/aws-infra-k8s?style=flat" alt="GitHub stars"></a></p>
 <p align="center"><a href="#overview">Overview</a> | <a href="#quick-start">Quick Start</a> | <a href="#documentation">Documentation</a> | <a href="#contributing">Contributing</a> | <a href="#license">License</a></p>
 <h1>aws-infra-k8s</h1>
 
@@ -166,6 +166,22 @@ AWS_PROFILE=conao3.dev.k8s AWS_REGION=ap-northeast-1 \
 | **Kubernetes Dashboard** | Cluster management UI | NodePort 31353 (HTTPS) |
 | **Node Exporter** | Host metrics | Internal (scraped by Prometheus) |
 | **kube-state-metrics** | K8s object metrics | Internal (scraped by Prometheus) |
+
+## Checks
+
+`.github/workflows/ci.yml` runs on every push to `master` and every pull request, offline (no AWS credentials):
+
+```bash
+# Unit tests and the cost/secret policy guards over every san* template (policy_test.clj)
+nix develop --command clojure -M:test
+# Every san* template, with and without Stripe/Apple, written to target/cfn-check/ and linted
+nix develop --command clojure -M:write-templates
+for t in target/cfn-check/*.json; do nix develop --command sam validate --lint --region ap-northeast-1 --template-file "$t"; done
+# Vulnerabilities, misconfigurations and secrets (accepted findings: .trivyignore.yaml, read through trivy.yaml)
+nix run nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
+```
+
+Run Trivy on a clean checkout: it scans the working tree, including untracked files.
 
 ## Local Development
 
