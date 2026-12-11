@@ -14,6 +14,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs; 100 messages/s with a burst of 200, and `$connect` 10/s with a burst of 20, shared by every agent, Host and browser, since a WebSocket API has no limit per connection; prd peaked at 16 incoming messages/s and 4 connects a minute over two weeks of December 2026, and the account allows 10,000 requests/s across all its APIs ([quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html)) and 500 new WebSocket connections/s ([WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html))). `$connect` has a REQUEST authorizer (the api Lambda) with an empty identity source, because agents and Hosts send their token as `Authorization: Bearer` and browsers, which cannot set headers on a WebSocket, send it in the `token` query parameter; API Gateway therefore calls the authorizer on every `$connect` and caches nothing. Its context carries the User, thread and Workspace of the connection |
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
+| Alarms | SNS topic `<prefix>-sanchoris-alarms` with an email subscription to `AlarmEmail` (see [Monitoring](#monitoring)), and 9 CloudWatch alarms on it |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
@@ -97,6 +98,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
+| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `conao3@sancode.dev`. Empty creates no email subscription |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
 The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
@@ -117,6 +119,58 @@ docker push $R/dev-k8s-sanchoris-workspace:latest-amd64
 Delete in the reverse order (sanchoris, then sanchoris-certificate and cognito). The tables have deletion protection: turn it off (`aws dynamodb update-table --no-deletion-protection-enabled`) before deleting the stack, and empty the buckets and the ECR repository first.
 
 The dev and prd accounts each allow 1000 concurrent Lambda executions in total, shared with the other products (see the reserved concurrency above). Fargate allows 30 vCPU for On-Demand and 30 for Spot in both accounts.
+
+## Monitoring
+
+The alarms send to the SNS topic `<prefix>-sanchoris-alarms` when they go off and when they are OK again. Each looks at 5 minutes, and a period without data (an idle queue, a function nobody calls) counts as OK.
+
+| Alarm | Metric | Goes off when |
+|-------|--------|---------------|
+| `WorkDlqAlarm`, `DispatcherDlqAlarm` | `ApproximateNumberOfMessagesVisible` (maximum) of `work-dlq.fifo` and `dispatcher-dlq` | a message is in the queue |
+| `{Api,Worker,Dispatcher}ErrorsAlarm` | `Errors` (sum) of the function | an invocation fails (an error, a timeout, a crash) |
+| `{Api,Worker,Dispatcher}ThrottlesAlarm` | `Throttles` (sum) of the function | an invocation was refused for want of concurrency (the reserve is used up, or dev is stopped) |
+| `DispatcherIteratorAgeAlarm` | `IteratorAge` (maximum) of the dispatcher | the newest record the dispatcher got was more than 5 minutes old: the stream is behind, and records the dispatcher has not taken are lost after the 24 hours a stream keeps them |
+
+The email subscription is pending until someone opens the link in the confirmation mail that SNS sends to `AlarmEmail` after the deploy that creates it (`aws sns list-subscriptions-by-topic` shows `PendingConfirmation` until then). Changing `AlarmEmail` makes a new subscription that needs confirming again.
+
+### work-dlq.fifo
+
+A job that failed 5 times (the worker's partial batch failure, or its error) is in `<prefix>-sanchoris-work-dlq.fifo`, kept 14 days. Find why from the worker's log (`/aws/lambda/<prefix>-sanchoris-worker`, the message ID), deploy the fix, then move the jobs back to the work queue:
+
+```bash
+DLQ=$(aws sqs get-queue-url --queue-name <prefix>-sanchoris-work-dlq.fifo --query QueueUrl --output text)
+aws sqs receive-message --queue-url $DLQ --max-number-of-messages 10 --visibility-timeout 0 --attribute-names All   # read the jobs
+aws sqs start-message-move-task --source-arn $(aws sqs get-queue-attributes --queue-url $DLQ --attribute-names QueueArn --query Attributes.QueueArn --output text)
+aws sqs list-message-move-tasks --source-arn <the same ARN>                                                         # until COMPLETED
+```
+
+Without `--destination-arn` the messages go back to the queue they came from, which must be FIFO for a FIFO DLQ ([redrive](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html), [StartMessageMoveTask](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/APIReference/API_StartMessageMoveTask.html)). A job that goes back runs after the later jobs of its group that already ran, so a job that no longer applies (a thread that ended since) is better deleted (`aws sqs delete-message`) than moved. The jobs are written to be run again (sanchoris `docs/architecture.md`, "Writes" and the `MARK#` items).
+
+### dispatcher-dlq
+
+`<prefix>-sanchoris-dispatcher-dlq` gets a message when the dispatcher gave up on a batch of the stream of `main` (10 retries, the batch halved on each error). The message holds **only where the records are**, not the records: `DDBStreamBatchInfo` with `streamArn`, `shardId`, `startSequenceNumber`, `endSequenceNumber`, `batchSize` and `approximateArrivalOfFirstRecord` ([Lambda: DynamoDB Streams failure destinations](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html)). The stream keeps the records 24 hours after they were written ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)), so moving the message back to a queue recovers nothing, and the recovery has to happen within those 24 hours of `approximateArrivalOfFirstRecord`, not the 14 days the DLQ keeps the message:
+
+1. Read the messages (`aws sqs receive-message --queue-url <dispatcher-dlq URL> --max-number-of-messages 10 --visibility-timeout 600`), and the dispatcher's log for the error.
+2. Fetch the records while the stream still has them, and keep them in a file:
+
+   ```bash
+   IT=$(aws dynamodbstreams get-shard-iterator --stream-arn <streamArn> --shard-id <shardId> \
+          --shard-iterator-type AT_SEQUENCE_NUMBER --sequence-number <startSequenceNumber> --query ShardIterator --output text)
+   aws dynamodbstreams get-records --shard-iterator $IT --limit <batchSize> --output json > records.json
+   ```
+
+   Keep the records up to `endSequenceNumber` (`.dynamodb.SequenceNumber`); call `get-records` again with `NextShardIterator` when fewer came.
+   The AWS CLI v2 prints `dynamodb.ApproximateCreationDateTime` as an ISO 8601 string by default, where the Lambda event has epoch seconds; set `cli_timestamp_format = wire` in the profile while fetching, so the file keeps the numbers.
+3. Deploy the fix to the dispatcher, then give it the records again as a stream event, and check that the answer has no `batchItemFailures`:
+
+   ```bash
+   jq --arg arn <streamArn> '{Records: [.Records[] | . + {eventSourceARN: $arn}]}' records.json > event.json
+   aws lambda invoke --function-name <prefix>-sanchoris-dispatcher --cli-binary-format raw-in-base64-out --payload file://event.json out.json && cat out.json
+   ```
+
+4. Delete the message (`aws sqs delete-message` with its receipt handle).
+
+After the 24 hours the records are gone. The items of `main` still hold their current state, and point-in-time recovery (35 days) can restore the table as of a moment to a new table to see the items as they were; what the dispatcher should have done for them (a message to a connection, a one-time schedule, a job on the work queue) is then redone by hand or by the application.
 
 ## Stopping dev
 

@@ -828,6 +828,54 @@
     :ApiId {:Ref api}
     :Stage stage}})
 
+;; --- アラーム (SNS のメールへ) ---
+;; DLQ に 1 件でも入るか、関数の Errors か Throttles が 1 件でも出るか、stream の処理が 5 分以上遅れたら知らせる。
+;; 値の無い時間 (アイドルのキュー、呼ばれない関数) は正常として扱う
+
+(def stream-iterator-age-ms (* 5 60 1000))
+
+(defn resource-alarm-topic []
+  {:Type "AWS::SNS::Topic"
+   :Properties {:TopicName (prefix-name "alarms")}})
+
+(defn resource-alarm-subscription
+  "AlarmEmail が空でなければメールの購読を作る (届いた確認メールのリンクを開くまで送られない)。"
+  []
+  {:Type "AWS::SNS::Subscription"
+   :Condition "UseAlarmEmail"
+   :Properties {:TopicArn {:Ref :AlarmTopic}
+                :Protocol "email"
+                :Endpoint {:Ref :AlarmEmail}}})
+
+(defn resource-alarm [namespace metric statistic dimension value threshold]
+  {:Type "AWS::CloudWatch::Alarm"
+   :Properties
+   {:Namespace namespace
+    :MetricName metric
+    :Dimensions [{:Name dimension :Value value}]
+    :Statistic statistic
+    :Period 300
+    :EvaluationPeriods 1
+    :Threshold threshold
+    :ComparisonOperator "GreaterThanThreshold"
+    :TreatMissingData "notBreaching"
+    :AlarmActions [{:Ref :AlarmTopic}]
+    :OKActions [{:Ref :AlarmTopic}]}})
+
+(defn alarm-resources []
+  (merge
+   {:AlarmTopic (resource-alarm-topic)
+    :AlarmSubscription (resource-alarm-subscription)
+    :DispatcherIteratorAgeAlarm (resource-alarm "AWS/Lambda" "IteratorAge" "Maximum" "FunctionName"
+                                                {:Ref (function-id {:id stream-function})} stream-iterator-age-ms)}
+   (into {} (for [queue [:WorkDlq :DispatcherDlq]]
+              [(keyword (str (name queue) "Alarm"))
+               (resource-alarm "AWS/SQS" "ApproximateNumberOfMessagesVisible" "Maximum" "QueueName" (get-att queue :QueueName) 0)]))
+   (into {} (for [f functions
+                  metric ["Errors" "Throttles"]]
+              [(keyword (str (:id f) metric "Alarm"))
+               (resource-alarm "AWS/Lambda" metric "Sum" "FunctionName" {:Ref (function-id f)} 0)]))))
+
 ;; --- テンプレート ---
 
 (defn- function-resources [table-spec code-dir stripe?]
@@ -855,12 +903,14 @@
       :CertificateArn {:Type "String" :Default ""}
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
-      :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
+      :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}
+      :AlarmEmail {:Type "String" :Default "conao3@sancode.dev"}}
      (into {} (for [[env-name] (stack-parameter-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
     {:DevWorkspaceImages {"Fn::Equals" [{:Ref :Env} "dev"]}
+     :UseAlarmEmail {"Fn::Not" [{"Fn::Equals" [{:Ref :AlarmEmail} ""]}]}
      :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
@@ -909,6 +959,7 @@
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
      (function-resources table-spec code-dir stripe?)
+     (alarm-resources)
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -1027,6 +1078,8 @@
              :WorkspaceImageTag (or (System/getenv "SANCHORIS_WORKSPACE_IMAGE_TAG") "latest")
              :RuntimeImageTag (or (System/getenv "SANCHORIS_RUNTIME_IMAGE_TAG") "runtime-latest")
              :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")}
+      (System/getenv "SANCHORIS_ALARM_EMAIL")
+      (assoc :AlarmEmail (System/getenv "SANCHORIS_ALARM_EMAIL"))
       cert
       (assoc :ApiDomainName (:sanchoris-domain-name param)
              :ChannelDomainName (:sanchoris-channel-domain-name param)

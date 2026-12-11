@@ -3,6 +3,7 @@
    [clojure.test :refer [deftest is]]
    [conao3.aws-infra-k8s.policy-test :as policy]
    [conao3.aws-infra-k8s.sanchoris :as sanchoris]
+   [cheshire.core]
    [conao3.aws-infra-k8s.util :as util]))
 
 (defn- template []
@@ -78,3 +79,23 @@
     (is (= {:ThrottlingRateLimit 100 :ThrottlingBurstLimit 200} (get-in stage [:Properties :DefaultRouteSettings])))
     (is (= {:ThrottlingRateLimit 10 :ThrottlingBurstLimit 20} (get-in stage [:Properties :RouteSettings "$connect"])))
     (is (contains? (:Resources (template)) (keyword (first (:DependsOn stage)))))))
+
+(deftest alarms-cover-the-dlqs-the-functions-and-the-stream
+  (let [resources (:Resources (template))
+        alarms (into {} (filter #(= "AWS::CloudWatch::Alarm" (:Type (val %)))) resources)]
+    (is (= #{:WorkDlqAlarm :DispatcherDlqAlarm :DispatcherIteratorAgeAlarm
+             :ApiErrorsAlarm :ApiThrottlesAlarm :WorkerErrorsAlarm :WorkerThrottlesAlarm
+             :DispatcherErrorsAlarm :DispatcherThrottlesAlarm}
+           (set (keys alarms))))
+    (doseq [[_ {p :Properties}] alarms]
+      (is (= [{:Ref :AlarmTopic}] (:AlarmActions p)))
+      (is (= "notBreaching" (:TreatMissingData p))))
+    (is (= 300000 (get-in alarms [:DispatcherIteratorAgeAlarm :Properties :Threshold])))
+    (is (= "UseAlarmEmail" (get-in resources [:AlarmSubscription :Condition])))
+    (is (= "conao3@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
+
+(deftest the-template-fits-create-change-set
+  ;; create-change-set の --template-body は 51,200 バイトまで。実際の infra/tables.json は試験用より約 1.4 KB 大きい
+  (let [t (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
+            (sanchoris/cfn {:table-spec policy/sanchoris-table-spec :code-dir "dist/lambda" :stripe? true}))]
+    (is (< (count (.getBytes ^String (cheshire.core/generate-string t) "UTF-8")) (- 51200 2500)))))
