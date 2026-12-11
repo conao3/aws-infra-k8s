@@ -65,7 +65,7 @@ The Google OAuth client for the shared Cognito user pool is not in this secret. 
 
 ### 3b. Google OAuth client for Cognito
 
-Both values live in SSM Parameter Store (Standard tier, no charge). The cognito stack and the san* product stacks use no Secrets Manager secret.
+Both values live in SSM Parameter Store (Standard tier, no charge). The cognito, sanmemory, sanpdf, sanlab, sanrecap, sanimmerse, sanfreceipt, sanchoris and sanlang stacks use no Secrets Manager secret (`test/conao3/aws_infra_k8s/policy_test.clj` rejects any `resolve:secretsmanager:` reference in them).
 
 - The client ID is the `String` parameter `/<prefix>/cognito/google-client-id`, which the template reads with `{{resolve:ssm:<name>}}`.
 - The client secret is the `SecureString` parameter `/<prefix>/cognito/google-client-secret` (KMS key `aws/ssm`). `ssm-secure` dynamic references are not supported on `AWS::Cognito::UserPoolIdentityProvider`, so `deploy cognito` reads the value with `aws ssm get-parameter --with-decryption` and passes it as the stack parameter `GoogleClientSecret` (`NoEcho: true`, masked in `describe-stacks` and in the `sam deploy` output). The value goes to `sam deploy` through a mode-600 temporary file (`--parameter-overrides file://<tmp>.yaml`, JSON content) that is deleted afterwards, so it never appears on the command line. `deploy cognito` stops when the parameter is missing, empty, or not a `SecureString`.

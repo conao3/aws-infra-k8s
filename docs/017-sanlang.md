@@ -234,7 +234,7 @@ restricted key.
 `clojure -M:test` runs every `clojure.test` namespace offline (`test/conao3/aws_infra_k8s/test_runner.clj`): the
 Sanlang invariants (`sanlang_test.clj`) and the policy guards over all san* templates (`policy_test.clj`: every SQS
 queue sets `SqsManagedSseEnabled` to `false`, no `resolve:secretsmanager:` reference, no plaintext secret in a
-Lambda environment). `make test` points at an absent root executable. The Nix formatter is for Nix only.
+Lambda environment, with one listed exception: Sanlang's `STRIPE_SECRET_KEY`, which the Sanlang server reads directly). `make test` points at an absent root executable. The Nix formatter is for Nix only.
 
 ```bash
 nix develop --command clojure -M:test
