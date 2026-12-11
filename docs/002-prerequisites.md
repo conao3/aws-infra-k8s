@@ -86,16 +86,6 @@ aws ssm put-parameter --type String --overwrite --name /dev-k8s/cognito/google-c
 
 Secret parameters of every san* stack are Standard `String` parameters, never `SecureString`: there is no KMS key, no `kms:Decrypt` permission and no KMS request charge. Lambda functions get only the parameter name in `<VARIABLE>_SSM_PARAM` and read the value at cold start with `ssm:GetParameters`, scoped to exactly those parameter ARNs, so no secret value appears in a template or in a Lambda configuration. Anyone with `ssm:GetParameter*` on a parameter can read its value, so keep read access to `/<prefix>/*` with the functions that read it and the account's administrators (a broad policy such as `ReadOnlyAccess` includes `ssm:GetParameter*`).
 
-A `SecureString` parameter cannot be read by the functions (their roles have no `kms:Decrypt`). Rewrite it as a `String` before deploying:
-
-```bash
-NAME=/dev-k8s/sanmemory/stripe-secret-key
-VALUE="$(aws ssm get-parameter --name "$NAME" --with-decryption --query Parameter.Value --output text)"
-aws ssm delete-parameter --name "$NAME"
-aws ssm put-parameter --type String --name "$NAME" --value "$VALUE"
-unset VALUE
-```
-
 Write SSM values without a trailing newline: `--value '<value>'` or `--value "$(cat <file>)"` (command substitution drops it), not `--value file://<file>` with a file that ends in a newline. `deploy cognito`, `deploy sanrecap`, `deploy sanimmerse`, `deploy sanfreceipt` and `deploy sanchoris` read every parameter under `/<prefix>/<module>/` first and stop, naming the parameters, when a value has leading or trailing whitespace, since Stripe and the other services take the value as an exact ID or key. PEM keys (values ending in `-----END ...-----`) keep their final newline.
 
 ### 4. CodeBuild GitHub Source Credentials
