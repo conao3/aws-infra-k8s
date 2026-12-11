@@ -9,9 +9,9 @@ The `sanrecap` module builds the backend of [sanrecap](https://github.com/sancod
 | Entry | API Gateway REST API (stage `prod`, access logs, throttling) with a Cognito authorizer; API Gateway account settings (role for access logs). Optional (`EnableWaf=true`): WAFv2 web ACL with a per-IP rate limit and `AWSManagedRulesCommonRuleSet` (`SizeRestrictions_BODY` set to Count) |
 | Compute | API Lambda (Hono monolith, 29 s) and worker Lambda (120 s, SNS trigger, reserved concurrency 5) |
 | Async jobs | SNS topic and SQS async failure destination (up to 2 retries, maximum event age 1 hour), DynamoDB `jobs` table (TTL `expiresAt`, key `userId` + `jobId`) |
-| Users | DynamoDB `users` table (key: lowercase `email`; attributes `userId`, `plan`). The API creates a row on the first login (conditional `PutItem`); the billing Lambda updates `plan` |
+| Users | DynamoDB `users` table (key: lowercase `email`; attributes `userId`, `plan`). The API creates a row on the first login (conditional `PutItem`); the billing Lambda updates `plan`. Point-in-time recovery, deletion protection, `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
 | Usage | DynamoDB `usage` table (key `userId` + `sk`): `videos#<period>` counts videos (`lifetime` for free, `YYYY-MM` for paid), `session#<job id>` counts the turns, debriefs and speech clips of one interview and expires by TTL (`expiresAt`). The API Lambda has `GetItem` / `PutItem` / `UpdateItem` on it. No content is stored |
-| Clips | DynamoDB `clips` table (key `clipId` = `<videoId>-<startSec>`; attributes `videoId`, `startSec`, `endSec`, `title`, `channel`, `genre`, `level`, `hook`, `createdAt`). The API Lambda has `Scan` / `GetItem` on it (`GET /v1/clips`, env `CLIPS_TABLE`). Written only by the operator's batch. No captions or key points are stored |
+| Clips | DynamoDB `clips` table (key `clipId` = `<videoId>-<startSec>`; attributes `videoId`, `startSec`, `endSec`, `title`, `channel`, `genre`, `level`, `hook`, `createdAt`). The API Lambda has `Scan` / `GetItem` on it (`GET /v1/clips`, env `CLIPS_TABLE`). Written only by the operator's batch. No captions or key points are stored. Point-in-time recovery, deletion protection, `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
 | Uploads | S3 bucket for transcripts: public access blocked, SSE-S3, TLS only, `uploads/` expires in 1 day, CORS allows POST from the extension origins only |
 | IAM | One role per Lambda, scoped to its own log group, tables, topic/queue and `uploads/*` |
 
@@ -41,7 +41,7 @@ nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito
 nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanrecap
 ```
 
-Both commands run `sam validate --lint` first. Delete in the reverse order (sanrecap, then cognito): the cognito exports cannot be deleted while sanrecap imports them.
+Both commands run `sam validate --lint` first. Delete in the reverse order (sanrecap, then cognito): the cognito exports cannot be deleted while sanrecap imports them. Turn off deletion protection on `users` and `clips` before deleting the sanrecap stack; both tables are retained and must be deleted by hand.
 
 ## Register a user
 

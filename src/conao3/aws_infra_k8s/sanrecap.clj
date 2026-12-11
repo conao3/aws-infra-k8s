@@ -76,8 +76,12 @@
 
 (defn resource-users-table []
   {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
    :Properties
    {:TableName (prefix-name "users")
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
     ;; 小文字にしたメールアドレス。属性は userId (ジョブ・利用量のキー) と plan
     :AttributeDefinitions [{:AttributeName "email" :AttributeType "S"}]
@@ -101,8 +105,12 @@
 ;; 主キーは clipId (`<videoId>-<startSec>`)。属性は区間とメタデータ (題名・チャンネル・ジャンル・難しさ・一言) だけで、字幕・論点は持たない
 (defn resource-clips-table []
   {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
    :Properties
    {:TableName (prefix-name "clips")
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
     :AttributeDefinitions [{:AttributeName "clipId" :AttributeType "S"}]
     :KeySchema [{:AttributeName "clipId" :KeyType "HASH"}]}})
