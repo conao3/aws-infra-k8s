@@ -92,3 +92,13 @@
     (is (= 300000 (get-in alarms [:DispatcherIteratorAgeAlarm :Properties :Threshold])))
     (is (= "UseAlarmEmail" (get-in resources [:AlarmSubscription :Condition])))
     (is (= "conao3@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
+
+(deftest the-budget-follows-the-cost-tag
+  (let [t (template)
+        budget (get-in t [:Resources :Budget :Properties])]
+    (is (= {:TagKeyValue ["user:Product$sanchoris"]} (get-in budget [:Budget :CostFilters])))
+    (is (= {:Ref :MonthlyBudgetUsd} (get-in budget [:Budget :BudgetLimit :Amount])))
+    (is (= 5 (get-in t [:Parameters :MonthlyBudgetUsd :Default])))
+    (is (= [["ACTUAL" 80] ["ACTUAL" 100] ["FORECASTED" 100]]
+           (for [n (get-in budget [:NotificationsWithSubscribers "Fn::If" 1])]
+             [(get-in n [:Notification :NotificationType]) (get-in n [:Notification :Threshold])])))))

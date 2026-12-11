@@ -15,6 +15,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
 | Alarms | SNS topic `<prefix>-sanchoris-alarms` with an email subscription to `AlarmEmail` (see [Monitoring](#monitoring)), and 9 CloudWatch alarms on it |
+| Cost | The tag `Product=sanchoris` on the stack, which CloudFormation puts on every resource that takes tags, and the AWS Budget `<prefix>-sanchoris-monthly` on the costs with that tag (see [Cost estimate](#cost-estimate)) |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
@@ -98,7 +99,8 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
-| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `conao3@sancode.dev`. Empty creates no email subscription |
+| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `conao3@sancode.dev`. Empty creates no email subscription and no Budget notification |
+| `MonthlyBudgetUsd` | `SANCHORIS_MONTHLY_BUDGET_USD`; default 5 for `dev-k8s` and 10 for `prd-k8s` (`monthly-budget-usd`) |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
 The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
@@ -212,6 +214,7 @@ Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price L
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.07 (50,000 requests) | 0 |
 | API Gateway WebSocket | $1.26 per million messages, $0.315 per million connection minutes | 0 | 0.25 (200,000 messages) | 0 |
 | S3 Standard | $0.025 per GB-month, $0.0047 per 1,000 PUT and COPY, $0.00037 per 1,000 GET and HEAD | 0 | 0.15 (5 GB) | 0 to 0.08 (attachments, at most 1 GiB a thread kept 90 days) |
+| CloudWatch alarms | $0.10 per standard alarm metric a month (10 free in the account) | 0 to 0.90 (9 alarms; the other products have none) | 0 to 0.90 | 0 |
 | CloudWatch Logs | $0.76 per GB ingested, $0.033 per GB-month (5 GB free) | 0 | 0 | 0 |
 | ECR | $0.10 per GB-month | 0.16 to 0.50 (the arm64 and amd64 Workspace images of about 0.8 GB each, times the 1 to 3 kept versions) | 0.50 | 0 |
 | Fargate Spot ARM (Workspace, 1 vCPU / 4 GiB) | $0.01249013 per vCPU-hour, $0.0013648 per GB-hour ($0.01795 per hour) | 0 | 0.18 | 0.009 (30 min) |
@@ -228,6 +231,12 @@ Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's S
 | Fargate x86 On-Demand | $0.05056 per vCPU-hour, $0.00553 per GB-hour | $0.07268 | $0.12324 |
 
 The 30 GiB of ephemeral storage add $0.00133 per hour (10 GiB over the included 20 GiB at $0.000133 per GB-hour). The On-Demand prices are from the Price List API. The Price List API has no Fargate Spot SKU, so the Spot prices are from `https://dftu77xade0tc.cloudfront.net/fargate-spot-prices.json`, the file the [Fargate pricing page](https://aws.amazon.com/fargate/pricing/) reads, which AWS does not guarantee.
+
+The budget `<prefix>-sanchoris-monthly` (5 USD a month in dev, 10 in prd: about five times the idle dev and three to four times light use) mails `AlarmEmail` when the month's actual cost passes 80 % and 100 % and when the forecast for the month passes 100 %. It counts the costs tagged `Product=sanchoris`, so:
+
+- The tag key has to be activated once as a cost allocation tag in the management account of the organization (Billing, Cost allocation tags, `Product`, Activate). The key appears there up to 24 hours after the first tagged resource, and takes up to 24 hours more to be active ([activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html)). Costs from before the activation are not tagged.
+- Workspaces started by `RunTask` carry no tag unless the worker passes `tags` or `propagateTags: TASK_DEFINITION` (the task definitions have the stack's tag), so until it does, Fargate and the Workspaces' public IPv4 addresses are outside the budget.
+- Budgets without actions cost nothing ([pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)).
 
 Light use means about 20 threads a month with one 30 minute Workspace each and a few people on the screens. Traffic out to the internet is within the 100 GB a month that AWS does not charge.
 
