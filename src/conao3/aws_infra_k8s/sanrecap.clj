@@ -74,20 +74,6 @@
 
 ;; --- アカウント ---
 
-;; 旧ユーザー表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す
-(defn resource-users-table []
-  {:Type "AWS::DynamoDB::Table"
-   :DeletionPolicy "Retain"
-   :UpdateReplacePolicy "Retain"
-   :Properties
-   {:TableName (prefix-name "users")
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
-    :DeletionProtectionEnabled true
-    :BillingMode "PAY_PER_REQUEST"
-    ;; 小文字にしたメールアドレス。属性は userId (ジョブ・利用量のキー) と plan
-    :AttributeDefinitions [{:AttributeName "email" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "email" :KeyType "HASH"}]}})
-
 ;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・plan・Stripe の契約。
 ;; 無料体験のカードの登録 (trial#<sha256>) も同じ表に置く。環境変数 USERS_TABLE で渡す
 (defn resource-accounts-table []
@@ -673,7 +659,6 @@
      :WorkerLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-worker"))
      :ApiAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanrecap-api-access"))
 
-     :UsersTable (resource-users-table)
      :AccountsTable (resource-accounts-table)
      :UsageTable (resource-usage-table)
      :ClipsTable (resource-clips-table)
@@ -717,7 +702,6 @@
      {:SanrecapApiUrl (sub (str "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Api.Stage}"))
       :SanrecapApiFunction {:Ref :ApiFunction}
       :SanrecapWorkerFunction {:Ref :WorkerFunction}
-      :SanrecapUsersTable {:Ref :UsersTable}
       :SanrecapAccountsTable {:Ref :AccountsTable}
       :SanrecapUsageTable {:Ref :UsageTable}
       :SanrecapClipsTable {:Ref :ClipsTable}

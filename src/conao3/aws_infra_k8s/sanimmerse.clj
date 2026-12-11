@@ -100,9 +100,12 @@
      pitr? (assoc :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true})
      protect? (assoc :DeletionProtectionEnabled true))})
 
-;; 旧アカウント表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す
+;; 旧アカウント表 (小文字のメールアドレスがキー)。どの関数からも参照しない。データを accounts へ移すまで残す。
+;; Retain を付けてデプロイしてから定義を外す (外したときに CloudFormation が表を消さず切り離すように)
 (defn resource-users-table []
-  (table "users" [["email" "HASH"]] :protect? true :pitr? true))
+  (assoc (table "users" [["email" "HASH"]] :protect? true :pitr? true)
+         :DeletionPolicy "Retain"
+         :UpdateReplacePolicy "Retain"))
 
 ;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・plan・Stripe の顧客と契約。環境変数 USERS_TABLE で渡す
 (defn resource-accounts-table []

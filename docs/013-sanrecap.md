@@ -9,7 +9,7 @@ The `sanrecap` module builds the backend of [sanrecap](https://github.com/sancod
 | Entry | API Gateway REST API (stage `prod`, access logs, throttling) with a Cognito authorizer; API Gateway account settings (role for access logs). Optional (`EnableWaf=true`): WAFv2 web ACL with a per-IP rate limit and `AWSManagedRulesCommonRuleSet` (`SizeRestrictions_BODY` set to Count) |
 | Compute | API Lambda (Hono monolith, 29 s) and worker Lambda (120 s, SNS trigger, reserved concurrency 5) |
 | Async jobs | SNS topic and SQS async failure destination (up to 2 retries, maximum event age 1 hour), DynamoDB `jobs` table (TTL `expiresAt`, key `userId` + `jobId`) |
-| Accounts | DynamoDB `accounts` table (key: Cognito `sub`; attributes `email`, `userId`, `plan` and the Stripe subscription), passed to the functions as `USERS_TABLE`. The API creates a row on the first login (conditional `PutItem`) and changes `plan` (`UpdateItem`); the billing Lambda updates the subscription. Point-in-time recovery, deletion protection, `DeletionPolicy`/`UpdateReplacePolicy` `Retain`. The former `users` table (key: lowercase `email`) stays in the stack with the same protection and no function refers to it |
+| Accounts | DynamoDB `accounts` table (key: Cognito `sub`; attributes `email`, `userId`, `plan` and the Stripe subscription), passed to the functions as `USERS_TABLE`. The API creates a row on the first login (conditional `PutItem`) and changes `plan` (`UpdateItem`); the billing Lambda updates the subscription. Point-in-time recovery, deletion protection, `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
 | Usage | DynamoDB `usage` table (key `userId` + `sk`): `videos#<period>` counts videos (`lifetime` for free, `YYYY-MM` for paid), `session#<job id>` counts the turns, debriefs and speech clips of one interview and expires by TTL (`expiresAt`). The API Lambda has `GetItem` / `PutItem` / `UpdateItem` on it. No content is stored |
 | Clips | DynamoDB `clips` table (key `clipId` = `<videoId>-<startSec>`; attributes `videoId`, `startSec`, `endSec`, `title`, `channel`, `genre`, `level`, `hook`, `createdAt`). The API Lambda has `Scan` / `GetItem` on it (`GET /v1/clips`, env `CLIPS_TABLE`). Written only by the operator's batch. No captions or key points are stored. Point-in-time recovery, deletion protection, `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
 | Uploads | S3 bucket for transcripts: public access blocked, SSE-S3, TLS only, `uploads/` expires in 1 day, CORS allows POST from the extension origins only |
@@ -21,7 +21,7 @@ Cognito is shared and lives in the `cognito` stack. The `cognito` stack adds an 
 
 ## AWS WAF is optional (off by default)
 
-The web ACL and its association are created only when the parameter `EnableWaf` is `true` (deploy with `SANRECAP_ENABLE_WAF=true`; unset means `false`). AWS WAF costs about 7 USD per month in fixed fees (web ACL 5 USD + 2 rules 1 USD each), the largest fixed cost of this stack, so the default is no WAF: the plan is to put Cloudflare (Free, `sancode.dev` zone) in front instead. With the WAF off, what stays is the stage throttling (20 requests/s, burst 40), the Cognito authorizer (only `/healthz`, `/account`, `/` and `OPTIONS` pass without a token), and the `aud` / `email_verified` / users table checks in the API.
+The web ACL and its association are created only when the parameter `EnableWaf` is `true` (deploy with `SANRECAP_ENABLE_WAF=true`; unset means `false`). AWS WAF costs about 7 USD per month in fixed fees (web ACL 5 USD + 2 rules 1 USD each), the largest fixed cost of this stack, so the default is no WAF: the plan is to put Cloudflare (Free, `sancode.dev` zone) in front instead. With the WAF off, what stays is the stage throttling (20 requests/s, burst 40), the Cognito authorizer (only `/healthz`, `/account`, `/` and `OPTIONS` pass without a token), and the `aud` / `email_verified` / accounts table checks in the API.
 
 When enabled the settings are: per-IP rate limit (600 requests per 5 minutes, block) and `AWSManagedRulesCommonRuleSet` with `SizeRestrictions_BODY` (8 KB) overridden to Count, because `/v1/turns` and `/v1/debrief` bodies can be up to 1 MB (the body size is bounded by Hono's `bodyLimit`).
 
@@ -41,7 +41,7 @@ nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito
 nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanrecap
 ```
 
-Both commands run `sam validate --lint` first. Delete in the reverse order (sanrecap, then cognito): the cognito exports cannot be deleted while sanrecap imports them. Turn off deletion protection on `accounts`, `users` and `clips` before deleting the sanrecap stack; the three tables are retained and must be deleted by hand.
+Both commands run `sam validate --lint` first. Delete in the reverse order (sanrecap, then cognito): the cognito exports cannot be deleted while sanrecap imports them. Turn off deletion protection on `accounts` and `clips` before deleting the sanrecap stack; both tables are retained and must be deleted by hand.
 
 ## Register a user
 
