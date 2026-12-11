@@ -188,10 +188,10 @@
   {:BillingLogGroup (dissoc (log-group "billing") :DeletionPolicy :UpdateReplacePolicy)
    :BillingDlq {:Type "AWS::SQS::Queue"
                 :Properties {:QueueName (named "billing-dlq") :MessageRetentionPeriod 1209600
-                             :SqsManagedSseEnabled false}}
+                             :SqsManagedSseEnabled true}}
    :BillingQueue {:Type "AWS::SQS::Queue"
                   :Properties {:QueueName (named "billing") :VisibilityTimeout 180
-                               :MessageRetentionPeriod 345600 :SqsManagedSseEnabled false
+                               :MessageRetentionPeriod 345600 :SqsManagedSseEnabled true
                                :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn) :maxReceiveCount 5}}}
    :BillingQueuePolicy {:Type "AWS::SQS::QueuePolicy"
                         :Properties {:Queues [(ref :BillingQueue)]

@@ -137,7 +137,7 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 - **Mount targets**: Private subnets only
 
 #### SQS
-- **Encryption**: SSE-SQS (`SqsManagedSseEnabled: true`, SQS-owned keys, no KMS key or cost) on the queues and DLQs of sanmemory, sanrecap, sanimmerse, sanfreceipt, sanpdf, sanlab and sanchoris. The sanlang billing queues and the sanplan queue set `SqsManagedSseEnabled` to `false`. Queue policies limit access to the owning stack over TLS.
+- **Encryption**: SSE-SQS (`SqsManagedSseEnabled: true`, SQS-owned keys, no KMS key or cost) on the queues and DLQs of sanmemory, sanrecap, sanimmerse, sanfreceipt, sanpdf, sanlab, sanlang and sanchoris. The sanplan queue sets `SqsManagedSseEnabled` to `false`. Queue policies limit access to the owning stack over TLS.
 
 ## Not Implemented / Future Considerations
 
