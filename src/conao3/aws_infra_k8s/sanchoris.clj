@@ -116,9 +116,13 @@
 (defn- table-id [table] (keyword (:logicalId table)))
 (defn- append-only? [table] (:appendOnly table))
 
-(defn resource-table [table]
+(defn resource-table
+  "追記だけの表は TTL を無効にする (過去の expires_at を書いて記録を消させない)。"
+  [table]
   {:Type "AWS::DynamoDB::Table"
-   :Properties (assoc (:properties table) :TableName (prefix-name (:role table)))})
+   :Properties (cond-> (assoc (:properties table) :TableName (prefix-name (:role table)))
+                 (and (append-only? table) (get-in table [:properties :TimeToLiveSpecification]))
+                 (assoc-in [:TimeToLiveSpecification :Enabled] false))})
 
 (defn- table-arns [table]
   [(get-att (table-id table) :Arn)

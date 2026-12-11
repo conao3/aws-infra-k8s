@@ -121,7 +121,8 @@
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
                 {:AttributeName "sk" :KeyType "RANGE"}]
-    :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled true}
+    ;; TTL is off so a writer cannot expire append-only records by writing a past expires_at
+    :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled false}
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
     :SSESpecification {:SSEEnabled true}}})

@@ -6,7 +6,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 
 | Group | Resources |
 |-------|-----------|
-| Tables | One `AWS::DynamoDB::Table` per entry of `infra/tables.json` (`properties` as is, name `<prefix>-sanchoris-<role>`): `main` (stream `NEW_IMAGE`, TTL `expires_at`, two GSIs) and `audit` (append-only). Both on-demand, PITR, deletion protection |
+| Tables | One `AWS::DynamoDB::Table` per entry of `infra/tables.json` (`properties` as is, name `<prefix>-sanchoris-<role>`): `main` (stream `NEW_IMAGE`, TTL `expires_at`, two GSIs) and `audit` (append-only; the stack sets its `TimeToLiveSpecification.Enabled` to `false` whatever `tables.json` says). Both on-demand, PITR, deletion protection |
 | Objects | Two S3 buckets with SSE-S3 (`AES256`) as the default encryption, public access blocked, TLS only, incomplete multipart uploads aborted after 1 day: `docs` (kept) and `records` (thread records and logs, expire after 90 days, the longest `retentionDays` in `infra/plans.json`) |
 | Work queue | SQS FIFO `<prefix>-sanchoris-work.fifo` (content-based deduplication for the schedules, visibility timeout 720 s = 6 x the worker timeout, `maxReceiveCount` 5) and DLQ `-work-dlq.fifo`; standard queue `-dispatcher-dlq` for stream records the dispatcher gave up on |
 | Timers | EventBridge Scheduler group `<prefix>-sanchoris`, the role that lets schedules send to the work queue, and the rate schedules (`rate-schedules`: `github.poll` and `config.poll` every 5 minutes, `workspace.sweep` every minute). The dispatcher and the worker create one-time schedules in the same group |
