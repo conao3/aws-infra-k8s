@@ -52,7 +52,10 @@
 
 ;; --- Lambda 関数 ---
 ;; :code は成果物のディレクトリ (target/lambda/<code>)、:env は環境変数のまとまり (env-vars)、:secrets は環境変数に入れる秘密、
-;; :grants は IAM の許可のまとまり (grant-statements)
+;; :grants は IAM の許可のまとまり (grant-statements)、:reserved は予約同時実行 (他製品と共有するアカウントの 1000 から取り置き、同時にこの関数の上限にもなる)。
+;; api は HTTP API と WebSocket API のスロットルの和 (50 + 100 リクエスト/秒) に p99 の所要時間 (prd で約 0.2 秒) を掛けた約 30 に余裕を見た 50、
+;; worker は作業キューの MaximumConcurrency と同じ値 (下回ると Lambda がメッセージを絞る)、
+;; dispatcher は main の stream の開いたシャード (dev、prd とも 4) が分割で増える分を見込んだ 10
 
 (def common-env [:store :work-queue :channel :public-url :github-api])
 (def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "THREAD_TOKEN_SIGNING_KEY" "SANCHORIS_CREDENTIAL_KEY"])
@@ -61,15 +64,18 @@
   [{:id "Api" :name "api" :code "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
-    :grants [:tables :account-list :docs :records :connections]}
+    :grants [:tables :account-list :docs :records :connections]
+    :reserved 50}
    {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
-    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :schedules :ecs]}
+    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :schedules :ecs]
+    :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :code "worker" :timeout dispatcher-timeout-sec :memory 512
     :env common-env
     :secrets common-secrets
-    :grants [:tables :docs :records :connections :stream :work-send :schedules]}])
+    :grants [:tables :docs :records :connections :stream :work-send :schedules]
+    :reserved 10}])
 
 (def api-function "Api")
 (def work-function "Worker")
@@ -638,6 +644,7 @@
     :CodeUri (str (fs/path code-dir (:code f) "bootstrap.zip"))
     :Timeout (:timeout f)
     :MemorySize (:memory f)
+    :ReservedConcurrentExecutions (:reserved f)
     :Role (get-att (function-role-id f) :Arn)
     :Environment {:Variables (into (apply merge (map #(env-vars % table-spec) (:env f)))
                                    (for [env-name (:secrets f)]

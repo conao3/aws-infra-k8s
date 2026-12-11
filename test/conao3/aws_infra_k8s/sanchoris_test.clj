@@ -62,3 +62,13 @@
     (is (contains? resources :PublicSubnetRouteTableAssociation))
     (is (= {"Fn::Join" ["," [{:Ref :PublicSubnet} {:Ref :PublicSubnet2} {:Ref :PublicSubnet3}]]}
            (get-in resources [:WorkerFunction :Properties :Environment :Variables :SANCHORIS_ECS_SUBNETS])))))
+
+(deftest functions-reserve-their-concurrency
+  (let [resources (:Resources (template))
+        reserved #(get-in resources [% :Properties :ReservedConcurrentExecutions])]
+    (is (= 50 (reserved :ApiFunction)))
+    (is (= 10 (reserved :DispatcherFunction)))
+    ;; worker の予約は作業キューの MaximumConcurrency と同じパラメータ
+    (is (= {:Ref :WorkerMaxConcurrency}
+           (reserved :WorkerFunction)
+           (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))

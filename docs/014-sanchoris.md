@@ -20,11 +20,16 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 
 The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.clj`): each entry has a name, the artifact (`code`), timeout, memory, the environment groups (`env-vars`), the SSM values it needs (`secrets`), and the permission groups (`grant-statements`).
 
-| Function | Artifact | Trigger | Timeout / memory |
-|----------|----------|---------|------------------|
-| `api` | `target/lambda/api/bootstrap.zip` (with the screens in `apps/frontend/dist`) | The HTTP API, and the WebSocket API with its authorizer | 29 s / 512 MB |
-| `worker` | `target/lambda/worker/bootstrap.zip` | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB |
-| `dispatcher` | the same | The stream of `main` | 60 s / 512 MB |
+| Function | Artifact | Trigger | Timeout / memory | Reserved concurrency |
+|----------|----------|---------|------------------|----------------------|
+| `api` | `target/lambda/api/bootstrap.zip` (with the screens in `apps/frontend/dist`) | The HTTP API, and the WebSocket API with its authorizer | 29 s / 512 MB | 50 |
+| `worker` | `target/lambda/worker/bootstrap.zip` | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB | `WorkerMaxConcurrency` |
+| `dispatcher` | the same | The stream of `main` | 60 s / 512 MB | 10 |
+
+Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (65 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
+- `api`: the two stage throttles together (HTTP 50 and WebSocket 100 requests per second) times the p99 duration of the api in prd (about 0.2 s over two weeks of December 2026) is about 30; 50 leaves room for slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx (HTTP) or refuses the frame (WebSocket).
+- `worker`: equal to the `MaximumConcurrency` of the work queue's event source mapping, as [the Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html) asks (a lower reserve throttles messages). It also bounds the `ecs:RunTask` calls and the DynamoDB writes the worker makes at once.
+- `dispatcher`: one invocation per open shard of the stream of `main` (4 in dev and in prd in December 2026); 10 covers the shards that splits add. A throttled shard stops until it gets a slot, so keep this above the open shard count (`aws dynamodbstreams describe-stream`).
 
 Only `worker` may delete objects (`s3:DeleteObject` on both buckets, grant `delete-objects`), so that it removes the `u/<user>/` objects of a User who leaves; `api` and `dispatcher` may not. The dispatcher runs the worker's code under its own role, so the deletion has to run from the work queue. The `docs` bucket holds content-addressed values (Skill runs, Skills, Config revisions, thread definitions) that several items may share; a lifecycle rule cannot tell which of them nothing refers to any more, so collecting those is the application's job, not this stack's.
 
@@ -111,7 +116,11 @@ docker push $R/dev-k8s-sanchoris-workspace:latest-amd64
 
 Delete in the reverse order (sanchoris, then sanchoris-certificate and cognito). The tables have deletion protection: turn it off (`aws dynamodb update-table --no-deletion-protection-enabled`) before deleting the stack, and empty the buckets and the ECR repository first.
 
-The dev and prd accounts each allow 1000 concurrent Lambda executions in total, shared with the other products. Fargate allows 30 vCPU for On-Demand and 30 for Spot in both accounts.
+The dev and prd accounts each allow 1000 concurrent Lambda executions in total, shared with the other products (see the reserved concurrency above). Fargate allows 30 vCPU for On-Demand and 30 for Spot in both accounts.
+
+## Stopping dev
+
+To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris`, put the reserved concurrency of the three functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the `Throttles` alarms of the functions that still get requests go off. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings and the rate schedules. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency, the event source mappings and the schedules after it.
 
 ## Environments
 
