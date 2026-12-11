@@ -2,6 +2,7 @@
   "Cost and secret-handling guards over every generated san* template (cognito and the product stacks).
    Templates are generated offline; any external command fails the test."
   (:require
+   [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is run-tests testing]]
@@ -123,6 +124,44 @@
            (get-in template [:Resources :UserPoolIdentityProviderGoogle :Properties :ProviderDetails :client_secret])))
     (is (true? (get-in template [:Parameters :GoogleClientSecret :NoEcho])))
     (is (not (contains? (get-in template [:Parameters :GoogleClientSecret]) :Default)))))
+
+(defn- deploy-cognito-with-ssm-type
+  "Runs cognito/deploy with every external command stubbed. Returns what `sam deploy` saw."
+  [ssm-type]
+  (let [secret "GOCSPX-test-secret"
+        seen (atom nil)]
+    (with-redefs [util/ensure-trimmed-ssm-values (fn [_])
+                  util/ensure-stack-deployable (fn [_])
+                  util/eshell
+                  (fn [& args]
+                    (let [args (if (map? (first args)) (rest args) args)]
+                      (cond
+                        (= ["sam" "validate"] (take 2 args)) nil
+                        (= ["aws" "cloudformation" "list-exports"] (take 3 args))
+                        {:out (json/generate-string {:Exports [{:Name "dev-k8s-CertificateArn" :Value "arn:example"}]})}
+                        (= ["aws" "ssm" "get-parameter"] (take 3 args))
+                        {:out (json/generate-string {:Parameter {:Type ssm-type :Value secret}})}
+                        (= ["sam" "deploy"] (take 2 args))
+                        (let [file (fs/path (subs (last args) (count "file://")))]
+                          (reset! seen {:args args :file file
+                                        :permissions (fs/posix->str (fs/posix-file-permissions file))
+                                        :overrides (json/parse-string (slurp (fs/file file)))})
+                          nil)
+                        :else (throw (ex-info "unexpected command" {:args args})))))]
+      (cognito/deploy {:env "dev" :prefix "dev-k8s" :domain-name "dev-auth-k8s.sancode.dev"}))
+    (assoc @seen :secret secret)))
+
+(deftest cognito-deploy-passes-the-secret-through-a-private-file
+  (let [{:keys [args file permissions overrides secret]} (deploy-cognito-with-ssm-type "SecureString")]
+    (is (not-any? #(str/includes? % secret) args))
+    (is (str/ends-with? (str file) ".yaml"))
+    (is (= "rw-------" permissions))
+    (is (= {"Env" "dev" "Prefix" "dev-k8s" "DomainName" "dev-auth-k8s.sancode.dev" "CertificateArn" "arn:example"
+            "SanlangWebOrigin" "" "GoogleClientSecret" secret}
+           overrides))
+    (is (not (fs/exists? file))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be a SecureString"
+                        (deploy-cognito-with-ssm-type "String"))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.policy-test)]
