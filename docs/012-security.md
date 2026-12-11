@@ -137,7 +137,7 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 - **Mount targets**: Private subnets only
 
 #### SQS
-- **Encryption**: None. Server-side encryption stays off on every san product queue and DLQ (sanmemory, sanrecap, sanimmerse, sanfreceipt, sanpdf, sanlab, sanchoris, sanlang and sanplan), and each queue definition sets `SqsManagedSseEnabled` to `false` (SQS turns SSE on by default for new queues, so the setting has to be explicit). The queues carry transient job and billing events only, and queue policies already limit access to the owning stack over TLS.
+- **Encryption**: None. Server-side encryption stays off on every san product queue and DLQ (sanmemory, sanrecap, sanimmerse, sanfreceipt, sanpdf, sanlab, sanchoris, sanlang and sanplan), and each queue definition sets `SqsManagedSseEnabled` to `false` (SQS turns SSE on by default for new queues, so the setting has to be explicit). The queues carry transient job and billing events only, and queue policies already limit access to the owning stack over TLS. `test/conao3/aws_infra_k8s/policy_test.clj` (`clojure -M:test`) fails when a generated san* queue leaves the setting out or sets it to `true`.
 
 ## Not Implemented / Future Considerations
 

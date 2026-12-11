@@ -7,4 +7,6 @@
   cheshire/cheshire {:mvn/version "6.2.1"}}
  :aliases
  {:build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
-          :ns-default build}}}
+          :ns-default build}
+  :test {:extra-paths ["test"]
+         :main-opts ["-m" "conao3.aws-infra-k8s.test-runner"]}}}

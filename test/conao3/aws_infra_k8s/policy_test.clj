@@ -1,0 +1,130 @@
+(ns conao3.aws-infra-k8s.policy-test
+  "Cost and secret-handling guards over every generated san* template (cognito and the product stacks).
+   Templates are generated offline; any external command fails the test."
+  (:require
+   [cheshire.core :as json]
+   [clojure.string :as str]
+   [clojure.test :refer [deftest is run-tests testing]]
+   [conao3.aws-infra-k8s.cognito :as cognito]
+   [conao3.aws-infra-k8s.sanchoris :as sanchoris]
+   [conao3.aws-infra-k8s.sanfreceipt :as sanfreceipt]
+   [conao3.aws-infra-k8s.sanimmerse :as sanimmerse]
+   [conao3.aws-infra-k8s.sanlab :as sanlab]
+   [conao3.aws-infra-k8s.sanlang :as sanlang]
+   [conao3.aws-infra-k8s.sanmemory :as sanmemory]
+   [conao3.aws-infra-k8s.sanpdf :as sanpdf]
+   [conao3.aws-infra-k8s.sanrecap :as sanrecap]
+   [conao3.aws-infra-k8s.util :as util]))
+
+;; Minimal stand-in for sanchoris's infra/tables.json (a main table with a stream and an append-only audit table),
+;; so the test does not depend on a checkout of the sanchoris repository.
+(def sanchoris-table-spec
+  {:tables [{:logicalId "MainTable" :role "main" :tableNameEnv "SANCHORIS_TABLE_MAIN"
+             :properties {:BillingMode "PAY_PER_REQUEST"
+                          :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
+                                                 {:AttributeName "sk" :AttributeType "S"}]
+                          :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
+                                      {:AttributeName "sk" :KeyType "RANGE"}]
+                          :StreamSpecification {:StreamViewType "NEW_AND_OLD_IMAGES"}
+                          :DeletionProtectionEnabled true}}
+            {:logicalId "AuditTable" :role "audit" :tableNameEnv "SANCHORIS_TABLE_AUDIT" :appendOnly true
+             :properties {:BillingMode "PAY_PER_REQUEST"
+                          :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}]
+                          :KeySchema [{:AttributeName "pk" :KeyType "HASH"}]
+                          :DeletionProtectionEnabled true}}]
+   :appendOnlyDeniedActions ["dynamodb:UpdateItem" "dynamodb:DeleteItem"]})
+
+(def sanlang-param {:env "dev" :prefix "dev-k8s" :sanlang-web-origin "https://dev-sanlang.sancode.dev"})
+
+(defn templates
+  "[name template] for every san* stack, in every optional-feature variant (Stripe, Apple)."
+  []
+  (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
+    (into []
+          (concat
+           [["cognito" (cognito/cfn {})]
+            ["sanfreceipt" (sanfreceipt/cfn {:image-uri "123456789012.dkr.ecr.ap-northeast-1.amazonaws.com/dev-k8s-sanfreceipt:example"
+                                             :ssm-versions nil})]]
+           (for [stripe? [true false]
+                 :let [suffix (if stripe? "" "-without-ssm")]
+                 [module template]
+                 [["sanmemory" (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing"
+                                               :stripe? stripe? :ssm-versions nil})]
+                  ["sanpdf" (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
+                  ["sanlab" (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
+                  ["sanrecap" (sanrecap/cfn {:code-uri "dist/lambda" :stripe? stripe? :cloudflare-only? false})]
+                  ["sanimmerse" (sanimmerse/cfn {:code-uri "dist/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})]
+                  ["sanchoris" (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "dist/lambda" :stripe? stripe?})]
+                  ["sanlang" (sanlang/cfn (assoc sanlang-param :stripe? stripe? :ssm-versions nil))]]]
+             [(str module suffix) template])))))
+
+(defn- resources-of-type [template types]
+  (filter (fn [[_ resource]] (contains? types (:Type resource))) (:Resources template)))
+
+(defn- queues [template]
+  (resources-of-type template #{"AWS::SQS::Queue"}))
+
+(defn- environment-variable-names
+  "Names of every Lambda environment variable in the template, including Globals.Function."
+  [template]
+  (set (map name (concat (keys (get-in template [:Globals :Function :Environment :Variables]))
+                         (mapcat (fn [[_ resource]] (keys (get-in resource [:Properties :Environment :Variables])))
+                                 (resources-of-type template #{"AWS::Serverless::Function" "AWS::Lambda::Function"}))))))
+
+;; Secrets that must reach a Lambda only as `<NAME>_SSM_PARAM` (a SecureString read at cold start), never as a value.
+(def plaintext-secret-names
+  #{"STRIPE_SECRET_KEY" "SANMEMORY_CREDENTIAL_KEY" "SANPDF_ENTITLEMENT_SECRET" "SANPDF_ENTITLEMENT_PRIVATE_KEY"
+    "AI_GATEWAY_API_KEY" "APPLE_PRIVATE_KEY" "FREEE_CLIENT_SECRET" "GITHUB_APP_PRIVATE_KEY" "GITHUB_APP_CLIENT_SECRET"
+    "GITHUB_WEBHOOK_SECRET" "THREAD_TOKEN_SIGNING_KEY" "SANCHORIS_CREDENTIAL_KEY" "SANCHORIS_STRIPE_SECRET_KEY"
+    "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
+
+;; Known exceptions, by template: the sanlang server (sancode-org/sanlang apps/server) reads STRIPE_SECRET_KEY itself and
+;; has no `_SSM_PARAM` path yet, so its Stripe variant still resolves the key into the environment (docs/017-sanlang.md).
+;; Remove the entry once sanlang reads the key from SSM at cold start.
+(def plaintext-secret-exceptions
+  {"sanlang" #{"STRIPE_SECRET_KEY"}})
+
+(deftest covers-every-san-stack
+  (is (= #{"cognito" "sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"}
+         (set (map (comp #(str/replace % #"-without-ssm$" "") first) (templates))))))
+
+(deftest sqs-server-side-encryption-is-off
+  (let [templates (into {} (templates))]
+    (testing "every product stack with Stripe (and sanfreceipt) has queues, so the check is not vacuous"
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+        (is (pos? (count (queues (templates module)))) module)))
+    (doseq [[module template] templates
+            [id queue] (queues template)]
+      (testing (str module " " (name id))
+        (is (contains? (:Properties queue) :SqsManagedSseEnabled))
+        (is (false? (get-in queue [:Properties :SqsManagedSseEnabled])))))))
+
+(deftest no-secrets-manager-dynamic-references
+  (doseq [[module template] (templates)]
+    (is (not (str/includes? (json/generate-string template) "resolve:secretsmanager:")) module)))
+
+(deftest no-plaintext-secrets-in-lambda-environment
+  (let [templates (into {} (templates))]
+    (testing "the check sees the environment of every stack with Lambda functions"
+      (doseq [module ["sanmemory" "sanpdf" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+        (is (seq (environment-variable-names (templates module))) module)))
+    (doseq [[module template] templates]
+      (is (empty? (->> (environment-variable-names template)
+                       (filter plaintext-secret-names)
+                       (remove (get plaintext-secret-exceptions module #{}))))
+          module))
+    (testing "every exception is still needed"
+      (doseq [[module names] plaintext-secret-exceptions]
+        (is (= names (set (filter names (environment-variable-names (templates module))))) module)))))
+
+(deftest cognito-google-client-secret-is-a-noecho-parameter
+  (let [template (cognito/cfn {})]
+    (is (= {:Ref :GoogleClientSecret}
+           (get-in template [:Resources :UserPoolIdentityProviderGoogle :Properties :ProviderDetails :client_secret])))
+    (is (true? (get-in template [:Parameters :GoogleClientSecret :NoEcho])))
+    (is (not (contains? (get-in template [:Parameters :GoogleClientSecret]) :Default)))))
+
+(defn -main [& _]
+  (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.policy-test)]
+    (shutdown-agents)
+    (when (pos? (+ fail error)) (System/exit 1))))

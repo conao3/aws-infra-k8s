@@ -231,12 +231,13 @@ restricted key.
 
 ## Offline checks (safe; no AWS calls)
 
-No Clojure lint/format/test runner is configured in this repository; `make test`
-points at an absent root executable. The Nix formatter is for Nix only. Sanlang
-adds isolated `clojure.test` invariants and uses the existing template/SAM workflow:
+`clojure -M:test` runs every `clojure.test` namespace offline (`test/conao3/aws_infra_k8s/test_runner.clj`): the
+Sanlang invariants (`sanlang_test.clj`) and the policy guards over all san* templates (`policy_test.clj`: every SQS
+queue sets `SqsManagedSseEnabled` to `false`, no `resolve:secretsmanager:` reference, no plaintext secret in a
+Lambda environment). `make test` points at an absent root executable. The Nix formatter is for Nix only.
 
 ```bash
-nix develop --command clojure -Sdeps '{:paths ["src" "resources" "test"]}' -M -m conao3.aws-infra-k8s.sanlang-test
+nix develop --command clojure -M:test
 # sanlang.json has the Stripe billing resources (unversioned SSM references), sanlang-without-ssm.json does not.
 nix develop --command clojure -M -m conao3.aws-infra-k8s template sanlang
 # Install current validator tooling (PyPI only, not AWS), then validate offline.
@@ -260,7 +261,7 @@ validator outside the pinned Nix shell; shared tool pins are unchanged.
 Template validation is static, not proof of deployment, regional runtime/streaming
 support, image architecture, DNS or end-to-end auth.
 
-The direct-push verification runs the Sanlang `clojure.test` suite and
+The direct-push verification runs `clojure -M:test` and
 `cljfmt check` / `clj-kondo --lint` on the new module and test files. `make test`
 cannot substitute for these checks: it invokes the absent `./aws-infra-k8s`
 executable and exits with Make error 127 before any tests run.
