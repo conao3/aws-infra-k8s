@@ -32,7 +32,9 @@
                            :Priority 1}]}
     ;; ネイティブのセルフサインアップは禁止。テスト用のユーザーは admin-create-user で作る。
     ;; Google の連携ユーザーは初回サインインで作られるので、許可はアプリ側で判定する
-    :AdminCreateUserConfig {:AllowAdminCreateUserOnly true}}})
+    :AdminCreateUserConfig {:AllowAdminCreateUserOnly true}
+    ;; メールアドレスの変更は確認コードで検証されるまで反映しない (未検証のアドレスへの乗っ取りを防ぐ)
+    :UserAttributeUpdateSettings {:AttributesRequireVerificationBeforeUpdate ["email"]}}})
 
 (defn resource-user-pool-domain
   "ホスト UI のカスタムドメイン (<env>-auth-k8s.sancode.dev、prd は auth-k8s.sancode.dev)。
@@ -69,8 +71,7 @@
    {:ClientName (a.cfn/prefix "user-pool-client")
     :UserPoolId {:Ref :UserPool}
     :GenerateSecret false
-    :ExplicitAuthFlows ["ALLOW_USER_PASSWORD_AUTH"
-                        "ALLOW_USER_SRP_AUTH"
+    :ExplicitAuthFlows ["ALLOW_USER_SRP_AUTH"
                         "ALLOW_ADMIN_USER_PASSWORD_AUTH"
                         "ALLOW_REFRESH_TOKEN_AUTH"]
     :PreventUserExistenceErrors "ENABLED"
@@ -82,7 +83,7 @@
                             ["https://sanplan.sancode.dev/login"]
                             ["http://localhost:5173/login"
                              {"Fn::Sub" "https://${Env}-sanplan.sancode.dev/login"}]]}
-    :AllowedOAuthFlows ["code" "implicit"]
+    :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
     :SupportedIdentityProviders ["COGNITO" "Google"]}})
