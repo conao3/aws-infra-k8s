@@ -89,6 +89,7 @@
                    "sanlang-certificate" (c.certificate/deploy-sanlang param)
                    "sanmemory-certificate" (c.certificate/deploy-sanmemory param)
                    "sanlab-certificate" (c.certificate/deploy-sanlab param)
+                   "sanlab-preview-certificate" (c.certificate/deploy-sanlab-preview param)
                    "sanpdf-certificate" (c.certificate/deploy-sanpdf param)
 
                    ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + SNS/SQS/DynamoDB)。`all` には含めない
@@ -143,6 +144,7 @@
         sanimmerse-domain (if (= env "prd") "sanimmerse.sancode.dev" (format "%s-sanimmerse.sancode.dev" env))
         sanmemory-domain (if (= env "prd") "sanmemory.sancode.dev" (format "%s-sanmemory.sancode.dev" env))
         sanlab-domain (if (= env "prd") "sanlab.sancode.dev" (format "%s-sanlab.sancode.dev" env))
+        sanlab-preview-domain (if (= env "prd") "preview-sanlab.sancode.dev" (format "%s-preview-sanlab.sancode.dev" env))
         sanpdf-domain (if (= env "prd") "sanpdf.sancode.dev" (format "%s-sanpdf.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
@@ -158,6 +160,7 @@
                :sanimmerse-domain-name sanimmerse-domain
                :sanmemory-domain-name sanmemory-domain
                :sanlab-domain-name sanlab-domain
+               :sanlab-preview-domain-name sanlab-preview-domain
                :sanpdf-domain-name sanpdf-domain
                :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
                :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")

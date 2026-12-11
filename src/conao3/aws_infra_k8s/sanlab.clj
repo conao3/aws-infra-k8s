@@ -263,6 +263,7 @@
        :COGNITO_CLIENT_ID (import-value "SanlabUserPoolClient")
        :AUTH_DOMAIN (import-value "UserPoolDomain")
        :SANLAB_PUBLIC_URL (public-url)
+       :SANLAB_PREVIEW_ORIGIN {"Fn::If" ["UsePreviewDomain" (sub "https://${PreviewDomainName}") ""]}
        ;; With a custom domain, reject requests outside Cloudflare's published IP ranges with 403.
        :SANLAB_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
       (when stripe? (ssm-env stripe-parameters versions :api)))}}})
@@ -369,6 +370,24 @@
     :ApiId {:Ref :HttpApi}
     :Stage "$default"}})
 
+(defn resource-preview-domain-name []
+  {:Type "AWS::ApiGatewayV2::DomainName"
+   :Condition "UsePreviewDomain"
+   :Properties
+   {:DomainName {:Ref :PreviewDomainName}
+    :DomainNameConfigurations [{:CertificateArn {:Ref :PreviewCertificateArn}
+                                :EndpointType "REGIONAL"
+                                :SecurityPolicy "TLS_1_2"}]}})
+
+(defn resource-preview-api-mapping []
+  {:Type "AWS::ApiGatewayV2::ApiMapping"
+   :Condition "UsePreviewDomain"
+   :DependsOn ["HttpStage"]
+   :Properties
+   {:DomainName {:Ref :PreviewHttpDomain}
+    :ApiId {:Ref :HttpApi}
+    :Stage "$default"}})
+
 ;; --- Template ---
 
 (defn cfn
@@ -380,13 +399,17 @@
      (a.cfn/list-string-parameters [:Env :Prefix])
      {:ApiDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
+      :PreviewDomainName {:Type "String" :Default ""}
+      :PreviewCertificateArn {:Type "String" :Default ""}
       ;; Partner event source name created by Stripe EventBridge destination (aws.partner/stripe.com/ed_...).
       ;; Default is unused when stripe? is false; non-empty so cfn-lint accepts the EventBus Name length.
       :StripeEventSourceName {:Type "String" :Default "aws.partner/stripe.com/not-configured"}})
 
     :Conditions
     {:UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
-                               {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
+                               {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}
+     :UsePreviewDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :PreviewDomainName} ""]}]}
+                                   {"Fn::Not" [{"Fn::Equals" [{:Ref :PreviewCertificateArn} ""]}]}]}}
 
     :Resources
     (merge
@@ -406,7 +429,9 @@
       :HttpStage (resource-http-stage)
       :HttpInvokePermission (resource-invoke-permission)
       :HttpDomain (resource-domain-name)
-      :HttpApiMapping (resource-api-mapping)}
+      :HttpApiMapping (resource-api-mapping)
+      :PreviewHttpDomain (resource-preview-domain-name)
+      :PreviewHttpApiMapping (resource-preview-api-mapping)}
      (when stripe?
        {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanlab-billing"))
         :BillingDlq (resource-billing-dlq)
@@ -428,9 +453,11 @@
      (when stripe?
        {:SanlabBillingFunction {:Value {:Ref :BillingFunction}}
         :SanlabBillingDlqUrl {:Value {:Ref :BillingDlq}}})
-     ;; Cloudflare CNAME target (created only when custom domain is enabled).
+     ;; Cloudflare CNAME targets (created only when custom domains are enabled).
      {:SanlabApiDomainTarget {:Condition "UseApiDomain"
-                              :Value (get-att :HttpDomain :RegionalDomainName)}})}))
+                              :Value (get-att :HttpDomain :RegionalDomainName)}
+      :SanlabPreviewDomainTarget {:Condition "UsePreviewDomain"
+                                  :Value (get-att :PreviewHttpDomain :RegionalDomainName)}})}))
 
 ;; --- Deploy ---
 
@@ -506,7 +533,9 @@
         dir (code-uri)
         stripe (ssm-values prefix stripe-parameters)
         cert (or (System/getenv "SANLAB_CERTIFICATE_ARN")
-                 (export-value (str prefix "-SanlabCertificateArn")))]
+                 (export-value (str prefix "-SanlabCertificateArn")))
+        preview-cert (or (System/getenv "SANLAB_PREVIEW_CERTIFICATE_ARN")
+                         (export-value (str prefix "-SanlabPreviewCertificateArn")))]
     (write-template file {:code-uri dir
                           :stripe? (boolean stripe)
                           :ssm-versions (update-vals stripe :version)})
@@ -526,6 +555,9 @@
                           cert
                           (assoc :ApiDomainName (:sanlab-domain-name param)
                                  :CertificateArn cert)
+                          preview-cert
+                          (assoc :PreviewDomainName (:sanlab-preview-domain-name param)
+                                 :PreviewCertificateArn preview-cert)
                           stripe
                           (assoc :StripeEventSourceName (get-in stripe ["stripe-event-source" :value])))
                         (map (fn [[k v]]
