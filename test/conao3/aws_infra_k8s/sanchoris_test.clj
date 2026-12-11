@@ -72,3 +72,9 @@
     (is (= {:Ref :WorkerMaxConcurrency}
            (reserved :WorkerFunction)
            (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
+
+(deftest the-channel-throttles-connects-below-frames
+  (let [stage (get-in (template) [:Resources :ChannelStage])]
+    (is (= {:ThrottlingRateLimit 100 :ThrottlingBurstLimit 200} (get-in stage [:Properties :DefaultRouteSettings])))
+    (is (= {:ThrottlingRateLimit 10 :ThrottlingBurstLimit 20} (get-in stage [:Properties :RouteSettings "$connect"])))
+    (is (contains? (:Resources (template)) (keyword (first (:DependsOn stage)))))))

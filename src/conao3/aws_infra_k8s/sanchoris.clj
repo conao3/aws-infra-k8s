@@ -81,6 +81,9 @@
 (def work-function "Worker")
 (def stream-function "Dispatcher")
 
+;; WebSocket API のステージ名。関数の環境変数と IAM はステージを参照せずこの名前で書く
+;; (ステージが $connect のルート、ひいてはオーソライザーの api 関数に依存するので、参照すると循環する)
+(def channel-stage-name "prod")
 (def channel-routes ["$connect" "$disconnect" "$default"])
 
 ;; --- SSM パラメータ (SecureString、`/<prefix>/sanchoris/<名前>`) ---
@@ -490,7 +493,7 @@
 (defn- channel-url []
   {"Fn::If" ["UseApiDomains"
              (sub "wss://${ChannelDomainName}")
-             (sub "wss://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/${ChannelStage}")]})
+             (sub (str "wss://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/" channel-stage-name))]})
 
 (defn- public-url []
   {"Fn::If" ["UseApiDomains"
@@ -503,7 +506,7 @@
   []
   {"Fn::If" ["UseApiDomains"
              (sub "https://${ChannelDomainName}")
-             (sub "https://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/${ChannelStage}")]})
+             (sub (str "https://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/" channel-stage-name))]})
 
 (defn env-vars
   "環境変数のまとまり。名前と意味は sanchoris の docs/architecture.md「Lambda functions」「Environment」。"
@@ -553,8 +556,8 @@
                       :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
     :connections [{:Effect "Allow"
                    :Action "execute-api:ManageConnections"
-                   :Resource [(sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/${ChannelStage}/POST/@connections/*")
-                              (sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/${ChannelStage}/DELETE/@connections/*")]}]
+                   :Resource [(sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/" channel-stage-name "/POST/@connections/*"))
+                              (sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/" channel-stage-name "/DELETE/@connections/*"))]}]
     :work-consume [{:Effect "Allow"
                     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes" "sqs:ChangeMessageVisibility"]
                     :Resource (get-att :WorkQueue :Arn)}]
@@ -779,15 +782,21 @@
                                      :AuthorizerId {:Ref :ChannelAuthorizer}))})
 
 (defn resource-channel-stage
-  "アクセスログは API Gateway のアカウント設定のロール (sanrecap スタックが設定する) で書く。"
+  "アクセスログは API Gateway のアカウント設定のロール (sanrecap スタックが設定する) で書く。
+   スロットルは全 agent、Host、ブラウザーで共有する (WebSocket API に接続ごとの上限はない)。
+   prd の 2 週間の受信フレームは最大 16 件/秒なので、Workspace が増えても余るよう 100 件/秒 (バースト 200)。
+   $connect は authorizer (api の Lambda) を毎回呼ぶので、再接続の嵐でも api を埋めないよう 10 件/秒 (バースト 20) に絞る。"
   []
   {:Type "AWS::ApiGatewayV2::Stage"
+   :DependsOn ["ChannelConnectRoute"]
    :Properties
    {:ApiId {:Ref :ChannelApi}
-    :StageName "prod"
+    :StageName channel-stage-name
     :AutoDeploy true
-    :DefaultRouteSettings {:ThrottlingRateLimit 50
-                           :ThrottlingBurstLimit 100}
+    :DefaultRouteSettings {:ThrottlingRateLimit 100
+                           :ThrottlingBurstLimit 200}
+    :RouteSettings {"$connect" {:ThrottlingRateLimit 10
+                                :ThrottlingBurstLimit 20}}
     :AccessLogSettings
     {:DestinationArn (get-att :ChannelAccessLogGroup :Arn)
      :Format (access-log-format
