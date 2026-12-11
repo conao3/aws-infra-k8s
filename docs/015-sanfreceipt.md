@@ -27,8 +27,8 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 
 | Function | Trigger | Image command | Timeout / memory | Environment | Table permissions |
 |----------|---------|---------------|------------------|-------------|-------------------|
-| `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_ALLOWED_SOURCES`, `SANFRECEIPT_ADMIN_COMPANY_IDS`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` |
-| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` | Same as `api` |
+| `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_ALLOWED_SOURCES`, `SANFRECEIPT_ADMIN_COMPANY_IDS`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` |
+| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` | Same as `api` |
 
 - `SANFRECEIPT_APP_ORIGIN` is `https://<custom domain>` with the certificate and the HTTP API's `execute-api` URL without it.
 - `SANFRECEIPT_ALLOWED_SOURCES` is `cloudflare` with the custom domain and `any` without it. HTTP APIs take neither resource policies nor AWS WAF, so the app answers 403 to a request whose source address (`requestContext.http.sourceIp`) is outside Cloudflare's published ranges, as sanchoris does ([014](014-sanchoris.md), "Custom domains behind Cloudflare").
@@ -54,16 +54,19 @@ The stack fixes these names; the app (sanfreceipt `apps/api`, its DynamoDB store
 
 ## SSM parameters
 
-All are `String` parameters under `/<prefix>/sanfreceipt/`, created by hand before `deploy sanfreceipt`. `deploy sanfreceipt` reads them with `aws ssm get-parameters` and stops with the list of missing names. The template references each with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanfreceipt/<name>:<version>}}`), so a new value changes the template and reaches the functions on the next `deploy sanfreceipt`. The values end up in the Lambda configuration in plain text (the decision for sanfreceipt: no KMS, no Secrets Manager), so the Stripe key is a restricted key.
+All are parameters under `/<prefix>/sanfreceipt/`, created by hand before `deploy sanfreceipt`. `deploy sanfreceipt` reads them with `aws ssm get-parameters` and stops with the list of missing names.
+
+- The four secrets (`freee-client-secret`, `ai-gateway-api-key`, `nta-application-id`, `stripe-secret-key`) are `SecureString` (AWS managed key `aws/ssm`). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters` (with decryption); its role has `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com`. A new value reaches a function at its next cold start.
+- The others are `String`. The template references each with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanfreceipt/<name>:<version>}}`), so a new value changes the template and reaches the functions on the next `deploy sanfreceipt`.
 
 | Name | Type | Value | Variable | Functions |
 |------|------|-------|----------|-----------|
 | `freee-client-id` | String | Client ID of the freee app | `FREEE_CLIENT_ID` | api |
-| `freee-client-secret` | String | Client secret of the freee app | `FREEE_CLIENT_SECRET` | api |
-| `ai-gateway-api-key` | String | Vercel AI Gateway API key for paid readings | `AI_GATEWAY_API_KEY` | api |
-| `nta-application-id` | String | National Tax Agency Web-API application ID | `NTA_APPLICATION_ID` | api |
+| `freee-client-secret` | SecureString | Client secret of the freee app | `FREEE_CLIENT_SECRET_SSM_PARAM` | api |
+| `ai-gateway-api-key` | SecureString | Vercel AI Gateway API key for paid readings | `AI_GATEWAY_API_KEY_SSM_PARAM` | api |
+| `nta-application-id` | SecureString | National Tax Agency Web-API application ID | `NTA_APPLICATION_ID_SSM_PARAM` | api |
 | `admin-company-ids` | String | Comma-separated freee company IDs on the Admin plan (Sancode: `12298327`) | `SANFRECEIPT_ADMIN_COMPANY_IDS` | api |
-| `stripe-secret-key` | String | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY` | api, billing |
+| `stripe-secret-key` | SecureString | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
 | `stripe-price-pro` | String | Price ID of `Sanfreceipt Pro` (USD 20 a month, lookup key `sanfreceipt_pro`) | `STRIPE_PRICE_PRO` | api, billing |
 | `stripe-price-max` | String | Price ID of `Sanfreceipt Max` (USD 100 a month, lookup key `sanfreceipt_max`) | `STRIPE_PRICE_MAX` | api, billing |
 | `stripe-price-ultra` | String | Price ID of `Sanfreceipt Ultra` (USD 200 a month, lookup key `sanfreceipt_ultra`) | `STRIPE_PRICE_ULTRA` | api, billing |
@@ -72,6 +75,7 @@ All are `String` parameters under `/<prefix>/sanfreceipt/`, created by hand befo
 
 ```bash
 aws ssm put-parameter --type String --name /dev-k8s/sanfreceipt/freee-client-id --value '<client id>'
+aws ssm put-parameter --type SecureString --name /dev-k8s/sanfreceipt/freee-client-secret --value '<client secret>'
 ```
 
 ## Deploy

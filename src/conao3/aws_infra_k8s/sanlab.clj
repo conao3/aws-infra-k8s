@@ -39,8 +39,10 @@
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:Scan" "dynamodb:PutItem" "dynamodb:UpdateItem"
    "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM parameters (String, `/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
+;; --- SSM parameters (`/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
 ;; [param-name env-var-name target-functions]. nil env-var-name is passed as a stack parameter.
+;; Names in secret-parameters are SecureString: the Lambda gets `<ENV>_SSM_PARAM` (the parameter name) and reads the
+;; value at cold start. The others are String parameters resolved into `<ENV>` by a dynamic reference.
 
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
@@ -49,6 +51,8 @@
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
+
+(def secret-parameters #{"stripe-secret-key"})
 
 (defn- ssm-name [prefix name] (format "/%s/sanlab/%s" prefix name))
 
@@ -68,10 +72,7 @@
             "}}")))
 
 (defn- ssm-env [parameters versions function]
-  (into {}
-        (for [[name env-name functions] parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanlab" parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secure-transport-deny [action resource-arn]
   {:Sid "DenyInsecureTransport"
@@ -209,30 +210,39 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
-(defn resource-api-function-role []
+(defn- secret-statements
+  "Read access to the SecureString parameters function reads."
+  [function stripe?]
+  (c.util/ssm-secret-statements
+   "sanlab"
+   (c.util/ssm-secret-names (when stripe? stripe-parameters) secret-parameters function)))
+
+(defn resource-api-function-role [stripe?]
   (lambda-role
    "sanlab-api"
    :ApiLogGroup
-   [{:Effect "Allow"
-     :Action item-actions
-     :Resource (get-att :SanlabTable :Arn)}
-    {:Effect "Allow"
-     :Action "s3:GetObject"
-     :Resource (sub "${AssetsBucket.Arn}/*")}
-    {:Effect "Allow"
-     :Action "s3:ListBucket"
-     :Resource (get-att :AssetsBucket :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action item-actions
+           :Resource (get-att :SanlabTable :Arn)}
+          {:Effect "Allow"
+           :Action "s3:GetObject"
+           :Resource (sub "${AssetsBucket.Arn}/*")}
+          {:Effect "Allow"
+           :Action "s3:ListBucket"
+           :Resource (get-att :AssetsBucket :Arn)}]
+         (secret-statements :api stripe?))))
 
 (defn resource-billing-function-role []
   (lambda-role
    "sanlab-billing"
    :BillingLogGroup
-   [{:Effect "Allow"
-     :Action billing-item-actions
-     :Resource (get-att :SanlabTable :Arn)}
-    {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :BillingQueue :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action billing-item-actions
+           :Resource (get-att :SanlabTable :Arn)}
+          {:Effect "Allow"
+           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
+           :Resource (get-att :BillingQueue :Arn)}]
+         (secret-statements :billing true))))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -420,7 +430,7 @@
       :AssetsBucket (resource-assets-bucket)
       :AssetsBucketPolicy (resource-assets-bucket-policy)
 
-      :ApiFunctionRole (resource-api-function-role)
+      :ApiFunctionRole (resource-api-function-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
 
       :HttpApi (resource-http-api)

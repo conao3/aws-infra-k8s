@@ -37,10 +37,12 @@
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
    "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM parameters (String, `/<prefix>/sanpdf/<name>`) ---
+;; --- SSM parameters (`/<prefix>/sanpdf/<name>`) ---
+;; Names in secret-parameters are SecureString: the Lambda gets `<ENV>_SSM_PARAM` (the parameter name) and reads the
+;; value at cold start. The others are String parameters resolved into `<ENV>` by a dynamic reference.
 
 (def core-parameters
-  [["entitlement-secret" "SANPDF_ENTITLEMENT_SECRET" #{:api}]])
+  [["entitlement-private-key" "SANPDF_ENTITLEMENT_PRIVATE_KEY" #{:api}]])
 
 ;; Enabled only when all 6 exist
 (def stripe-parameters
@@ -50,6 +52,8 @@
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
+
+(def secret-parameters #{"entitlement-private-key" "stripe-secret-key"})
 
 (defn- ssm-name [prefix name] (format "/%s/sanpdf/%s" prefix name))
 
@@ -69,10 +73,7 @@
             "}}")))
 
 (defn- ssm-env [parameters versions function]
-  (into {}
-        (for [[name env-name functions] parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanpdf" parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secure-transport-deny [action resource-arn]
   {:Sid "DenyInsecureTransport"
@@ -179,24 +180,33 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
-(defn resource-api-function-role []
+(defn- secret-statements
+  "Read access to the SecureString parameters function reads."
+  [function stripe?]
+  (c.util/ssm-secret-statements
+   "sanpdf"
+   (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters)) secret-parameters function)))
+
+(defn resource-api-function-role [stripe?]
   (lambda-role
    "sanpdf-api"
    :ApiLogGroup
-   [{:Effect "Allow"
-     :Action item-actions
-     :Resource (get-att :SanpdfTable :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action item-actions
+           :Resource (get-att :SanpdfTable :Arn)}]
+         (secret-statements :api stripe?))))
 
 (defn resource-billing-function-role []
   (lambda-role
    "sanpdf-billing"
    :BillingLogGroup
-   [{:Effect "Allow"
-     :Action billing-item-actions
-     :Resource (get-att :SanpdfTable :Arn)}
-    {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :BillingQueue :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action billing-item-actions
+           :Resource (get-att :SanpdfTable :Arn)}
+          {:Effect "Allow"
+           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
+           :Resource (get-att :BillingQueue :Arn)}]
+         (secret-statements :billing true))))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -356,7 +366,7 @@
 
       :SanpdfTable (resource-table)
 
-      :ApiFunctionRole (resource-api-function-role)
+      :ApiFunctionRole (resource-api-function-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
 
       :HttpApi (resource-http-api)

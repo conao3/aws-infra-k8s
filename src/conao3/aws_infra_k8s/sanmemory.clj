@@ -32,8 +32,10 @@
    "dynamodb:PartiQLUpdate" "dynamodb:PartiQLDelete" "dynamodb:DeleteTable"
    "dynamodb:UpdateTimeToLive"])
 
-;; SSM Standard String parameters under /<prefix>/sanmemory/<name>
+;; SSM parameters under /<prefix>/sanmemory/<name>
 ;; [ssm-name env-var #{functions}]
+;; Names in secret-parameters are SecureString: the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the
+;; value at cold start. The others are String parameters resolved into `<env-var>` by a dynamic reference.
 (def core-parameters
   [["credential-key" "SANMEMORY_CREDENTIAL_KEY" #{:api :billing}]])
 
@@ -44,6 +46,8 @@
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
+
+(def secret-parameters #{"credential-key" "stripe-secret-key"})
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
@@ -57,10 +61,14 @@
             "}}")))
 
 (defn- ssm-env [parameters versions function]
-  (into {}
-        (for [[name env-name functions] parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanmemory" parameters secret-parameters #(ssm-ref versions %) function))
+
+(defn- secret-statements
+  "Read access to the SecureString parameters function reads."
+  [function stripe?]
+  (c.util/ssm-secret-statements
+   "sanmemory"
+   (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters)) secret-parameters function)))
 
 (defn- cloudflare-ipv4-csv []
   (->> (read-string (slurp (io/resource "cloudflare-ips.edn")))
@@ -203,7 +211,7 @@
                 :Principal {:Service "lambda.amazonaws.com"}
                 :Action "sts:AssumeRole"}]})
 
-(defn resource-api-role []
+(defn resource-api-role [stripe?]
   {:Type "AWS::IAM::Role"
    :Properties
    {:RoleName (prefix-name "api-role")
@@ -213,6 +221,7 @@
       :PolicyDocument
       {:Version "2012-10-17"
        :Statement
+       (into
        [{:Effect "Allow"
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${ApiLogGroup.Arn}:*")}
@@ -231,7 +240,8 @@
          :Resource (sub "${DataBucket.Arn}/*")}
         {:Effect "Allow"
          :Action ["s3:ListBucket"]
-         :Resource (get-att :DataBucket :Arn)}]}}]}})
+         :Resource (get-att :DataBucket :Arn)}]
+       (secret-statements :api stripe?))}}]}})
 
 (defn resource-billing-role []
   {:Type "AWS::IAM::Role"
@@ -243,6 +253,7 @@
       :PolicyDocument
       {:Version "2012-10-17"
        :Statement
+       (into
        [{:Effect "Allow"
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${BillingLogGroup.Arn}:*")}
@@ -258,7 +269,8 @@
          :Resource (get-att :AuditTable :Arn)}
         {:Effect "Allow"
          :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-         :Resource (get-att :BillingQueue :Arn)}]}}]}})
+         :Resource (get-att :BillingQueue :Arn)}]
+       (secret-statements :billing true))}}]}})
 
 (defn- public-url []
   {"Fn::If" ["UseApiDomain"
@@ -417,7 +429,7 @@
       :AuditTable (resource-audit-table)
       :DataBucket (resource-data-bucket)
       :DataBucketPolicy (resource-data-bucket-policy)
-      :ApiFunctionRole (resource-api-role)
+      :ApiFunctionRole (resource-api-role stripe?)
       :ApiFunction (resource-api-function api-code-uri stripe? ssm-versions)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)

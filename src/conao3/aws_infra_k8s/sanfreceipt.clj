@@ -40,8 +40,10 @@
 (def table-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM パラメータ (String、`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
+;; --- SSM パラメータ (`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
+;; secret-parameters の名前は SecureString。Lambda には `<環境変数>_SSM_PARAM` (パラメータ名) を渡し、コールドスタートで値を読む。
+;; それ以外は String で、`<環境変数>` に動的参照で入れる
 
 (def ssm-parameters
   [["freee-client-id" "FREEE_CLIENT_ID" #{:api}]
@@ -55,6 +57,8 @@
    ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
+
+(def secret-parameters #{"freee-client-secret" "ai-gateway-api-key" "nta-application-id" "stripe-secret-key"})
 
 (defn- ssm-name [prefix name] (format "/%s/sanfreceipt/%s" prefix name))
 
@@ -70,10 +74,12 @@
             "}}")))
 
 (defn- ssm-env [versions function]
-  (into {}
-        (for [[name env-name functions] ssm-parameters
-              :when (and env-name (functions function))]
-          [(keyword env-name) (ssm-ref versions name)])))
+  (c.util/ssm-env "sanfreceipt" ssm-parameters secret-parameters #(ssm-ref versions %) function))
+
+(defn- secret-statements
+  "function が読む SecureString のパラメータだけを読める権限。"
+  [function]
+  (c.util/ssm-secret-statements "sanfreceipt" (c.util/ssm-secret-names ssm-parameters secret-parameters function)))
 
 (defn- secure-transport-deny [resource-arn]
   {:Sid "DenyInsecureTransport"
@@ -220,20 +226,22 @@
   (lambda-role
    "sanfreceipt-api"
    :ApiLogGroup
-   [{:Effect "Allow"
-     :Action table-actions
-     :Resource (get-att :Table :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action table-actions
+           :Resource (get-att :Table :Arn)}]
+         (secret-statements :api))))
 
 (defn resource-billing-function-role []
   (lambda-role
    "sanfreceipt-billing"
    :BillingLogGroup
-   [{:Effect "Allow"
-     :Action table-actions
-     :Resource (get-att :Table :Arn)}
-    {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :BillingQueue :Arn)}]))
+   (into [{:Effect "Allow"
+           :Action table-actions
+           :Resource (get-att :Table :Arn)}
+          {:Effect "Allow"
+           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
+           :Resource (get-att :BillingQueue :Arn)}]
+         (secret-statements :billing))))
 
 ;; --- Lambda (同じイメージ、ハンドラだけ違う) ---
 

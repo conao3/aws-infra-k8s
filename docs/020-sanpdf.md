@@ -29,11 +29,15 @@ flowchart LR
 
 ## SSM Parameters and Secrets Manager Inventory
 
-Secrets Manager is not used (`0` secrets). All Stripe parameters are stored in SSM Parameter Store Standard (`String`) under `/<prefix>/sanpdf/*`.
+Secrets Manager is not used (`0` secrets). Parameters live in SSM Parameter Store Standard under `/<prefix>/sanpdf/*`. `entitlement-private-key` is required: `deploy sanpdf` stops when it is missing.
+
+- `entitlement-private-key` and `stripe-secret-key` are `SecureString` (AWS managed key `aws/ssm`). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters` (with decryption); its role has `ssm:GetParameters` on exactly the SecureString parameters the function reads and `kms:Decrypt` on `arn:aws:kms:<region>:<account>:key/*` with `kms:ViaService = ssm.<region>.amazonaws.com`. A new value reaches a function at its next cold start.
+- The others are `String`, injected with version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanpdf/<name>:<version>}}`.
 
 | SSM Parameter | App Environment Variable | Consuming Lambda Function(s) | Value Origin |
 |---|---|---|---|
-| `/<prefix>/sanpdf/stripe-secret-key` | `STRIPE_SECRET_KEY` | `api`, `billing` | Manual (Stripe restricted key `rk_test_...` / `rk_live_...`) |
+| `/<prefix>/sanpdf/entitlement-private-key` (SecureString) | `SANPDF_ENTITLEMENT_PRIVATE_KEY_SSM_PARAM` | `api` | Manual (base64 PKCS#8 DER Ed25519 private key matching the embedded `dev` / `prd` public key) |
+| `/<prefix>/sanpdf/stripe-secret-key` (SecureString) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Manual (Stripe restricted key `rk_test_...` / `rk_live_...`) |
 | `/<prefix>/sanpdf/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Pro`, USD 20/mo) |
 | `/<prefix>/sanpdf/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Max`, USD 100/mo) |
 | `/<prefix>/sanpdf/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanpdf Ultra`, USD 200/mo) |

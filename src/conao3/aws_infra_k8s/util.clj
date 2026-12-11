@@ -31,6 +31,45 @@
       (throw (ex-info (str "remove the leading and trailing whitespace from the SSM parameters: " (str/join " " untrimmed))
                       {:untrimmed untrimmed})))))
 
+(defn ssm-param-path
+  "`/${Prefix}/<product>/<name>` (Fn::Sub) — the name a Lambda receives in `<ENV>_SSM_PARAM` and reads at cold start."
+  [product name]
+  {"Fn::Sub" (format "/${Prefix}/%s/%s" product name)})
+
+(defn ssm-secret-names
+  "Names of the secrets in parameters ([ssm-name env-name functions]) that function reads."
+  [parameters secrets function]
+  (vec (for [[name env-name functions] parameters
+             :when (and env-name (functions function) (secrets name))]
+         name)))
+
+(defn ssm-env
+  "Lambda environment for parameters ([ssm-name env-name functions]) that function reads.
+   A name in secrets becomes `<ENV>_SSM_PARAM` holding the parameter name (the Lambda reads the SecureString at cold start);
+   any other name becomes `<ENV>` holding (ref-fn name), a dynamic reference to a String parameter."
+  [product parameters secrets ref-fn function]
+  (into {}
+        (for [[name env-name functions] parameters
+              :when (and env-name (functions function))]
+          (if (secrets name)
+            [(keyword (str env-name "_SSM_PARAM")) (ssm-param-path product name)]
+            [(keyword env-name) (ref-fn name)]))))
+
+(defn ssm-secret-statements
+  "IAM statements that let a Lambda read exactly the SecureString parameters `/${Prefix}/<product>/<name>` in names:
+   `ssm:GetParameters` on their ARNs and `kms:Decrypt` only through SSM in this Region (the AWS managed key `aws/ssm`
+   has no fixed ARN, so the key is scoped with `kms:ViaService`). Empty when names is empty."
+  [product names]
+  (when (seq names)
+    [{:Effect "Allow"
+      :Action "ssm:GetParameters"
+      :Resource (mapv #(hash-map "Fn::Sub" (format "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/%s/%s" product %))
+                      names)}
+     {:Effect "Allow"
+      :Action "kms:Decrypt"
+      :Resource {"Fn::Sub" "arn:aws:kms:${AWS::Region}:${AWS::AccountId}:key/*"}
+      :Condition {:StringEquals {"kms:ViaService" {"Fn::Sub" "ssm.${AWS::Region}.amazonaws.com"}}}}]))
+
 (defn get-stack-status [stack-name]
   (->> (or (-> (eshell {:out :string :continue true} "aws" "cloudformation" "describe-stacks" "--stack-name" stack-name)
                :out
