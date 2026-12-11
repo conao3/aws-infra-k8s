@@ -14,7 +14,7 @@ flowchart LR
   ApiFn --> AuditTbl["DynamoDB: <prefix>-sanmemory-audit (append-only, IAM Deny Update/Delete, TTL off)"]
   ApiFn --> S3["S3: DataBucket (SSE-S3 AES256, TLS-only, Private)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule"]
-  Bus --> BillingQ["SQS: <prefix>-sanmemory-billing (+ DLQ 14d, SSE-SQS)"]
+  Bus --> BillingQ["SQS: <prefix>-sanmemory-billing (+ DLQ 14d, no SSE)"]
   Timer["EventBridge Schedule (rate 5 min)"] --> BillingFn["Lambda: <prefix>-sanmemory-billing (ARM64 Rust, 256 MB, 30s)"]
   BillingQ --> BillingFn
   BillingFn --> MainTbl
