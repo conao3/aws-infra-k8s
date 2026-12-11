@@ -174,26 +174,33 @@
 ;; --- S3 ---
 
 (defn resource-bucket
-  "expiration-days があればバケット全体をその日数で、staging-days があれば staging/ をその日数で消す。"
-  [expiration-days & {:keys [staging-days]}]
+  "expiration-days があればバケット全体をその日数で、staging-days があれば staging/ をその日数で消す。
+  post-origin があれば、その origin のブラウザから presigned POST でアップロードできる (CORS)。"
+  [expiration-days & {:keys [staging-days post-origin]}]
   {:Type "AWS::S3::Bucket"
    :Properties
-   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
-                                     :BlockPublicPolicy true
-                                     :IgnorePublicAcls true
-                                     :RestrictPublicBuckets true}
-    :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
-    :BucketEncryption {:ServerSideEncryptionConfiguration
-                       [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
-    :LifecycleConfiguration
-    {:Rules (cond-> [(cond-> {:Id "cleanup"
-                              :Status "Enabled"
-                              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}
-                       expiration-days (assoc :ExpirationInDays expiration-days))]
-              staging-days (conj {:Id "staging"
-                                  :Status "Enabled"
-                                  :Prefix staging-prefix
-                                  :ExpirationInDays staging-days}))}}})
+   (cond->
+    {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+                                      :BlockPublicPolicy true
+                                      :IgnorePublicAcls true
+                                      :RestrictPublicBuckets true}
+     :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
+     :BucketEncryption {:ServerSideEncryptionConfiguration
+                        [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
+     :LifecycleConfiguration
+     {:Rules (cond-> [(cond-> {:Id "cleanup"
+                               :Status "Enabled"
+                               :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}
+                        expiration-days (assoc :ExpirationInDays expiration-days))]
+               staging-days (conj {:Id "staging"
+                                   :Status "Enabled"
+                                   :Prefix staging-prefix
+                                   :ExpirationInDays staging-days}))}}
+     post-origin (assoc :CorsConfiguration {:CorsRules [{:Id "upload"
+                                                         :AllowedMethods ["POST"]
+                                                         :AllowedOrigins [post-origin]
+                                                         :AllowedHeaders ["*"]
+                                                         :MaxAge 3600}]}))})
 
 (defn resource-bucket-policy [bucket]
   {:Type "AWS::S3::BucketPolicy"
@@ -837,7 +844,9 @@
 
      {:DocsBucket (resource-bucket nil)
       :DocsBucketPolicy (resource-bucket-policy :DocsBucket)
-      :RecordsBucket (resource-bucket record-retention-days :staging-days staging-retention-days)
+      :RecordsBucket (resource-bucket record-retention-days
+                                      :staging-days staging-retention-days
+                                      :post-origin (public-url))
       :RecordsBucketPolicy (resource-bucket-policy :RecordsBucket)
 
       :WorkDlq (resource-work-dlq)

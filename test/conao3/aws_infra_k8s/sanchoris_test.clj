@@ -28,3 +28,15 @@
     (is (seq actions))
     (is (some #{"s3:PutObject"} actions))
     (is (not-any? #{"s3:DeleteObject" "s3:*"} actions))))
+
+(deftest the-app-posts-attachments-to-the-records-bucket
+  (let [resources (:Resources (template))]
+    (is (= [{:Id "upload"
+             :AllowedMethods ["POST"]
+             :AllowedOrigins [{"Fn::If" ["UseApiDomains"
+                                         {"Fn::Sub" "https://${ApiDomainName}"}
+                                         {"Fn::GetAtt" [:HttpApi :ApiEndpoint]}]}]
+             :AllowedHeaders ["*"]
+             :MaxAge 3600}]
+           (get-in resources [:RecordsBucket :Properties :CorsConfiguration :CorsRules])))
+    (is (not (contains? (get-in resources [:DocsBucket :Properties]) :CorsConfiguration)))))
