@@ -3,9 +3,11 @@
   (:require
    [clojure.test :refer [run-tests]]
    [conao3.aws-infra-k8s.policy-test]
+   [conao3.aws-infra-k8s.sanchoris-test]
    [conao3.aws-infra-k8s.sanlang-test]))
 
 (defn -main [& _]
-  (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.sanlang-test 'conao3.aws-infra-k8s.policy-test)]
+  (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.sanlang-test 'conao3.aws-infra-k8s.policy-test
+                                        'conao3.aws-infra-k8s.sanchoris-test)]
     (shutdown-agents)
     (System/exit (if (pos? (+ fail error)) 1 0))))

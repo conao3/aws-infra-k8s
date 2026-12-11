@@ -22,6 +22,10 @@
 (def log-retention-days 30)
 ;; Plan の retentionDays の最大 (infra/plans.json)
 (def record-retention-days 90)
+;; records バケットの staging/ (control plane が確認する前のアップロード) を消すまでの日数。
+;; 関数は削除権限を持たないので、確認後のアップロードはこの規則で消える
+(def staging-prefix "staging/")
+(def staging-retention-days 1)
 (def vpc-cidr "10.1.0.0/16")
 (def public-subnet-cidr "10.1.0.0/24")
 (def workspace-ephemeral-storage-gib 30)
@@ -169,7 +173,9 @@
 
 ;; --- S3 ---
 
-(defn resource-bucket [expiration-days]
+(defn resource-bucket
+  "expiration-days があればバケット全体をその日数で、staging-days があれば staging/ をその日数で消す。"
+  [expiration-days & {:keys [staging-days]}]
   {:Type "AWS::S3::Bucket"
    :Properties
    {:PublicAccessBlockConfiguration {:BlockPublicAcls true
@@ -180,10 +186,14 @@
     :BucketEncryption {:ServerSideEncryptionConfiguration
                        [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
     :LifecycleConfiguration
-    {:Rules [(cond-> {:Id "cleanup"
-                      :Status "Enabled"
-                      :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}
-               expiration-days (assoc :ExpirationInDays expiration-days))]}}})
+    {:Rules (cond-> [(cond-> {:Id "cleanup"
+                              :Status "Enabled"
+                              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}
+                       expiration-days (assoc :ExpirationInDays expiration-days))]
+              staging-days (conj {:Id "staging"
+                                  :Status "Enabled"
+                                  :Prefix staging-prefix
+                                  :ExpirationInDays staging-days}))}}})
 
 (defn resource-bucket-policy [bucket]
   {:Type "AWS::S3::BucketPolicy"
@@ -827,7 +837,7 @@
 
      {:DocsBucket (resource-bucket nil)
       :DocsBucketPolicy (resource-bucket-policy :DocsBucket)
-      :RecordsBucket (resource-bucket record-retention-days)
+      :RecordsBucket (resource-bucket record-retention-days :staging-days staging-retention-days)
       :RecordsBucketPolicy (resource-bucket-policy :RecordsBucket)
 
       :WorkDlq (resource-work-dlq)
