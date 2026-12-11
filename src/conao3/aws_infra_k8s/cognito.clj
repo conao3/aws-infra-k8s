@@ -55,10 +55,11 @@
     :UserPoolId {:Ref :UserPool}
     :ProviderDetails
     {:authorize_scopes "email openid profile"
-     ;; 動的参照。値はコマンドラインにもパラメータにも出ない。
-     ;; クライアント ID は SSM Parameter Store (String)、シークレットは Secrets Manager (SecretString が値そのもの)
+     ;; クライアント ID は SSM Parameter Store (String) の動的参照。
+     ;; シークレットは SecureString の `/{prefix}/cognito/google-client-secret` を deploy が読み、NoEcho のパラメータで渡す
+     ;; (ssm-secure の動的参照は UserPoolIdentityProvider に使えず、Secrets Manager は有料なので使わない)
      :client_id (sub "{{resolve:ssm:/${Prefix}/cognito/google-client-id}}")
-     :client_secret (sub "{{resolve:secretsmanager:/${Prefix}/cognito/google-client-secret}}")}
+     :client_secret {:Ref :GoogleClientSecret}}
     :AttributeMapping
     {:email "email"
      :email_verified "email_verified"
@@ -365,7 +366,9 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix :DomainName :CertificateArn])
-     {:SanlangWebOrigin {:Type "String" :Default ""
+     {:GoogleClientSecret {:Type "String" :NoEcho true
+                           :Description "Google OAuth client secret, read by deploy from the SecureString SSM parameter /<prefix>/cognito/google-client-secret"}
+      :SanlangWebOrigin {:Type "String" :Default ""
                          :Description "Sanlang web origin without trailing slash; empty uses the environment default"
                          :AllowedPattern "|https://[^/\\s]+|http://localhost(:[0-9]+)?"}})
 
@@ -417,6 +420,21 @@
         (throw (ex-info "CertificateArn export not found in us-east-1 (deploy certificate first)"
                         {:prefix (:prefix param)})))))
 
+(defn- google-client-secret
+  "SecureString の SSM パラメータ `/<prefix>/cognito/google-client-secret` を復号して読む。無い、空、SecureString でなければ止める。"
+  [prefix]
+  (let [name (format "/%s/cognito/google-client-secret" prefix)
+        {:keys [Type Value]} (-> (c.util/eshell {:out :string :continue true} "aws" "ssm" "get-parameter" "--region" "ap-northeast-1"
+                                                "--name" name "--with-decryption" "--output" "json")
+                                 :out
+                                 (json/parse-string true)
+                                 :Parameter)]
+    (when (str/blank? Value)
+      (throw (ex-info (str "set the SecureString SSM parameter first: " name) {:name name})))
+    (when-not (= "SecureString" Type)
+      (throw (ex-info (str "the SSM parameter must be a SecureString: " name) {:name name :type Type})))
+    Value))
+
 (defn deploy [param]
   (let [file (fs/file "target/cfn/cognito.json")
         stack-name (str (-> param :prefix) "-" "cognito")]
@@ -430,21 +448,25 @@
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
     (c.util/ensure-trimmed-ssm-values (format "/%s/cognito/" (-> param :prefix)))
     (c.util/ensure-stack-deployable stack-name)
-    ;; Google の client_id は SSM パラメータ `/{prefix}/cognito/google-client-id`、client_secret は Secrets Manager の
-    ;; シークレット `/{prefix}/cognito/google-client-secret` をテンプレートが動的参照で受けるので、ここでは取得しない
+    ;; Google の client_id はテンプレートが SSM パラメータ `/{prefix}/cognito/google-client-id` を動的参照で受ける。
+    ;; client_secret は SecureString から読み、mode 600 の一時ファイルで NoEcho のパラメータ GoogleClientSecret に渡す
+    ;; (eshell は引数を表示するので、値をコマンドラインに載せない)。sam は .json を読まないので、JSON (YAML の部分集合) を .yaml に書く
     (let [overrides {:Env (-> param :env)
                      :Prefix (-> param :prefix)
                      :DomainName (-> param :domain-name)
                      :CertificateArn (certificate-arn param)
-                     :SanlangWebOrigin (or (:sanlang-web-origin param) "")}]
-      (c.util/eshell "sam" "deploy"
-                     "--template-file" (str (fs/path file))
-                     "--stack-name" stack-name
-                     "--capabilities" "CAPABILITY_NAMED_IAM"
-                     "--resolve-s3"
-                     "--no-fail-on-empty-changeset"
-                     "--on-failure" "DELETE"
-                     "--parameter-overrides"
-                     (->> overrides
-                          (map (fn [[k v]] (format "%s=\"%s\"" (name k) v)))
-                          (str/join " "))))))
+                     :SanlangWebOrigin (or (:sanlang-web-origin param) "")
+                     :GoogleClientSecret (google-client-secret (-> param :prefix))}
+          overrides-file (fs/create-temp-file {:suffix ".yaml" :posix-file-permissions "rw-------"})]
+      (try
+        (spit (fs/file overrides-file) (json/generate-string overrides))
+        (c.util/eshell "sam" "deploy"
+                       "--template-file" (str (fs/path file))
+                       "--stack-name" stack-name
+                       "--capabilities" "CAPABILITY_NAMED_IAM"
+                       "--resolve-s3"
+                       "--no-fail-on-empty-changeset"
+                       "--on-failure" "DELETE"
+                       "--parameter-overrides" (str "file://" (fs/absolutize overrides-file)))
+        (finally
+          (fs/delete-if-exists overrides-file))))))

@@ -65,19 +65,26 @@ The Google OAuth client for the shared Cognito user pool is not in this secret. 
 
 ### 3b. Google OAuth client for Cognito
 
-The cognito stack reads the Google OAuth client ID from the `String` SSM parameter `/<prefix>/cognito/google-client-id` (`{{resolve:ssm:<name>}}`) and the client secret from the Secrets Manager secret `/<prefix>/cognito/google-client-secret` (`{{resolve:secretsmanager:<name>}}`, the whole `SecretString` is the value), so neither value appears on the command line or in stack parameters. `ssm-secure` (SecureString) cannot be used because `AWS::Cognito::UserPoolIdentityProvider` is not on CloudFormation's supported list. CloudFormation reads both only when the identity provider resource is created or updated; after changing them, update the cognito stack to apply it.
+Both values live in SSM Parameter Store (Standard tier, no charge). The cognito stack and the san* product stacks use no Secrets Manager secret.
+
+- The client ID is the `String` parameter `/<prefix>/cognito/google-client-id`, which the template reads with `{{resolve:ssm:<name>}}`.
+- The client secret is the `SecureString` parameter `/<prefix>/cognito/google-client-secret` (KMS key `aws/ssm`). `ssm-secure` dynamic references are not supported on `AWS::Cognito::UserPoolIdentityProvider`, so `deploy cognito` reads the value with `aws ssm get-parameter --with-decryption` and passes it as the stack parameter `GoogleClientSecret` (`NoEcho: true`, masked in `describe-stacks` and in the `sam deploy` output). The value goes to `sam deploy` through a mode-600 temporary file (`--parameter-overrides file://<tmp>.yaml`, JSON content) that is deleted afterwards, so it never appears on the command line. `deploy cognito` stops when the parameter is missing, empty, or not a `SecureString`.
+
+CloudFormation applies both values only when the identity provider resource is created or updated; after changing them, run `deploy cognito` again.
 
 | Name | Store | Description |
 |------|-------|-------------|
 | `/<prefix>/cognito/google-client-id` | SSM Parameter Store (`String`) | Google OAuth client ID |
-| `/<prefix>/cognito/google-client-secret` | Secrets Manager (plain-text `SecretString`) | Google OAuth client secret |
+| `/<prefix>/cognito/google-client-secret` | SSM Parameter Store (`SecureString`) | Google OAuth client secret |
 
 ```bash
 aws ssm put-parameter --type String --name /dev-k8s/cognito/google-client-id \
   --value "$(cat ~/.config/sanrecap/google-client-id)" --profile conao3.dev.k8s
-aws secretsmanager create-secret --name /dev-k8s/cognito/google-client-secret \
-  --secret-string "$(cat ~/.config/sanrecap/google-client-secret)" --profile conao3.dev.k8s
+aws ssm put-parameter --type SecureString --overwrite --name /dev-k8s/cognito/google-client-secret \
+  --value "$(cat ~/.config/sanrecap/google-client-secret)" --profile conao3.dev.k8s
 ```
+
+Read access to the client secret takes `ssm:GetParameter` with `kms:Decrypt` on `aws/ssm`, so keep both to the account's administrators.
 
 Write SSM values without a trailing newline: `--value '<value>'` or `--value "$(cat <file>)"` (command substitution drops it), not `--value file://<file>` with a file that ends in a newline. `deploy cognito`, `deploy sanrecap`, `deploy sanimmerse`, `deploy sanfreceipt` and `deploy sanchoris` read every parameter under `/<prefix>/<module>/` first and stop, naming the parameters, when a value has leading or trailing whitespace, since Stripe and the other services take the value as an exact ID or key. PEM keys (values ending in `-----END ...-----`) keep their final newline.
 
