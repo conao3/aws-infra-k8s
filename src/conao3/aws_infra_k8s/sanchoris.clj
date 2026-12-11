@@ -839,7 +839,8 @@
    :Properties {:TopicName (prefix-name "alarms")}})
 
 (defn resource-alarm-subscription
-  "AlarmEmail が空でなければメールの購読を作る (届いた確認メールのリンクを開くまで送られない)。"
+  "AlarmEmail が空でなければメールの購読を作る (届いた確認メールのリンクを開くまで送られない)。
+   既定は san* 製品の運用通知の宛先 alerm+<製品名>@sancode.dev。"
   []
   {:Type "AWS::SNS::Subscription"
    :Condition "UseAlarmEmail"
@@ -884,12 +885,13 @@
 (def monthly-budget-usd {"dev-k8s" 5 "prd-k8s" 10})
 
 (defn resource-budget
-  "実績が 80 % と 100 %、月末の予測が 100 % を超えたら AlarmEmail に送る。"
+  "実績が 80 % と 100 %、月末の予測が 100 % を超えたら AlarmEmail に送る。
+   通知 (NotificationsWithSubscribers) と BudgetName の変更は置き換えになるので、名前は CloudFormation に付けさせる
+   (固定の名前だと、置き換えで同じ名前の Budget を先に作れず更新が失敗する)。"
   []
   {:Type "AWS::Budgets::Budget"
    :Properties
-   {:Budget {:BudgetName (prefix-name "monthly")
-             :BudgetLimit {:Amount {:Ref :MonthlyBudgetUsd} :Unit "USD"}
+   {:Budget {:BudgetLimit {:Amount {:Ref :MonthlyBudgetUsd} :Unit "USD"}
              :TimeUnit "MONTHLY"
              :BudgetType "COST"
              :CostFilters {:TagKeyValue [(str "user:" (first cost-tag) "$" (second cost-tag))]}
@@ -932,7 +934,7 @@
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
       :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}
-      :AlarmEmail {:Type "String" :Default "conao3@sancode.dev"}
+      :AlarmEmail {:Type "String" :Default "alerm+sanchoris@sancode.dev"}
       :MonthlyBudgetUsd {:Type "Number" :Default (monthly-budget-usd "dev-k8s") :MinValue 1}}
      (into {} (for [[env-name] (stack-parameter-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))

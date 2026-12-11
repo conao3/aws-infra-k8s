@@ -91,7 +91,7 @@
       (is (= "notBreaching" (:TreatMissingData p))))
     (is (= 300000 (get-in alarms [:DispatcherIteratorAgeAlarm :Properties :Threshold])))
     (is (= "UseAlarmEmail" (get-in resources [:AlarmSubscription :Condition])))
-    (is (= "conao3@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
+    (is (= "alerm+sanchoris@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
 
 (deftest the-budget-follows-the-cost-tag
   (let [t (template)

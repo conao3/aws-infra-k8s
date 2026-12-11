@@ -15,7 +15,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
 | Alarms | SNS topic `<prefix>-sanchoris-alarms` with an email subscription to `AlarmEmail` (see [Monitoring](#monitoring)), and 9 CloudWatch alarms on it |
-| Cost | The tag `Product=sanchoris` on the stack, which CloudFormation puts on every resource that takes tags, and the AWS Budget `<prefix>-sanchoris-monthly` on the costs with that tag (see [Cost estimate](#cost-estimate)) |
+| Cost | The tag `Product=sanchoris` on the stack, which CloudFormation puts on every resource that takes tags, and a monthly AWS Budget on the costs with that tag (named by CloudFormation, since a change to its notifications replaces it) (see [Cost estimate](#cost-estimate)) |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
@@ -99,7 +99,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
-| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `conao3@sancode.dev`. Empty creates no email subscription and no Budget notification |
+| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `alerm+sanchoris@sancode.dev`, the address for operational notices of san* products. Empty creates no email subscription and no Budget notification |
 | `MonthlyBudgetUsd` | `SANCHORIS_MONTHLY_BUDGET_USD`; default 5 for `dev-k8s` and 10 for `prd-k8s` (`monthly-budget-usd`) |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
@@ -161,12 +161,11 @@ Without `--destination-arn` the messages go back to the queue they came from, wh
    aws dynamodbstreams get-records --shard-iterator $IT --limit <batchSize> --output json > records.json
    ```
 
-   Keep the records up to `endSequenceNumber` (`.dynamodb.SequenceNumber`); call `get-records` again with `NextShardIterator` when fewer came.
-   The AWS CLI v2 prints `dynamodb.ApproximateCreationDateTime` as an ISO 8601 string by default, where the Lambda event has epoch seconds; set `cli_timestamp_format = wire` in the profile while fetching, so the file keeps the numbers.
+   Keep the records up to `endSequenceNumber` (`.dynamodb.SequenceNumber`); call `get-records` again with `NextShardIterator` when fewer came. The dispatcher reads only `eventSource`, `eventName` and `dynamodb.Keys`, `NewImage` and `SequenceNumber` of a record (sanchoris `crates/worker/src/lambda.rs`, `dispatch`), which `get-records` gives with the same names as the Lambda event.
 3. Deploy the fix to the dispatcher, then give it the records again as a stream event, and check that the answer has no `batchItemFailures`:
 
    ```bash
-   jq --arg arn <streamArn> '{Records: [.Records[] | . + {eventSourceARN: $arn}]}' records.json > event.json
+   jq '{Records}' records.json > event.json
    aws lambda invoke --function-name <prefix>-sanchoris-dispatcher --cli-binary-format raw-in-base64-out --payload file://event.json out.json && cat out.json
    ```
 
@@ -232,7 +231,7 @@ Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's S
 
 The 30 GiB of ephemeral storage add $0.00133 per hour (10 GiB over the included 20 GiB at $0.000133 per GB-hour). The On-Demand prices are from the Price List API. The Price List API has no Fargate Spot SKU, so the Spot prices are from `https://dftu77xade0tc.cloudfront.net/fargate-spot-prices.json`, the file the [Fargate pricing page](https://aws.amazon.com/fargate/pricing/) reads, which AWS does not guarantee.
 
-The budget `<prefix>-sanchoris-monthly` (5 USD a month in dev, 10 in prd: about five times the idle dev and three to four times light use) mails `AlarmEmail` when the month's actual cost passes 80 % and 100 % and when the forecast for the month passes 100 %. It counts the costs tagged `Product=sanchoris`, so:
+The budget (5 USD a month in dev, 10 in prd: about five times the idle dev and three to four times light use) mails `AlarmEmail` when the month's actual cost passes 80 % and 100 % and when the forecast for the month passes 100 %. It counts the costs tagged `Product=sanchoris`, so:
 
 - The tag key has to be activated once as a cost allocation tag in the management account of the organization (Billing, Cost allocation tags, `Product`, Activate). The key appears there up to 24 hours after the first tagged resource, and takes up to 24 hours more to be active ([activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html)). Costs from before the activation are not tagged.
 - Workspaces started by `RunTask` carry no tag unless the worker passes `tags` or `propagateTags: TASK_DEFINITION` (the task definitions have the stack's tag), so until it does, Fargate and the Workspaces' public IPv4 addresses are outside the budget.
