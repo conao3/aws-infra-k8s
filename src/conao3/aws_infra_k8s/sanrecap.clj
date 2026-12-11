@@ -169,7 +169,7 @@
    :Properties
    {:QueueName (prefix-name "jobs-dlq")
     :MessageRetentionPeriod 1209600
-    :SqsManagedSseEnabled false}})
+    :SqsManagedSseEnabled true}})
 
 (defn resource-jobs-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
@@ -267,7 +267,7 @@
    :Properties
    {:QueueName (prefix-name "billing-dlq")
     :MessageRetentionPeriod 1209600
-    :SqsManagedSseEnabled false}})
+    :SqsManagedSseEnabled true}})
 
 (defn resource-stripe-queue []
   {:Type "AWS::SQS::Queue"
@@ -275,7 +275,7 @@
    {:QueueName (prefix-name "billing")
     :VisibilityTimeout 180
     :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
+    :SqsManagedSseEnabled true
     :RedrivePolicy {:deadLetterTargetArn (get-att :StripeDlq :Arn)
                     :maxReceiveCount 5}}})
 
