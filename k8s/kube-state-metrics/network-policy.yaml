@@ -2,7 +2,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: kube-state-metrics-policy
-  namespace: default
+  namespace: kube-system
 spec:
   podSelector:
     matchLabels:
@@ -12,12 +12,17 @@ spec:
   - Egress
   ingress:
   - from:
-    - podSelector:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: default
+      podSelector:
         matchLabels:
           app: prometheus
     ports:
     - protocol: TCP
       port: 8080
+    - protocol: TCP
+      port: 8081
   egress:
   - to:
     - namespaceSelector:
@@ -28,5 +33,16 @@ spec:
       port: 53
     - protocol: UDP
       port: 53
+  # Kubernetes API: the kubernetes Service (10.43.0.1:443) and the API server on the node it forwards to (6443).
+  - to:
+    - ipBlock:
+        cidr: 10.43.0.1/32
+    ports:
     - protocol: TCP
       port: 443
+  - to:
+    - ipBlock:
+        cidr: 10.0.0.0/16
+    ports:
+    - protocol: TCP
+      port: 6443

@@ -85,7 +85,7 @@ Every workload sets a pod and container `securityContext` (`k8s/*/`):
 Apart from the privileged `efs-plugin`, every container has `allowPrivilegeEscalation: false` and drops all Linux capabilities; every pod uses the `RuntimeDefault` seccomp profile, and every pod that does not need root sets `runAsNonRoot: true`.
 
 #### NetworkPolicy
-- **Pod-to-pod communication restriction**: Allow only necessary traffic (every application and monitoring component has one)
+- **Pod-to-pod communication restriction**: Allow only necessary traffic (every application and monitoring component has one, except node-exporter, which runs on the host network)
 - **Details**: [011-network-policy.md](./011-network-policy.md)
 
 #### Service Account

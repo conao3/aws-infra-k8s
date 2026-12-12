@@ -70,11 +70,22 @@ spec:
       port: 53
     - protocol: TCP
       port: 443
+  # Kubernetes API for service discovery: the kubernetes Service (10.43.0.1:443).
+  - to:
+    - ipBlock:
+        cidr: 10.43.0.1/32
+    ports:
+    - protocol: TCP
+      port: 443
+  # The nodes: node-exporter (host network), the API server (service discovery after the Service's forwarding, and the
+  # kubernetes-apiservers job) and the kubelet.
   - to:
     - ipBlock:
         cidr: 10.0.0.0/16
     ports:
     - protocol: TCP
       port: 9100
+    - protocol: TCP
+      port: 6443
     - protocol: TCP
       port: 10250

@@ -52,8 +52,9 @@ Accesses each application, node-exporter, and kube-state-metrics for metrics col
 - **Egress**:
   - To `app=app1`, `app=app2`, `app=app3`, `app=app-admin` on port 8080
   - To `app=kube-state-metrics` in kube-system on ports 8080 and 8081
-  - To the VPC (`10.0.0.0/16`, the nodes) on port 9100 (node-exporter, on the host network) and port 10250 (kubelet `/metrics`)
-  - To kube-system namespace for DNS (port 53 TCP/UDP) and Kubernetes API (port 443)
+  - To the Kubernetes API Service (`10.43.0.1`) on port 443 (service discovery)
+  - To the VPC (`10.0.0.0/16`, the nodes) on port 9100 (node-exporter, on the host network), port 6443 (API server: service discovery and the `kubernetes-apiservers` job) and port 10250 (kubelet `/metrics`)
+  - To kube-system namespace for DNS (port 53 TCP/UDP) and port 443
 
 **Configuration file:** `k8s/prometheus/network-policy.yaml`
 
@@ -73,21 +74,18 @@ As a visualization tool, it retrieves data from Prometheus and accepts external 
 
 ### node-exporter
 
-Provides node metrics to Prometheus. It runs on the host network, so NetworkPolicy does not apply to it; Prometheus reaches it through the `10.0.0.0/16` egress rule on port 9100. The policy lists:
-- **Ingress**:
-  - From `app=prometheus` Pod in the same namespace on port 9100
-
-**Configuration file:** `k8s/node-exporter/network-policy.yaml`
+Provides node metrics to Prometheus. It runs on the host network, which NetworkPolicy does not cover, so it has no NetworkPolicy; Prometheus reaches it through its `10.0.0.0/16` egress rule on port 9100.
 
 ### kube-state-metrics
 
 Provides Kubernetes resource state as metrics to Prometheus.
 
-`kube-state-metrics-policy` is created in the default namespace, while kube-state-metrics runs in kube-system, so it selects no Pod and kube-state-metrics traffic is not restricted. The policy lists:
+**Allowed traffic** (`kube-state-metrics-policy`, in kube-system):
 - **Ingress**:
-  - From `app=prometheus` Pod in the same namespace on port 8080
+  - From `app=prometheus` Pod in the default namespace on ports 8080 (metrics) and 8081 (telemetry)
 - **Egress**:
-  - To kube-system namespace for DNS (port 53 TCP/UDP) and Kubernetes API (port 443)
+  - To kube-system namespace for DNS (port 53 TCP/UDP)
+  - To the Kubernetes API Service (`10.43.0.1`) on port 443 and to the VPC (`10.0.0.0/16`, the API server on the nodes) on port 6443
 
 **Configuration file:** `k8s/kube-state-metrics/network-policy.yaml`
 
@@ -108,7 +106,8 @@ Provides Kubernetes resource state as metrics to Prometheus.
 
 [Prometheus] → [node-exporter] (port 9100)
 [Prometheus] → [kubelet] (port 10250)
-[Prometheus] → [kube-state-metrics] (port 8080)
+[Prometheus] → [kube-state-metrics] (ports 8080, 8081)
+[Prometheus] → [API server] (port 6443)
 ```
 
 ## Examples of Blocked Traffic
@@ -120,6 +119,7 @@ NetworkPolicy blocks unnecessary traffic such as:
 - app3 → app1, app2
 - Grafana → app1/app2/app3 (direct)
 - app-admin → app1/app2/app3
+- any Pod other than Prometheus → kube-state-metrics
 
 ## Verification
 
