@@ -39,6 +39,11 @@
     (is (empty? (deletes :DispatcherFunctionRole)))
     (is (some #{"s3:PutObject"} (map first (role-actions t :ApiFunctionRole))))))
 
+(deftest no-function-scans-a-table
+  (let [t (template)]
+    (doseq [role [:ApiFunctionRole :WorkerFunctionRole :DispatcherFunctionRole]]
+      (is (not-any? #{"dynamodb:Scan" "dynamodb:*"} (map first (role-actions t role)))))))
+
 (deftest buckets-drop-incomplete-uploads-and-old-versions
   (doseq [bucket [:DocsBucket :RecordsBucket]]
     (is (= {:DaysAfterInitiation 1} (get-in (rules (template) bucket) ["cleanup" :AbortIncompleteMultipartUpload])))

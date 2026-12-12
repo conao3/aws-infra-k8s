@@ -64,7 +64,7 @@
   [{:id "Api" :name "api" :code "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
-    :grants [:tables :account-list :docs :records :connections]
+    :grants [:tables :docs :records :connections]
     :reserved 50}
    {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
@@ -565,9 +565,6 @@
   [grant table-spec]
   (case grant
     :tables (table-statements table-spec)
-    :account-list [{:Effect "Allow"
-                    :Action ["dynamodb:Scan"]
-                    :Resource (get-att :MainTable :Arn)}]
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
     ;; 退会した User の u/<user>/ を消す (worker だけ。api と dispatcher は消さない)
