@@ -364,7 +364,7 @@
    {:FunctionName (prefix-name "billing")
     :LoggingConfig {:LogFormat "JSON"}
     :Runtime "nodejs24.x"
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "billing.handler"
     :CodeUri code-uri
     :Timeout 30
@@ -405,7 +405,7 @@
     ;; 1 行 1 JSON のログ (アプリの構造化ログを Logs Insights で event ごとに集計できる)
     :LoggingConfig {:LogFormat "JSON"}
     :Runtime "nodejs24.x"
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "index.handler"
     :CodeUri code-uri
     :Timeout api-timeout-sec
@@ -458,7 +458,7 @@
     ;; 1 行 1 JSON のログ (アプリの構造化ログを Logs Insights で event ごとに集計できる)
     :LoggingConfig {:LogFormat "JSON"}
     :Runtime "nodejs24.x"
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "worker.handler"
     :CodeUri code-uri
     :Timeout worker-timeout-sec

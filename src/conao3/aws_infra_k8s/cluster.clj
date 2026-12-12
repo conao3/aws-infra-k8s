@@ -115,7 +115,7 @@
     :Resources
     {:IamRole (resource-iam-role)
      :InstanceProfile (resource-instance-profile)
-     :LaunchTemplateNode (resource-launch-template "node" "t4g.medium" {:Ref :AmiId})
+     :LaunchTemplateNode (resource-launch-template "node" "t3.medium" {:Ref :AmiId})
      :AutoScalingGroupNode (resource-autoscaling-group "node" :SubnetPriA :LaunchTemplateNode nil)}
 
     :Outputs

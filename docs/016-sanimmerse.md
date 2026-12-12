@@ -15,7 +15,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Group | Resources |
 |-------|-----------|
 | Entry | API Gateway HTTP API `<prefix>-sanimmerse-http` with one `$default` route (no authorizer) to the `api` function (payload 2.0, integration timeout 30 s), stage `$default` (20 requests/s, burst 40, JSON access logs without headers, query strings or bodies). With the certificate: regional custom domain and API mapping, and the `execute-api` endpoint disabled |
-| Compute | Lambda `<prefix>-sanimmerse-api` and, with Stripe, `<prefix>-sanimmerse-billing`: `nodejs24.x`, `arm64`, JSON logs, the same code directory, one IAM role each |
+| Compute | Lambda `<prefix>-sanimmerse-api` and, with Stripe, `<prefix>-sanimmerse-billing`: `nodejs24.x`, `x86_64`, JSON logs, the same code directory, one IAM role each |
 | Data | DynamoDB on demand: `<prefix>-sanimmerse-accounts` (`subject`), `-data` (`userId` + `sk`), `-tokens` (`tokenHash`), all keys strings. `accounts` and `data` have point-in-time recovery; all three have deletion protection, and `accounts` also has `DeletionPolicy`/`UpdateReplacePolicy` `Retain`. Encryption at rest is DynamoDB's default; the stack has no KMS key |
 | Downloads | S3 bucket (output `SanimmerseDownloadsBucket`): public access blocked, bucket owner enforced, SSE-S3, TLS only, incomplete multipart uploads aborted after 1 day |
 | Billing (Stripe only) | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) to SQS `<prefix>-sanimmerse-billing` (visibility timeout 180 s = 6 x the function timeout, `maxReceiveCount` 5) and DLQ `-billing-dlq` (14 days), both with TLS only and no SSE (queue policy in 012-security.md); the queue policy allows only this rule |

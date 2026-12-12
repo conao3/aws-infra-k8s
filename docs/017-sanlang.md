@@ -12,16 +12,16 @@ in the Chrome extension, which signs in only to read the plan from `GET /v1/me`.
 Web (Device by default; optional Server, Cognito ID token)
   → Cloudflare proxied <env>-sanlang-api.sancode.dev
   → regional API Gateway REST API, root base-path mapping → stage api
-      POST /v1/translate → arm64 container Lambda translate → local llama-server
+      POST /v1/translate → x86_64 container Lambda translate → local llama-server
       GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal,
-      OPTIONS on all five routes → arm64 zip Lambda api
+      OPTIONS on all five routes → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
   → DynamoDB users: userId (S)
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
   → SQS <prefix>-sanlang-billing (+ DLQ <prefix>-sanlang-billing-dlq)
-  → arm64 zip Lambda billing, every 5 minutes (rule <prefix>-sanlang-billing-drain) → DynamoDB users
+  → x86_64 zip Lambda billing, every 5 minutes (rule <prefix>-sanlang-billing-drain) → DynamoDB users
 ```
 
 This is not a Kubernetes service. `sanlang`, `sanlang-repository` and
@@ -40,12 +40,12 @@ translate Lambda only. Keep the deployed image available: a lifecycle expiration
 of an old deployed image can prevent Lambda reactivation. Use unique release tags
 and retain/redeploy the active version before it ages out of the last 10.
 
-Translate defaults to 10,240 MB (parameterized), arm64, 300 s, using the production target of Sanlang's
+Translate defaults to 10,240 MB (parameterized), x86_64, 300 s, using the production target of Sanlang's
 `apps/server/Dockerfile`. There is no auth bypass or measurement handler. Lambda
 processes one invocation per execution environment; llama-server has one slot.
 No global reserved concurrency of 1 or provisioned concurrency is imposed. The
-zip API is Node.js 24, arm64, 256 MB, 29 s (`api.mjs`, handler `api.handler`).
-The billing Lambda is Node.js 24, arm64, 256 MB, 30 s (`billing.mjs`, handler
+zip API is Node.js 24, x86_64, 256 MB, 29 s (`api.mjs`, handler `api.handler`).
+The billing Lambda is Node.js 24, x86_64, 256 MB, 30 s (`billing.mjs`, handler
 `billing.handler`) from the same zip.
 The translate container keeps its Node.js 26 base image.
 The dev account currently caps Lambda memory at 3008 MB; deploy there with
@@ -200,7 +200,7 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 | `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com` and subscription `metadata.app` `sanlang`, so other products sharing the Stripe account stay out of the queue) to the billing queue |
 | `BillingQueue` | SQS `<prefix>-sanlang-billing`: visibility timeout 180 s (6 x the billing timeout), retention 4 days, `maxReceiveCount` 5 to the DLQ, no SSE. The queue policy allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule and denies requests without TLS |
 | `BillingDlq` | SQS `<prefix>-sanlang-billing-dlq`: retention 14 days, no SSE, TLS only; output `SanlangBillingDlqUrl` |
-| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, arm64, 30 s, 256 MB; SAM `Schedule` event `rate(5 minutes)` (rule `<prefix>-sanlang-billing-drain`); output `SanlangBillingFunction` |
+| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, x86_64, 30 s, 256 MB; SAM `Schedule` event `rate(5 minutes)` (rule `<prefix>-sanlang-billing-drain`); output `SanlangBillingFunction` |
 | `BillingRole`, `BillingLogGroup` | The billing role (IAM table above) and `/aws/lambda/<prefix>-sanlang-billing` (30 days) |
 
 `billing.handler` runs on the schedule, receives from `BILLING_QUEUE_URL`, claims
@@ -323,8 +323,8 @@ The certificate creation waits for DNS validation. Read its validation CNAME wit
 **DNS only**. No DNS automation or Route53 zone is introduced. Copy the regional
 certificate ARN to `SANLANG_CERTIFICATE_ARN`.
 
-Build artifacts in the Sanlang checkout after approval (Docker buildx must
-support linux/arm64; a single-architecture manifest, not an OCI provenance index):
+Build artifacts in the Sanlang checkout after approval (Docker buildx builds
+linux/amd64; a single-architecture manifest, not an OCI provenance index):
 
 ```bash
 # In ~/repos/sanlang
@@ -332,7 +332,7 @@ export RELEASE=<unique-git-sha-or-release-tag>
 export ECR_URI=<SanlangRepositoryUri-output-from-repository-stack>
 aws ecr get-login-password --region "$AWS_REGION" \
   | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
-docker buildx build --platform linux/arm64 --target production \
+docker buildx build --platform linux/amd64 --target production \
   --provenance=false --sbom=false --push -t "$ECR_URI:$RELEASE" \
   -f apps/server/Dockerfile .
 nix develop --command vp run build

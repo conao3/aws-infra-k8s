@@ -16,7 +16,7 @@ Three stacks per environment:
 |-------|-----------|
 | Image | ECR repository `<prefix>-sanfreceipt`: scan on push, immutable tags, untagged images expire after 1 day, the last 5 images are kept for a rollback; the repository policy lets only `lambda.amazonaws.com` for functions named `<prefix>-sanfreceipt-*` pull |
 | Entry | API Gateway HTTP API `<prefix>-sanfreceipt-http` with one `$default` route (no authorizer) to the `api` function (payload 2.0, integration timeout 30 s, the HTTP API maximum), stage `$default` (20 requests/s, burst 40, JSON access logs without cookies, query strings or bodies). With the certificate: regional custom domain and API mapping, and the `execute-api` endpoint disabled |
-| Compute | Lambda `<prefix>-sanfreceipt-api` and `<prefix>-sanfreceipt-billing`, both `PackageType: Image` from the same image tag, `arm64`, JSON logs, one IAM role each |
+| Compute | Lambda `<prefix>-sanfreceipt-api` and `<prefix>-sanfreceipt-billing`, both `PackageType: Image` from the same image tag, `x86_64`, JSON logs, one IAM role each |
 | Data | DynamoDB table `<prefix>-sanfreceipt`: on-demand, key `pk` (S) + `sk` (S), TTL on `ttl`, point-in-time recovery, deletion protection. Encryption at rest is DynamoDB's default (AWS owned key); the stack has no KMS key |
 | Billing | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) to SQS `<prefix>-sanfreceipt-billing` (visibility timeout 180 s = 6 x the function timeout, `maxReceiveCount` 5) and DLQ `-billing-dlq` (14 days), both with TLS only and no SSE (queue policy in 012-security.md); the queue policy allows only this rule |
 | Logs | `/aws/lambda/<prefix>-sanfreceipt-api`, `/aws/lambda/<prefix>-sanfreceipt-billing`, `/aws/apigateway/<prefix>-sanfreceipt-http-access`, 30 days |
@@ -44,7 +44,7 @@ The stack fixes these names; the app (sanfreceipt `apps/api`, its DynamoDB store
 
 | Item | Contract |
 |------|----------|
-| Image | Built by sanfreceipt `scripts/build-image.sh <image>`: `linux/arm64`, base `public.ecr.aws/lambda/nodejs:24`, the bundles in `/var/task/lambda` (`index.mjs`, `billing.mjs`), the web app in `/var/task/web`, and Claude Code of the installed Agent SDK version in `/var/task/claude-code/claude`. The image sets `SANFRECEIPT_WEB_DIR` and `SANFRECEIPT_CLAUDE_PATH` itself; the stack sets the command of each function with `ImageConfig.Command` |
+| Image | Built by sanfreceipt `scripts/build-image.sh <image>`: `linux/amd64`, base `public.ecr.aws/lambda/nodejs:24`, the bundles in `/var/task/lambda` (`index.mjs`, `billing.mjs`), the web app in `/var/task/web`, and Claude Code of the installed Agent SDK version in `/var/task/claude-code/claude`. The image sets `SANFRECEIPT_WEB_DIR` and `SANFRECEIPT_CLAUDE_PATH` itself; the stack sets the command of each function with `ImageConfig.Command` |
 | Image tag | `git-<first 12 hex digits of the commit>`, pushed to `<account>.dkr.ecr.ap-northeast-1.amazonaws.com/<prefix>-sanfreceipt`. Tags are immutable, so build a new commit for a new image |
 | `lambda/index.handler` | HTTP API payload 2.0 for every path (the API under `/api`: `/api/graphql`, `/api/oauth/*`, `/api/cli/*`; the web app for every other path, `/cli` included). Logs one JSON object per line to stdout |
 | `lambda/billing.handler` | SQS event whose record body is the EventBridge envelope of one Stripe event (`detail` is the Stripe event object); returns `{ batchItemFailures }`. An event it cannot apply (unknown price) must fail so that it ends up in the DLQ |

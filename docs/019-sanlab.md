@@ -8,13 +8,13 @@ The `sanlab` module provisions the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Browser (SPA / Embed / Invite / GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanlab / sanlab.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanlab-http, $default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (nodejs24.x, arm64, 1024 MB, 29 s — SPA + GraphQL)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (nodejs24.x, x86_64, 1024 MB, 29 s — SPA + GraphQL)"]
   ApiFn -. 302 presigned .-> Assets["S3: AssetsBucket (unkernel.wasm, alpine.erofs — private, SSE-S3, CORS Range)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanlabUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanlab (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanlab-stripe)"]
   Bus --> BillingQ["SQS: <prefix>-sanlab-billing (180 s visibility, maxReceiveCount 5) + DLQ (14 d)"]
-  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanlab-billing (nodejs24.x, arm64, 256 MB, 30 s)"]
+  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanlab-billing (nodejs24.x, x86_64, 256 MB, 30 s)"]
   BillingQ --> BillingFn
   BillingFn <--> Table
 ```
@@ -34,7 +34,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Group | Resources |
 |---|---|
 | Entry | API Gateway HTTP API `<prefix>-sanlab-http` with one `$default` route (`AuthorizationType: NONE`) to `api` (`AWS_PROXY`, payload 2.0, integration timeout 30 s), stage `$default` (auto-deploy, 20 req/s, burst 40, JSON access logs excluding headers, cookies, query strings, and bodies). With the certificate: regional custom domain (`TLS_1_2`), API mapping, and `DisableExecuteApiEndpoint: true` |
-| Compute | Lambda `<prefix>-sanlab-api` (29 s, 1024 MB, `index.handler`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 256 MB, `billing.handler`, `rate(5 minutes)` EventBridge Schedule): `nodejs24.x`, `arm64`, JSON logs, shared code bundle, dedicated least-privilege IAM role each |
+| Compute | Lambda `<prefix>-sanlab-api` (29 s, 1024 MB, `index.handler`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 256 MB, `billing.handler`, `rate(5 minutes)` EventBridge Schedule): `nodejs24.x`, `x86_64`, JSON logs, shared code bundle, dedicated least-privilege IAM role each |
 | Data | Single DynamoDB table `<prefix>-sanlab` (`pk` HASH String, `sk` RANGE String, `PAY_PER_REQUEST`, PITR enabled, `DeletionProtectionEnabled: true`, TTL enabled on `ttl`). Default DynamoDB encryption at rest (no KMS CMK) |
 | Assets | S3 bucket `AssetsBucket` (export `<prefix>-SanlabAssetsBucket`): private (`PublicAccessBlockConfiguration` all true), `BucketOwnerEnforced`, SSE-S3, TLS-only policy, CORS allowing `GET`/`HEAD` + `Range` header and exposing `Accept-Ranges`/`Content-Range`/`Content-Length`/`ETag`. Stores large binaries (`assets/*.wasm`, `distros/*.erofs`) that exceed API Gateway/Lambda 6 MB payload limits; `api` redirects those paths via 302 presigned URLs |
 | Billing (Stripe only) | `AWS::Events::EventBus` named after `StripeEventSourceName`, rule `<prefix>-sanlab-stripe` (`source` prefix `aws.partner/stripe.com`) targeting SQS `<prefix>-sanlab-billing` (`VisibilityTimeout: 180`, `MessageRetentionPeriod: 345600`, `maxReceiveCount: 5`, `SqsManagedSseEnabled: false`) and DLQ `<prefix>-sanlab-billing-dlq` (`MessageRetentionPeriod: 1209600`, `SqsManagedSseEnabled: false`); queue policies enforce TLS-only (`aws:SecureTransport`) and restrict `sqs:SendMessage` to the EventBridge rule |
@@ -254,8 +254,8 @@ Estimated baseline monthly AWS cost in `ap-northeast-1` (excluding Cloudflare an
 | Service | Idle / Low Traffic | Moderate Traffic (~100k req/mo) | Notes |
 |---|---|---|---|
 | API Gateway HTTP API v2 | ~$0.00 | ~$0.10 | $1.00 / 1M requests |
-| Lambda `api` (arm64, 1024 MB) | ~$0.00 | ~$0.50–$2.00 | Free tier covers 400k GB-s/mo |
-| Lambda `billing` (arm64, 256 MB, 5-min schedule = ~8,640 inv/mo) | ~$0.00 | ~$0.01 | ~8.6k short invocations/mo; avoids continuous SQS polling |
+| Lambda `api` (x86_64, 1024 MB) | ~$0.00 | ~$0.50–$2.00 | Free tier covers 400k GB-s/mo |
+| Lambda `billing` (x86_64, 256 MB, 5-min schedule = ~8,640 inv/mo) | ~$0.00 | ~$0.01 | ~8.6k short invocations/mo; avoids continuous SQS polling |
 | DynamoDB (`PAY_PER_REQUEST`, PITR) | ~$0.05–$0.25 | ~$0.50–$2.00 | On-demand RCU/WCU + ~$0.20/GB-mo PITR storage |
 | SQS + EventBridge Partner Bus | ~$0.00 | ~$0.00 | Well within SQS free tier (1M req/mo); minimal Stripe events |
 | CloudWatch Logs (30-day retention) | ~$0.05 | ~$0.50 | $0.76/GB ingestion in `ap-northeast-1` |

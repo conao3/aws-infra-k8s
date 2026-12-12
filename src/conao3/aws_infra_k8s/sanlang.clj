@@ -226,7 +226,7 @@
                             (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
                      :Properties {:FunctionName (named "billing") :Runtime "nodejs24.x" :Handler "billing.handler"
-                                  :Architectures ["arm64"]
+                                  :Architectures ["x86_64"]
                                   :CodeUri {:Bucket (ref :ApiCodeBucket) :Key (ref :ApiCodeKey)
                                             :Version {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
                                   :Role (get-att :BillingRole :Arn) :MemorySize 256 :Timeout 30
@@ -273,7 +273,7 @@
                                           (when stripe? (secret-statements :api))))
         :TranslateFunction {:Type "AWS::Lambda::Function"
                             :Properties {:FunctionName (named "translate") :PackageType "Image"
-                                         :Code {:ImageUri {"Fn::Join" [":" [(imported "SanlangRepositoryUri") (ref :ImageTag)]]}} :Architectures ["arm64"]
+                                         :Code {:ImageUri {"Fn::Join" [":" [(imported "SanlangRepositoryUri") (ref :ImageTag)]]}} :Architectures ["x86_64"]
                                          :Role (get-att :TranslateRole :Arn) :MemorySize (ref :TranslateMemorySize) :Timeout 300
                                          :Environment {:Variables (merge (common-environment)
                                                                          {:LLAMA_SERVER "/opt/bin/llama-server"
@@ -282,7 +282,7 @@
                                                                           :ADAPTER_PATH "/opt/models/adapter.gguf"})}}}
         :ApiFunction {:Type "AWS::Lambda::Function"
                       :Properties {:FunctionName (named "api") :PackageType "Zip"
-                                   :Runtime "nodejs24.x" :Handler "api.handler" :Architectures ["arm64"]
+                                   :Runtime "nodejs24.x" :Handler "api.handler" :Architectures ["x86_64"]
                                    :Code {:S3Bucket (ref :ApiCodeBucket) :S3Key (ref :ApiCodeKey)
                                           :S3ObjectVersion {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
                                    :Role (get-att :ApiRole :Arn) :MemorySize 256 :Timeout 29

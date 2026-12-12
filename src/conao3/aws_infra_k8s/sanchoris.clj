@@ -653,7 +653,7 @@
   "全 Lambda に共通の設定。SAM の Globals に置く。"
   {:LoggingConfig {:LogFormat "JSON"}
    :Runtime "provided.al2023"
-   :Architectures ["arm64"]
+   :Architectures ["x86_64"]
    :Handler "bootstrap"})
 
 (defn resource-function [f table-spec code-dir]

@@ -103,8 +103,8 @@
      :BuildSpec buildspec
      :GitCloneDepth 1}
     :Environment
-    {:Type "ARM_CONTAINER"
-     :Image "aws/codebuild/amazonlinux2-aarch64-standard:3.0"
+    {:Type "LINUX_CONTAINER"
+     :Image "aws/codebuild/amazonlinux2-x86_64-standard:5.0"
      :ComputeType "BUILD_GENERAL1_LARGE"
      :PrivilegedMode true
      :EnvironmentVariables

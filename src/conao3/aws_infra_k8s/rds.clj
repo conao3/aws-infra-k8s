@@ -53,7 +53,7 @@
    :Properties
    {:Engine "aurora-postgresql"
     :DBClusterIdentifier {:Ref :DBCluster}
-    :DBInstanceClass "db.t4g.medium"
+    :DBInstanceClass "db.t3.medium"
     :DBInstanceIdentifier (a.cfn/prefix name)
     :DBParameterGroupName {:Ref :DBParameterGroup}
     :AvailabilityZone az

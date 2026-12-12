@@ -59,7 +59,7 @@ def lambda_handler(event, context):
     ami_response = ec2.register_image(
         Name=f"nixos-custom-{timestamp}",
         Description=f"NixOS Custom EC2 Image {timestamp}",
-        Architecture='arm64',
+        Architecture='x86_64',
         RootDeviceName='/dev/xvda',
         VirtualizationType='hvm',
         EnaSupport=True,

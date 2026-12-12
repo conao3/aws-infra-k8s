@@ -133,18 +133,18 @@ Global resources:
 - EFS One Zone: 47% cheaper than EFS Standard
 - Single-node k3s: Minimal compute costs
 - gp3 EBS: Cost-effective storage
-- t4g instances: ARM-based, cost-effective
+- x86_64 instances (t3): the same architecture as the build hosts, so images and binaries build without emulation
 
 ### Monthly Cost Estimate
 
 | Resource | Cost |
 |----------|------|
-| EC2 t4g.small | ~$12 |
+| EC2 t3.medium | ~$40 |
 | ALB | ~$18 |
 | EBS 10GB | ~$1 |
 | EFS (per GB) | ~$0.19/GB |
 | Data Transfer | Variable |
-| **Total (minimal)** | **~$31/month** |
+| **Total (minimal)** | **~$59/month** |
 
 ## Scalability Considerations
 

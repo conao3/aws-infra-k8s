@@ -28,7 +28,7 @@
   (let [template (sanlang/cfn param)
         translate (properties template :TranslateFunction)
         api (properties template :ApiFunction)]
-    (is (= ["arm64"] (:Architectures translate) (:Architectures api)))
+    (is (= ["x86_64"] (:Architectures translate) (:Architectures api)))
     (is (= [{:Ref :TranslateMemorySize} 300 "Image"] ((juxt :MemorySize :Timeout :PackageType) translate)))
     (is (= {:Type "Number" :Default 10240 :MinValue 128 :MaxValue 10240}
            (get-in template [:Parameters :TranslateMemorySize])))
@@ -112,7 +112,7 @@
         api-env (get-in (properties template :ApiFunction) [:Environment :Variables])
         queue (properties template :BillingQueue)
         dlq (properties template :BillingDlq)]
-    (is (= ["AWS::Serverless::Function" "nodejs24.x" "billing.handler" ["arm64"] 30 256]
+    (is (= ["AWS::Serverless::Function" "nodejs24.x" "billing.handler" ["x86_64"] 30 256]
            (into [(get-in template [:Resources :BillingFunction :Type])]
                  ((juxt :Runtime :Handler :Architectures :Timeout :MemorySize) billing))))
     (is (= {:Bucket {:Ref :ApiCodeBucket} :Key {:Ref :ApiCodeKey}

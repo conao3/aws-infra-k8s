@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-24.04
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
@@ -55,5 +55,5 @@ jobs:
 
           - **Repository**: ${REPOSITORY}
           - **Tags**: \`${TAG}\`, \`latest\`
-          - **Architecture**: arm64
+          - **Architecture**: amd64
           EOF

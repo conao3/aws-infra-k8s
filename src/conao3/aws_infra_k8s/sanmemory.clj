@@ -1,10 +1,10 @@
 (ns conao3.aws-infra-k8s.sanmemory
   "Serverless AWS stack for sancode-org/sanmemory:
    - API Gateway HTTP API v2 behind Cloudflare (custom domain <env>-sanmemory.sancode.dev / sanmemory.sancode.dev)
-   - Rust ARM64 Lambda `api` (provided.al2023) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
+   - Rust x86_64 Lambda `api` (provided.al2023) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
    - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
-   - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust ARM64 Lambda `billing`
+   - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust x86_64 Lambda `billing`
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
    Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
   (:require
@@ -292,7 +292,7 @@
    :Properties
    {:FunctionName (prefix-name "api")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "bootstrap"
     :CodeUri api-code-uri
     :LoggingConfig {:LogFormat "JSON"}
@@ -323,7 +323,7 @@
    :Properties
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "bootstrap"
     :CodeUri billing-code-uri
     :LoggingConfig {:LogFormat "JSON"}

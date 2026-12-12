@@ -30,18 +30,7 @@
           ];
         };
 
-        nixosConfigurations.ec2-aarch64 = nixpkgs-nixos.lib.nixosSystem {
-          system = "aarch64-linux";
-          modules = [
-            {
-              nix.registry.nixpkgs.flake = inputs.nixpkgs-nixos;
-            }
-            "${self}/nixos/hosts/ec2-image.nix"
-          ];
-        };
-
         packages.x86_64-linux.imageAmazon = self.nixosConfigurations.ec2-x86_64.config.system.build.images.amazon;
-        packages.aarch64-linux.imageAmazon = self.nixosConfigurations.ec2-aarch64.config.system.build.images.amazon;
       };
 
       perSystem = {

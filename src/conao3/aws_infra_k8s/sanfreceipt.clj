@@ -1,6 +1,6 @@
 (ns conao3.aws-infra-k8s.sanfreceipt
   "sanfreceipt (sancode-org/sanfreceipt) のバックエンド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
-  コンテナイメージ (arm64、ECR) の Lambda `api` (Hono。API と SPA の静的ファイルを両方返す) を呼ぶ。
+  コンテナイメージ (x86_64、ECR) の Lambda `api` (Hono。API と SPA の静的ファイルを両方返す) を呼ぶ。
   Stripe の契約イベントは、Stripe のイベント送信先 (EventBridge のパートナーイベントソース) → SQS (+DLQ) → 同じイメージの別ハンドラの Lambda `billing`。
   データは単一の DynamoDB 表 (PITR、TTL。暗号化は DynamoDB 既定の保存時暗号化だけで、KMS の鍵を持たない)。
   設定と秘密は SSM パラメータ (String) `/<prefix>/sanfreceipt/*` をバージョン付きの動的参照で Lambda の環境変数に渡す。
@@ -258,7 +258,7 @@
     :PackageType "Image"
     :ImageUri image-uri
     :ImageConfig {:Command [api-handler]}
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
@@ -286,7 +286,7 @@
     :PackageType "Image"
     :ImageUri image-uri
     :ImageConfig {:Command [billing-handler]}
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout billing-timeout-sec
     :MemorySize billing-memory-mb

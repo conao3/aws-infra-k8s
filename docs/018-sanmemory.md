@@ -8,14 +8,14 @@ The `sanmemory` module defines the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Web Console / MCP Client / Sanchoris"] --> CF["Cloudflare DNS + Access (dev-sanmemory / sanmemory.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 ($default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (ARM64 Rust provided.al2023, 512 MB, 29s)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (x86_64 Rust provided.al2023, 512 MB, 29s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanmemoryUserPoolClient)"]
   ApiFn --> MainTbl["DynamoDB: <prefix>-sanmemory-main (PAY_PER_REQUEST, PITR, DeletionProtection, Stream)"]
   ApiFn --> AuditTbl["DynamoDB: <prefix>-sanmemory-audit (append-only, IAM Deny Update/Delete, TTL off)"]
   ApiFn --> S3["S3: DataBucket (SSE-S3 AES256, TLS-only, Private)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule"]
   Bus --> BillingQ["SQS: <prefix>-sanmemory-billing (+ DLQ 14d, no SSE)"]
-  Timer["EventBridge Schedule (rate 5 min)"] --> BillingFn["Lambda: <prefix>-sanmemory-billing (ARM64 Rust, 256 MB, 30s)"]
+  Timer["EventBridge Schedule (rate 5 min)"] --> BillingFn["Lambda: <prefix>-sanmemory-billing (x86_64 Rust, 256 MB, 30s)"]
   BillingQ --> BillingFn
   BillingFn --> MainTbl
   BillingFn --> AuditTbl

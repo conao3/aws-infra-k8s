@@ -257,7 +257,7 @@
    :Properties
    {:FunctionName (prefix-name "api")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "index.handler"
     :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
@@ -284,7 +284,7 @@
    :Properties
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
-    :Architectures ["arm64"]
+    :Architectures ["x86_64"]
     :Handler "billing.handler"
     :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}

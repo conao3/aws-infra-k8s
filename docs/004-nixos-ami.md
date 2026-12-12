@@ -8,7 +8,7 @@ This project uses a custom NixOS AMI for EC2 instances, providing a declarative 
 nixos/
 ├── nixos-configuration.nix  # Common configuration
 └── hosts/
-    ├── ec2-image.nix        # EC2-specific configuration (aarch64)
+    ├── ec2-image.nix        # EC2-specific configuration (x86_64)
     └── vm.nix               # VM-specific configuration (x86_64)
 ```
 
@@ -23,7 +23,7 @@ nixos/
 - Firewall rules
 
 **hosts/ec2-image.nix**: EC2-specific configuration
-- aarch64 architecture
+- x86_64 architecture
 - EC2 AMI module
 - Disk size and format
 
@@ -70,8 +70,8 @@ See [Architecture FAQ](001-architecture.md#why-disable-traefik-and-servicelb) fo
 
 The AMI is built in AWS by the `ami-builder` stack (`src/conao3/aws_infra_k8s/ami_builder.clj`), which is not included in `deploy all`. Its Step Functions state machine `<prefix>-ami-builder` runs:
 
-1. **CodeBuild** (`<prefix>-ami-builder`, ARM64): clones the `master` branch of this repository from GitHub, runs `nix build .#imageAmazon` with `buildspec-ami.yml`, uploads the `.vhd` image to the `s3` stack's bucket (export `<prefix>-VmImportBucket`) and writes its S3 URI to SSM `/<prefix>/ami-builder/s3-uri`
-2. **Lambda** (`<prefix>-ami-importer`, `lambda/ami-importer`): imports the image as an EBS snapshot (`ec2:ImportSnapshot`), registers it as an arm64 AMI named `nixos-custom-<timestamp>` and saves the AMI ID to SSM `/<prefix>/custom-ami-id`
+1. **CodeBuild** (`<prefix>-ami-builder`, x86_64): clones the `master` branch of this repository from GitHub, runs `nix build .#imageAmazon` with `buildspec-ami.yml`, uploads the `.vhd` image to the `s3` stack's bucket (export `<prefix>-VmImportBucket`) and writes its S3 URI to SSM `/<prefix>/ami-builder/s3-uri`
+2. **Lambda** (`<prefix>-ami-importer`, `lambda/ami-importer`): imports the image as an EBS snapshot (`ec2:ImportSnapshot`), registers it as an x86_64 AMI named `nixos-custom-<timestamp>` and saves the AMI ID to SSM `/<prefix>/custom-ami-id`
 
 The `cluster` stack reads the AMI ID from SSM `/<prefix>/custom-ami-id`.
 
@@ -123,10 +123,10 @@ AWS_PROFILE=conao3.dev.k8s bin/image deploy
 
 ### Build the Image Locally
 
-To check that the image builds before pushing, build it on an aarch64 machine (or with binfmt_misc + QEMU):
+To check that the image builds before pushing, build it on an x86_64 Linux machine:
 
 ```bash
-nix build .#packages.aarch64-linux.imageAmazon
+nix build .#packages.x86_64-linux.imageAmazon
 ```
 
 ## Test Custom Image with VM
@@ -156,13 +156,13 @@ If you don't want to build a custom AMI, you can use the official NixOS AMI.
 ```bash
 aws ec2 describe-images \
   --owners 427812963091 \
-  --filter 'Name=name,Values=nixos/25.05*' 'Name=architecture,Values=arm64' \
+  --filter 'Name=name,Values=nixos/26.11*' 'Name=architecture,Values=x86_64' \
   --query 'sort_by(Images, &CreationDate)[-1].[ImageId,Name]' \
   --output text \
   --profile conao3.dev.k8s
 ```
 
-**Default AMI**: `ami-00ce0dbbbd1a71d5b` (nixos/25.05.813814.ac62194c3917-aarch64-linux)
+**Default AMI**: `ami-06220c1ca715c4994` (nixos/26.11.937.dd3cfcafd316-x86_64-linux, ap-northeast-1)
 
 **Reference**: [NixOS Amazon Downloads](https://nixos.org/download/#nixos-amazon)
 
@@ -171,7 +171,7 @@ aws ec2 describe-images \
 Edit `src/conao3/aws_infra_k8s/cluster.clj` and set the AMI ID:
 
 ```clojure
-:ImageId "ami-00ce0dbbbd1a71d5b"  ; Official NixOS AMI
+:ImageId "ami-06220c1ca715c4994"  ; Official NixOS AMI
 ```
 
 Then redeploy:
