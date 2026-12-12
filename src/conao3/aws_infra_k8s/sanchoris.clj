@@ -568,7 +568,7 @@
     :tables (table-statements table-spec)
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
-    ;; 退会した User の u/<user>/ を消す (worker だけ。api と dispatcher は消さない)
+    ;; どの item も指さないストアのオブジェクトを消す (worker だけ。api と dispatcher は消さない)
     :delete-objects [{:Effect "Allow"
                       :Action "s3:DeleteObject"
                       :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
