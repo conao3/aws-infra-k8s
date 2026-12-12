@@ -70,6 +70,17 @@
     (is (= {"Fn::Join" ["," [{:Ref :PublicSubnet} {:Ref :PublicSubnet2} {:Ref :PublicSubnet3}]]}
            (get-in resources [:WorkerFunction :Properties :Environment :Variables :SANCHORIS_ECS_SUBNETS])))))
 
+(deftest cloud-workspace-image-retention-keeps-latest-tags-and-counts-amd64-only
+  (let [policy (get-in (template) [:Resources :WorkspaceRepository :Properties :LifecyclePolicy :LifecyclePolicyText])
+        rules (:rules (json/parse-string policy true))
+        tagged (for [{:keys [selection]} rules :when (= "tagged" (:tagStatus selection))]
+                 [(:tagPatternList selection) (:countNumber selection)])]
+    (is (= [[["latest*"] 1000]
+            [["runtime-latest*"] 1000]
+            [["runtime-src-*-amd64"] 1]
+            [["src-*-amd64"] 2]]
+           tagged))))
+
 (deftest functions-reserve-their-concurrency
   (let [resources (:Resources (template))
         reserved #(get-in resources [% :Properties :ReservedConcurrentExecutions])]

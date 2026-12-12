@@ -409,16 +409,19 @@
   {:LifecyclePolicyText
    (json/generate-string
     {:rules [{:rulePriority 1
-              :selection {:tagStatus "tagged" :tagPatternList ["latest*" "runtime-latest*"] :countType "imageCountMoreThan" :countNumber 1000}
+              :selection {:tagStatus "tagged" :tagPatternList ["latest*"] :countType "imageCountMoreThan" :countNumber 1000}
               :action {:type "expire"}}
              {:rulePriority 2
-              :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+              :selection {:tagStatus "tagged" :tagPatternList ["runtime-latest*"] :countType "imageCountMoreThan" :countNumber 1000}
               :action {:type "expire"}}
              {:rulePriority 3
-              :selection {:tagStatus "tagged" :tagPrefixList ["runtime-src-"] :countType "imageCountMoreThan" :countNumber source-images}
+              :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
               :action {:type "expire"}}
              {:rulePriority 4
-              :selection {:tagStatus "tagged" :tagPrefixList ["src-"] :countType "imageCountMoreThan" :countNumber (* 2 source-images)}
+              :selection {:tagStatus "tagged" :tagPatternList ["runtime-src-*-amd64"] :countType "imageCountMoreThan" :countNumber source-images}
+              :action {:type "expire"}}
+             {:rulePriority 5
+              :selection {:tagStatus "tagged" :tagPatternList ["src-*-amd64"] :countType "imageCountMoreThan" :countNumber (* 2 source-images)}
               :action {:type "expire"}}]})})
 
 (defn resource-workspace-repository []
