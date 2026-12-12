@@ -845,35 +845,6 @@
     :ApiId {:Ref api}
     :Stage stage}})
 
-;; --- 費用 (コスト配分タグと Budget) ---
-;; deploy がスタックに付けるタグ。CloudFormation がタグを持てるリソースすべてに伝える。
-;; Budget はこのタグで絞るので、管理アカウントで user:Product をコスト配分タグとして有効にしておく
-(def cost-tag ["Product" "sanchoris"])
-;; 月額の Budget (USD)。docs/014-sanchoris.md「Cost estimate」の dev のアイドル (0.2 から 1.0) と軽い利用 (約 2.7) に余裕を見た値
-(def monthly-budget-usd {"dev-k8s" 5 "prd-k8s" 10})
-
-(defn resource-budget
-  "実績が 80 % と 100 %、月末の予測が 100 % を超えたら AlarmEmail に送る。
-   通知 (NotificationsWithSubscribers) と BudgetName の変更は置き換えになるので、名前は CloudFormation に付けさせる
-   (固定の名前だと、置き換えで同じ名前の Budget を先に作れず更新が失敗する)。"
-  []
-  {:Type "AWS::Budgets::Budget"
-   :Properties
-   {:Budget {:BudgetLimit {:Amount {:Ref :MonthlyBudgetUsd} :Unit "USD"}
-             :TimeUnit "MONTHLY"
-             :BudgetType "COST"
-             :CostFilters {:TagKeyValue [(str "user:" (first cost-tag) "$" (second cost-tag))]}
-             :CostTypes {:IncludeTax true :IncludeSubscription true :UseBlended false}}
-    :NotificationsWithSubscribers
-    {"Fn::If" ["UseAlarmEmail"
-               (vec (for [[kind threshold] [["ACTUAL" 80] ["ACTUAL" 100] ["FORECASTED" 100]]]
-                      {:Notification {:NotificationType kind
-                                      :ComparisonOperator "GREATER_THAN"
-                                      :Threshold threshold
-                                      :ThresholdType "PERCENTAGE"}
-                       :Subscribers [{:SubscriptionType "EMAIL" :Address {:Ref :AlarmEmail}}]}))
-               {:Ref "AWS::NoValue"}]}}})
-
 ;; --- テンプレート ---
 
 (defn- function-resources [table-spec code-dir stripe? apple? ssm-versions]
@@ -909,15 +880,12 @@
       :CertificateArn {:Type "String" :Default ""}
       :WorkspaceImageTag {:Type "String" :Default "latest"}
       :RuntimeImageTag {:Type "String" :Default "runtime-latest"}
-      :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}
-      :AlarmEmail {:Type "String" :Default "alerm+sanchoris@sancode.dev"}
-      :MonthlyBudgetUsd {:Type "Number" :Default (monthly-budget-usd "dev-k8s") :MinValue 1}}
+      :WorkerMaxConcurrency {:Type "Number" :Default 5 :MinValue 2}}
      (into {} (for [[env-name] (stack-parameter-secrets stripe?)]
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
     {:DevWorkspaceImages {"Fn::Equals" [{:Ref :Env} "dev"]}
-     :UseAlarmEmail {"Fn::Not" [{"Fn::Equals" [{:Ref :AlarmEmail} ""]}]}
      :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
@@ -966,7 +934,6 @@
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
      (function-resources table-spec code-dir stripe? apple? ssm-versions)
-     {:Budget (resource-budget)}
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -1097,11 +1064,7 @@
              :Prefix (-> param :prefix)
              :WorkspaceImageTag (or (System/getenv "SANCHORIS_WORKSPACE_IMAGE_TAG") "latest")
              :RuntimeImageTag (or (System/getenv "SANCHORIS_RUNTIME_IMAGE_TAG") "runtime-latest")
-             :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")
-             :MonthlyBudgetUsd (str (or (System/getenv "SANCHORIS_MONTHLY_BUDGET_USD")
-                                        (monthly-budget-usd (-> param :prefix) (monthly-budget-usd "dev-k8s"))))}
-      (System/getenv "SANCHORIS_ALARM_EMAIL")
-      (assoc :AlarmEmail (System/getenv "SANCHORIS_ALARM_EMAIL"))
+             :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")}
       cert
       (assoc :ApiDomainName (:sanchoris-domain-name param)
              :ChannelDomainName (:sanchoris-channel-domain-name param)
@@ -1173,7 +1136,6 @@
            "--change-set-name" change-set
            "--change-set-type" (if (c.util/get-stack-status stack-name) "UPDATE" "CREATE")
            "--capabilities" "CAPABILITY_IAM" "CAPABILITY_AUTO_EXPAND"
-           "--tags" (format "Key=%s,Value=%s" (first cost-tag) (second cost-tag))
            "--template-url" template-url
            "--parameters" (str "file://" file))
       (finally

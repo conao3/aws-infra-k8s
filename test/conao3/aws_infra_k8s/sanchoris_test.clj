@@ -90,20 +90,11 @@
   (let [types (set (map :Type (vals (:Resources (template)))))]
     (is (not (contains? types "AWS::CloudWatch::Alarm")))
     (is (not-any? #(str/starts-with? % "AWS::SNS::") types))
-    (is (= "alerm+sanchoris@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
+    (is (not (contains? types "AWS::Budgets::Budget")))
+    (is (not-any? (set (keys (:Parameters (template)))) [:AlarmEmail :MonthlyBudgetUsd]))))
 
 (deftest blob-gc-runs-daily
   (let [schedule (get-in (template) [:Resources :BlobGcSchedule :Properties])]
     (is (= "rate(1 day)" (:ScheduleExpression schedule)))
     (is (= "blob.gc" (get (json/parse-string (get-in schedule [:Target :Input])) "type")))
     (is (= {:MessageGroupId "blob.gc"} (get-in schedule [:Target :SqsParameters])))))
-
-(deftest the-budget-follows-the-cost-tag
-  (let [t (template)
-        budget (get-in t [:Resources :Budget :Properties])]
-    (is (= {:TagKeyValue ["user:Product$sanchoris"]} (get-in budget [:Budget :CostFilters])))
-    (is (= {:Ref :MonthlyBudgetUsd} (get-in budget [:Budget :BudgetLimit :Amount])))
-    (is (= 5 (get-in t [:Parameters :MonthlyBudgetUsd :Default])))
-    (is (= [["ACTUAL" 80] ["ACTUAL" 100] ["FORECASTED" 100]]
-           (for [n (get-in budget [:NotificationsWithSubscribers "Fn::If" 1])]
-             [(get-in n [:Notification :NotificationType]) (get-in n [:Notification :Threshold])])))))
