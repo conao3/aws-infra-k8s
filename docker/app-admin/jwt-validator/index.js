@@ -4,7 +4,7 @@ import jwksClient from 'jwks-rsa';
 
 const TEAM_DOMAIN = process.env.CLOUDFLARE_TEAM_DOMAIN;
 const AUD = process.env.CLOUDFLARE_AUD;
-const PORT = process.env.PORT || 8080;
+const PORT = process.env.PORT || 8081;
 
 if (!TEAM_DOMAIN || !AUD) {
   console.error('Missing required environment variables: CLOUDFLARE_TEAM_DOMAIN, CLOUDFLARE_AUD');
@@ -77,8 +77,8 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-server.listen(PORT, () => {
-  console.log(`JWT validator listening on port ${PORT}`);
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`JWT validator listening on 127.0.0.1:${PORT}`);
   console.log(`Team Domain: ${TEAM_DOMAIN}`);
   console.log(`Audience: ${AUD}`);
 });

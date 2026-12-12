@@ -86,6 +86,8 @@ The `deploy all` command handles dependencies automatically.
 
 The app-admin image (`docker/app-admin`) is pushed to ECR only by the manual workflow `deploy-app-admin.yml`. The `app-admin.yml` workflow builds the dev and prd images on push and pull requests without pushing.
 
+The image is based on `nginxinc/nginx-unprivileged` and runs as user 101 (`USER 101:101`): nginx serves on 8080 and passes each request through `auth_request` to the Cloudflare Access JWT validator on 127.0.0.1:8081. `k8s/app-admin` runs it with a read-only root filesystem and an `emptyDir` on `/tmp`. Push the image before `bin/k8s deploy` applies a manifest change that depends on it, since the Deployment pulls `:latest`.
+
 ```bash
 gh workflow run deploy-app-admin.yml -R conao3/aws-infra-k8s --ref master -f environment=dev
 gh run watch $(gh run list -R conao3/aws-infra-k8s --workflow=deploy-app-admin.yml --limit=1 --json databaseId --jq '.[0].databaseId') --exit-status
