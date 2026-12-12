@@ -45,10 +45,9 @@
    {:name "sanchoris-workspace" :path "/workspace" :workspace-read-only false}
    {:name "sanchoris-skills" :path "/skills" :workspace-read-only false}
    {:name "sanchoris-state" :path "/sanchoris-state" :workspace-read-only false}])
-;; Project の Workspace.Architecture ごとのタスク定義 (論理 ID の接尾辞、ファミリーの接尾辞、ECS の CPU アーキテクチャ、イメージのタグの接尾辞)
+;; Cloud Workspace task definitions (logical ID suffix, family, CPU architecture, image tag suffix).
 (def workspace-architectures
-  [{:id "Arm64" :family "workspace-arm64" :cpu-architecture "ARM64" :image-suffix "arm64"}
-   {:id "X8664" :family "workspace-x86_64" :cpu-architecture "X86_64" :image-suffix "amd64"}])
+  [{:id "X8664" :family "workspace-x86_64" :cpu-architecture "X86_64" :image-suffix "amd64"}])
 
 ;; --- Lambda 関数 ---
 ;; :code は成果物のディレクトリ (target/lambda/<code>)、:env は環境変数のまとまり (env-vars)、:secrets は環境変数に入れる秘密、
@@ -553,7 +552,6 @@
                  :SANCHORIS_SCHEDULE_GROUP {:Ref :ScheduleGroup}
                  :SANCHORIS_SCHEDULER_ROLE_ARN (get-att :SchedulerRole :Arn)}
     :ecs {:SANCHORIS_ECS_CLUSTER {:Ref :Cluster}
-          :SANCHORIS_ECS_TASK_DEFINITION_ARM64 (prefix-name "workspace-arm64")
           :SANCHORIS_ECS_TASK_DEFINITION_X86_64 (prefix-name "workspace-x86_64")
           :SANCHORIS_ECS_CONTAINER workspace-container
           :SANCHORIS_ECS_SUBNETS {"Fn::Join" ["," (mapv (fn [[id]] {:Ref id}) public-subnets)]}

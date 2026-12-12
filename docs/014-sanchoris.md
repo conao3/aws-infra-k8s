@@ -13,7 +13,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures and the OAuth states itself |
 | Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs; 100 messages/s with a burst of 200, and `$connect` 10/s with a burst of 20, shared by every agent, Host and browser, since a WebSocket API has no limit per connection; prd peaked at 16 incoming messages/s and 4 connects a minute over two weeks of December 2026, and the account allows 10,000 requests/s across all its APIs ([quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html)) and 500 new WebSocket connections/s ([WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html))). `$connect` has a REQUEST authorizer (the api Lambda) with an empty identity source, because agents and Hosts send their token as `Authorization: Bearer` and browsers, which cannot set headers on a WebSocket, send it in the `token` query parameter; API Gateway therefore calls the authorizer on every `$connect` and caches nothing. Its context carries the User, thread and Workspace of the connection |
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
-| Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
+| Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one x86_64 task definition (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
 ## Lambda functions
@@ -62,7 +62,7 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 
 ## Custom Workspace images in dev
 
-Fargate registers and reuses a derived task definition per base revision and image. The Worker can register these definitions for the two dev Workspace architectures and run them in the dev cluster. The Workspace has no task role. For a private image, push it to the existing dev Workspace ECR repository so its execution role can pull it. Use a distinct tag for each build, or use an image digest. See the application's `infra/workspace/Dockerfile.dev` for a development image.
+Fargate registers and reuses a derived task definition per base revision and image. The Worker can register these definitions from the dev x86_64 Workspace task definition and run them in the dev cluster. The Workspace has no task role. For a private image, push it to the existing dev Workspace ECR repository so its execution role can pull it. Use a distinct tag for each build, or use an image digest. See the application's `infra/workspace/Dockerfile.dev` for a development image.
 
 ## Stripe
 
@@ -108,23 +108,19 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | Parameter | Source |
 |-----------|--------|
 | `ApiDomainName`, `ChannelDomainName`, `CertificateArn` | `<env>-sanchoris.sancode.dev`, `<env>-sanchoris-channel.sancode.dev` (prd without the env) and export `<prefix>-SanchorisCertificateArn`, or `SANCHORIS_CERTIFICATE_ARN`. Without the certificate no custom domain is created |
-| `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
-| `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
+| `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-amd64` |
+| `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
-The Workspace runtime and base images are pushed from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
+Build the cloud Workspace runtime and base images on an x86_64 host from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
 
 ```bash
 R=<account>.dkr.ecr.ap-northeast-1.amazonaws.com
 aws ecr get-login-password | docker login --username AWS --password-stdin $R
-docker build --platform linux/arm64 -f infra/workspace/Dockerfile.runtime -t $R/dev-k8s-sanchoris-workspace:runtime-latest-arm64 .
 docker build --platform linux/amd64 -f infra/workspace/Dockerfile.runtime -t $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64 .
-docker build --platform linux/arm64 -f infra/workspace/Dockerfile -t $R/dev-k8s-sanchoris-workspace:latest-arm64 .
 docker build --platform linux/amd64 -f infra/workspace/Dockerfile -t $R/dev-k8s-sanchoris-workspace:latest-amd64 .
-docker push $R/dev-k8s-sanchoris-workspace:runtime-latest-arm64
 docker push $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64
-docker push $R/dev-k8s-sanchoris-workspace:latest-arm64
 docker push $R/dev-k8s-sanchoris-workspace:latest-amd64
 ```
 
@@ -219,25 +215,23 @@ Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price L
 |------|------------|----------|-----------|----------|
 | EventBridge Scheduler | 14 million invocations free, then $1.00 per million | 0 (about 60,000 invocations of the rate schedules a month) | 0 | 0 |
 | SQS FIFO | $0.50 per million requests (1 million free) | 0 to 0.50 (Lambda polling of an idle queue and the sweeps) | 0.50 | 0 |
-| Lambda (ARM) | $0.20 per million requests, $0.0000133334 per GB-s (1 million requests and 400,000 GB-s free) | 0 (sweeps, about 15,000 GB-s) | 0 | 0 |
+| Lambda (x86_64) | $0.20 per million requests, $0.0000166667 per GB-s (1 million requests and 400,000 GB-s free) | 0 (sweeps, about 15,000 GB-s) | 0 | 0 |
 | DynamoDB on-demand | $0.715 per million WRU, $0.1425 per million RRU, $0.285 per GB-month after 25 GB, PITR $0.228 per GB-month | 0.05 | 1.00 (1 million WRU, 2 million RRU) | 0 |
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.07 (50,000 requests) | 0 |
 | API Gateway WebSocket | $1.26 per million messages, $0.315 per million connection minutes | 0 | 0.25 (200,000 messages) | 0 |
 | S3 Standard | $0.025 per GB-month, $0.0047 per 1,000 PUT and COPY, $0.00037 per 1,000 GET and HEAD | 0 | 0.15 (5 GB) | 0 to 0.08 (attachments, at most 1 GiB a thread kept 90 days) |
 | CloudWatch Logs | $0.76 per GB ingested, $0.033 per GB-month (5 GB free) | 0 | 0 | 0 |
-| ECR | $0.10 per GB-month | 0.16 to 0.50 (the arm64 and amd64 Workspace images of about 0.8 GB each, times the 1 to 3 kept versions) | 0.50 | 0 |
-| Fargate Spot ARM (Workspace, 1 vCPU / 4 GiB) | $0.01249013 per vCPU-hour, $0.0013648 per GB-hour ($0.01795 per hour) | 0 | 0.18 | 0.009 (30 min) |
+| ECR | $0.10 per GB-month | 0.09 to 0.26 (about 0.9 GB per amd64 runtime and base image pair, with up to three pairs) | 0.26 | 0 |
+| Fargate Spot (Workspace, 1 vCPU / 4 GiB) | $0.01561189 per vCPU-hour, $0.00170755 per GB-hour ($0.02244 per hour) | 0 | 0.22 | 0.011 (30 min) |
 | Public IPv4 of a Workspace | $0.005 per hour | 0 | 0.05 | 0.0025 |
-| **Total** | | **about 0.2 to 1.0** | **about 2.7** | **about 0.012** |
+| **Total** | | **about 0.1 to 0.8** | **about 2.5** | **about 0.014** |
 
-Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's Spot ARM size; replace that row with the one that applies):
+Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's Spot size; replace that row with the one that applies):
 
-| Capacity and architecture | Unit price | 1 vCPU / 4 GiB (Pro) | 2 vCPU / 4 GiB (Max, Ultra) |
+| Capacity | Unit price | 1 vCPU / 4 GiB (Pro) | 2 vCPU / 4 GiB (Max, Ultra) |
 |---------------------------|------------|--------------------------------|---------------------------|
-| Fargate Spot ARM (the default) | $0.01249013 per vCPU-hour, $0.0013648 per GB-hour | $0.01795 | $0.03044 |
-| Fargate Spot x86 (`Architecture: x86_64`) | $0.01561189 per vCPU-hour, $0.00170755 per GB-hour | $0.02244 | $0.03805 |
-| Fargate ARM On-Demand (Spot had no capacity) | $0.04045 per vCPU-hour, $0.00442 per GB-hour | $0.05813 | $0.09858 |
-| Fargate x86 On-Demand | $0.05056 per vCPU-hour, $0.00553 per GB-hour | $0.07268 | $0.12324 |
+| Fargate Spot | $0.01561189 per vCPU-hour, $0.00170755 per GB-hour | $0.02244 | $0.03805 |
+| Fargate On-Demand | $0.05056 per vCPU-hour, $0.00553 per GB-hour | $0.07268 | $0.12324 |
 
 The 30 GiB of ephemeral storage add $0.00133 per hour (10 GiB over the included 20 GiB at $0.000133 per GB-hour). The On-Demand prices are from the Price List API. The Price List API has no Fargate Spot SKU, so the Spot prices are from `https://dftu77xade0tc.cloudfront.net/fargate-spot-prices.json`, the file the [Fargate pricing page](https://aws.amazon.com/fargate/pricing/) reads, which AWS does not guarantee.
 
