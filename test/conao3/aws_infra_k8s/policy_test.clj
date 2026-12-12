@@ -57,12 +57,13 @@
                  :let [suffix (if stripe? "" "-without-ssm")]
                  [module template]
                  [["sanmemory" (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing"
-                                               :stripe? stripe? :ssm-versions nil})]
+                                               :stripe? stripe? :apple? stripe? :ssm-versions nil})]
                   ["sanpdf" (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanlab" (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanrecap" (sanrecap/cfn {:code-uri "dist/lambda" :stripe? stripe? :cloudflare-only? false})]
                   ["sanimmerse" (sanimmerse/cfn {:code-uri "dist/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})]
-                  ["sanchoris" (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "dist/lambda" :stripe? stripe?})]
+                  ["sanchoris" (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "dist/lambda" :stripe? stripe?
+                                               :apple? stripe? :ssm-versions nil})]
                   ["sanlang" (sanlang/cfn (assoc sanlang-param :stripe? stripe? :ssm-versions nil))]]]
              [(str module suffix) template])))))
 
@@ -135,6 +136,84 @@
     (doseq [[module template] templates
             :when (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names template))]
       (is (some #(= "ssm:GetParameters" %) (mapcat actions (policy-statements template))) module))))
+
+(defn- lambda-functions [template]
+  (resources-of-type template #{"AWS::Serverless::Function" "AWS::Lambda::Function"}))
+
+(defn- parameter-of
+  "The parameter path (`${Prefix}/<product>/<name>`) of an `_SSM_PARAM` value or a `parameter/...` ARN, either a string
+   or `Fn::Sub`."
+  [value]
+  (let [s (if (map? value) (get value "Fn::Sub") value)]
+    (when (string? s)
+      (second (re-find #"(?:^/|:parameter/)(.+)$" s)))))
+
+(defn- function-statements
+  "The IAM statements of the function: those of its role (`Role` with `Fn::GetAtt`) or its own SAM `Policies`."
+  [template function]
+  (let [role (get-in function [:Properties :Role])
+        role-id (when (map? role) (first (get role "Fn::GetAtt")))
+        holder (if role-id (get-in template [:Resources (keyword (name role-id))]) function)]
+    (for [policy (get-in holder [:Properties :Policies])
+          :let [document (:PolicyDocument policy)]
+          :when (map? document)
+          statement (let [st (:Statement document)] (if (map? st) [st] st))]
+      statement)))
+
+(defn- ssm-param-parameters [function]
+  (set (for [[k v] (get-in function [:Properties :Environment :Variables])
+             :when (str/ends-with? (name k) "_SSM_PARAM")]
+         (parameter-of v))))
+
+(defn- get-parameters-resources [statements]
+  (set (for [statement statements
+             :when (and (= "Allow" (:Effect statement)) (some #{"ssm:GetParameters"} (actions statement)))
+             resource (let [r (:Resource statement)] (if (sequential? r) r [r]))]
+         (parameter-of resource))))
+
+(deftest each-function-reads-exactly-the-parameters-it-is-given
+  (doseq [module ["sanmemory" "sanimmerse" "sanchoris"]
+          :let [template ((into {} (templates)) module)]
+          [id function] (lambda-functions template)]
+    (testing (str module " " (name id))
+      (is (= (ssm-param-parameters function)
+             (get-parameters-resources (function-statements template function)))))))
+
+(def apple-key-variables #{"APPLE_KEY_ID" "APPLE_TEAM_ID" "APPLE_PRIVATE_KEY_SSM_PARAM" "APPLE_PRIVATE_KEY"})
+
+(deftest the-api-gets-the-sign-in-with-apple-key
+  (let [templates (into {} (templates))]
+    (doseq [product ["sanmemory" "sanimmerse" "sanchoris"]]
+      (testing product
+        (let [functions (into {} (lambda-functions (templates product)))
+              api (:ApiFunction functions)
+              env (get-in api [:Properties :Environment :Variables])]
+          (is (= (str "${Prefix}/" product "/apple-private-key") (parameter-of (:APPLE_PRIVATE_KEY_SSM_PARAM env))))
+          (doseq [[variable parameter] [[:APPLE_KEY_ID "apple-key-id"] [:APPLE_TEAM_ID "apple-team-id"]]]
+            (is (= (str "{{resolve:ssm:/${Prefix}/" product "/" parameter "}}") (get (variable env) "Fn::Sub"))
+                (name variable)))
+          (testing "only the api gets it"
+            (doseq [[id f] functions
+                    :when (not= f api)]
+              (is (not-any? apple-key-variables (map name (keys (get-in f [:Properties :Environment :Variables]))))
+                  (name id)))))))
+    (testing "without the parameters no function gets it"
+      (doseq [module ["sanmemory-without-ssm" "sanimmerse-without-ssm" "sanchoris-without-ssm"]]
+        (is (not-any? apple-key-variables (environment-variable-names (templates module))) module)))))
+
+(deftest sign-in-with-apple-references-pin-the-parameter-versions
+  (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
+    (let [versions {"apple-key-id" 3 "apple-team-id" 4 "apple-private-key" 5 "credential-key" 1}
+          env-of (fn [template id] (get-in template [:Resources id :Properties :Environment :Variables]))]
+      (doseq [[module env] [["sanmemory" (env-of (sanmemory/cfn {:api-code-uri "a" :billing-code-uri "b" :stripe? false
+                                                                 :apple? true :ssm-versions versions})
+                                                 :ApiFunction)]
+                            ["sanchoris" (env-of (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "c" :stripe? false
+                                                                 :apple? true :ssm-versions versions})
+                                                 :ApiFunction)]]]
+        (testing module
+          (is (= (str "{{resolve:ssm:/${Prefix}/" module "/apple-key-id:3}}") (get (:APPLE_KEY_ID env) "Fn::Sub")))
+          (is (= (str "{{resolve:ssm:/${Prefix}/" module "/apple-team-id:4}}") (get (:APPLE_TEAM_ID env) "Fn::Sub"))))))))
 
 (defn- tables [template]
   (resources-of-type template #{"AWS::DynamoDB::Table"}))

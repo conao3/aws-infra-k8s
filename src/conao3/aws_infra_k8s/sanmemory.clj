@@ -5,6 +5,7 @@
    - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
    - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust ARM64 Lambda `billing`
+   - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
    Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
   (:require
    [babashka.fs :as fs]
@@ -47,7 +48,12 @@
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
 
-(def secret-parameters #{"credential-key" "stripe-secret-key"})
+(def apple-parameters
+  [["apple-key-id" "APPLE_KEY_ID" #{:api}]
+   ["apple-team-id" "APPLE_TEAM_ID" #{:api}]
+   ["apple-private-key" "APPLE_PRIVATE_KEY" #{:api}]])
+
+(def secret-parameters #{"credential-key" "stripe-secret-key" "apple-private-key"})
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
@@ -65,10 +71,11 @@
 
 (defn- secret-statements
   "Read access (`ssm:GetParameters`) to the secret parameters function reads."
-  [function stripe?]
+  [function stripe? apple?]
   (c.util/ssm-secret-statements
    "sanmemory"
-   (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters)) secret-parameters function)))
+   (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters) (when apple? apple-parameters))
+                            secret-parameters function)))
 
 (defn- cloudflare-ipv4-csv []
   (->> (read-string (slurp (io/resource "cloudflare-ips.edn")))
@@ -213,7 +220,7 @@
                 :Principal {:Service "lambda.amazonaws.com"}
                 :Action "sts:AssumeRole"}]})
 
-(defn resource-api-role [stripe?]
+(defn resource-api-role [stripe? apple?]
   {:Type "AWS::IAM::Role"
    :Properties
    {:RoleName (prefix-name "api-role")
@@ -243,7 +250,7 @@
         {:Effect "Allow"
          :Action ["s3:ListBucket"]
          :Resource (get-att :DataBucket :Arn)}]
-       (secret-statements :api stripe?))}}]}})
+       (secret-statements :api stripe? apple?))}}]}})
 
 (defn resource-billing-role []
   {:Type "AWS::IAM::Role"
@@ -272,14 +279,14 @@
         {:Effect "Allow"
          :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
          :Resource (get-att :BillingQueue :Arn)}]
-       (secret-statements :billing true))}}]}})
+       (secret-statements :billing true false))}}]}})
 
 (defn- public-url []
   {"Fn::If" ["UseApiDomain"
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
-(defn resource-api-function [api-code-uri stripe? versions]
+(defn resource-api-function [api-code-uri stripe? apple? versions]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["ApiLogGroup"]
    :Properties
@@ -307,7 +314,8 @@
        :SANMEMORY_ALLOWED_SOURCES
        {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
       (ssm-env core-parameters versions :api)
-      (when stripe? (ssm-env stripe-parameters versions :api)))}}})
+      (when stripe? (ssm-env stripe-parameters versions :api))
+      (when apple? (ssm-env apple-parameters versions :api)))}}})
 
 (defn resource-billing-function [billing-code-uri versions]
   {:Type "AWS::Serverless::Function"
@@ -411,7 +419,10 @@
     :DomainName {:Ref :ApiDomainName}
     :Stage "$default"}})
 
-(defn cfn [{:keys [api-code-uri billing-code-uri stripe? ssm-versions]}]
+(defn cfn
+  "stripe? adds the billing path; apple? gives `api` the Sign in with Apple key. ssm-versions maps SSM parameter
+   names to the versions their dynamic references pin (none when nil)."
+  [{:keys [api-code-uri billing-code-uri stripe? apple? ssm-versions]}]
   (a.cfn/template
    {:Parameters
     (merge
@@ -431,8 +442,8 @@
       :AuditTable (resource-audit-table)
       :DataBucket (resource-data-bucket)
       :DataBucketPolicy (resource-data-bucket-policy)
-      :ApiFunctionRole (resource-api-role stripe?)
-      :ApiFunction (resource-api-function api-code-uri stripe? ssm-versions)
+      :ApiFunctionRole (resource-api-role stripe? apple?)
+      :ApiFunction (resource-api-function api-code-uri stripe? apple? ssm-versions)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpRoute (resource-http-route)
@@ -465,19 +476,23 @@
        (a.cfn/list-outputs
         {:SanmemoryBillingDlqUrl {:Ref :BillingDlq}})))}))
 
-(defn template [_param]
-  (let [with-stripe (fs/file "target/cfn/sanmemory.json")
-        without-stripe (fs/file "target/cfn/sanmemory-without-stripe.json")]
-    (fs/create-dirs (fs/parent with-stripe))
-    (doseq [[file stripe?] [[with-stripe true] [without-stripe false]]]
-      (c.util/eprintln (format "Write: %s" (fs/path file)))
-      (with-open [w (io/writer file)]
-        (json/generate-stream
-         (cfn {:api-code-uri "placeholder/api.zip"
-               :billing-code-uri "placeholder/billing.zip"
-               :stripe? stripe?
-               :ssm-versions {}})
-         w)))))
+(defn template
+  "Writes target/cfn/sanmemory.json (Stripe and Apple) and sanmemory-without-ssm.json (neither) without calling AWS
+   (placeholder CodeUri, no SSM versions)."
+  [_param]
+  (doseq [[path ssm?] [["target/cfn/sanmemory.json" true]
+                       ["target/cfn/sanmemory-without-ssm.json" false]]
+          :let [file (fs/file path)]]
+    (fs/create-dirs (fs/parent file))
+    (c.util/eprintln (format "Write: %s" (fs/path file)))
+    (with-open [w (io/writer file)]
+      (json/generate-stream
+       (cfn {:api-code-uri "placeholder/api.zip"
+             :billing-code-uri "placeholder/billing.zip"
+             :stripe? ssm?
+             :apple? ssm?
+             :ssm-versions {}})
+       w))))
 
 (defn- fetch-ssm-group [prefix params]
   (let [names (mapv (fn [[n]] (ssm-name prefix n)) params)
@@ -517,7 +532,8 @@
         stripe? (boolean stripe-ssm)
         _ (when (and stripe? (not (fs/exists? billing-zip)))
             (throw (ex-info "Missing sanmemory-billing bootstrap.zip" {:path (str billing-zip)})))
-        versions (merge (:versions core-ssm) (:versions stripe-ssm))
+        apple-ssm (fetch-ssm-group prefix apple-parameters)
+        versions (merge (:versions core-ssm) (:versions stripe-ssm) (:versions apple-ssm))
         cert-arn (find-certificate-arn prefix)
         file (fs/file "target/cfn/sanmemory.json")]
     (fs/create-dirs (fs/parent file))
@@ -526,6 +542,7 @@
        (cfn {:api-code-uri (str api-zip)
              :billing-code-uri (str billing-zip)
              :stripe? stripe?
+             :apple? (boolean apple-ssm)
              :ssm-versions versions})
        w))
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))

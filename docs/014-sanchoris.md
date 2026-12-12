@@ -81,6 +81,20 @@ Both `dev-k8s-sanchoris` and `prd-k8s-sanchoris` APIs integrate with Stripe: `de
 
 The deploy command accepts only test API keys (`sk_test_` or `rk_test_`) for `dev-k8s` and only live API keys (`sk_live_` or `rk_live_`) for `prd-k8s`. Register the webhook at `<public URL>/webhooks/stripe` (`https://dev-sanchoris.sancode.dev/webhooks/stripe` in dev, `https://sanchoris.sancode.dev/webhooks/stripe` in prd) and configure the Portal in the matching Stripe environment to manage the three Sanchoris prices.
 
+## Sign in with Apple
+
+The api function signs the client secret of the Sign in with Apple REST API (`https://appleid.apple.com/auth/token` and `/auth/revoke`) with the Sign in with Apple key of the team for the iOS app `dev.sancode.sanchoris` (Apple Developer → Keys, service Sign in with Apple). It exchanges the iOS app's authorization code for a refresh token at sign-in and revokes that token when the account is deleted. `deploy sanchoris` reads the three parameters below and, only when all three exist, adds them to `api`; `worker` and `dispatcher` do not get them. The same key (Key ID `HZWTT7S9A6`) serves dev and prd.
+
+| SSM name | API environment variable | How the api gets it |
+|---|---|---|
+| `apple-key-id` | `APPLE_KEY_ID` | environment, versioned dynamic reference `{{resolve:ssm:/<prefix>/sanchoris/apple-key-id:<version>}}` |
+| `apple-team-id` | `APPLE_TEAM_ID` (`Z4383RWSA2`) | environment, versioned dynamic reference |
+| `apple-private-key` | `APPLE_PRIVATE_KEY` (the `.p8` file as it is, PKCS #8 PEM) | `APPLE_PRIVATE_KEY_SSM_PARAM`, at cold start |
+
+```bash
+aws ssm put-parameter --type String --name /dev-k8s/sanchoris/apple-private-key --value file://AuthKey_<key id>.p8
+```
+
 ## Deploy
 
 ```bash
@@ -91,7 +105,7 @@ SANCHORIS_EXECUTE=<change set> nix develop --command clojure -M -m conao3.aws-in
 
 For a dev build from `nix develop .#lambda --command make lambda-dev`, set `SANCHORIS_LAMBDA_DIR` to the absolute path of the sanchoris checkout's `target/lambda-dev` for both commands. Release builds use `target/lambda` by default.
 
-The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts and the packaged template to the SAM source bucket (stack `aws-sam-cli-managed-default`; `--template-url` takes up to 1 MB, where `--template-body` stops at 51,200 bytes), creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template, without calling AWS.
+The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts and the packaged template to the SAM source bucket (stack `aws-sam-cli-managed-default`; `--template-url` takes up to 1 MB, where `--template-body` stops at 51,200 bytes), creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template (with the Sign in with Apple key, without SSM versions), without calling AWS.
 
 | Parameter | Source |
 |-----------|--------|

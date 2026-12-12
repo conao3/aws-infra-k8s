@@ -33,7 +33,7 @@ flowchart LR
 
 Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter Store Standard under `/<prefix>/sanmemory/`.
 
-- `credential-key` and `stripe-secret-key` are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
+- `credential-key`, `stripe-secret-key` and `apple-private-key` are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
 - The others are injected with version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanmemory/<name>:<version>}}`, so a new value reaches the functions on the next `deploy sanmemory`.
 
 | SSM Parameter | App Environment Variable | Lambda Functions | Source / Origin |
@@ -45,6 +45,19 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 | `/<prefix>/sanmemory/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Stripe product `sanmemory Ultra` (USD 200/mo) price ID |
 | `/<prefix>/sanmemory/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Stripe Customer Portal configuration ID (`bpc_...`) scoped to `sanmemory` prices |
 | `/<prefix>/sanmemory/stripe-event-source` | Stack param `StripeEventSourceName` | EventBridge Bus / Rule | Stripe EventBridge destination partner source name (`aws.partner/stripe.com/ed_...`) |
+| `/<prefix>/sanmemory/apple-key-id` | `APPLE_KEY_ID` | `api` | Key ID of the Sign in with Apple key (below) |
+| `/<prefix>/sanmemory/apple-team-id` | `APPLE_TEAM_ID` | `api` | Team ID `Z4383RWSA2` |
+| `/<prefix>/sanmemory/apple-private-key` (String) | `APPLE_PRIVATE_KEY_SSM_PARAM` | `api` | The `.p8` file of the Sign in with Apple key as it is (PKCS #8 PEM, several lines) |
+
+The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters are optional as a group too.
+
+## Sign in with Apple
+
+The api function signs the client secret of the Sign in with Apple REST API (`https://appleid.apple.com/auth/token` and `/auth/revoke`) with the Sign in with Apple key of the team for the iOS app `dev.sancode.sanmemory` (Apple Developer → Keys, service Sign in with Apple). It exchanges the iOS app's authorization code for a refresh token at sign-in and revokes that token when the account is deleted. `deploy sanmemory` reads `/<prefix>/sanmemory/apple-{key-id,team-id,private-key}` and, only when all three exist, adds to `api` `APPLE_KEY_ID` and `APPLE_TEAM_ID` with versioned dynamic references and `APPLE_PRIVATE_KEY_SSM_PARAM`, the name of the parameter `api` reads at cold start (its role gets `ssm:GetParameters` on that parameter). `billing` does not get the key. The same key (Key ID `3KNA62AAHD`) serves dev and prd.
+
+```bash
+aws ssm put-parameter --type String --name /dev-k8s/sanmemory/apple-private-key --value file://AuthKey_<key id>.p8
+```
 
 ## Non-SSM Environment Variables
 
@@ -62,10 +75,12 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 
 ## Validation (Offline, No Deploy)
 
+`template sanmemory` writes `target/cfn/sanmemory.json` (Stripe and Apple) and `target/cfn/sanmemory-without-ssm.json` (neither).
+
 ```bash
 nix develop --command clojure -M -m conao3.aws-infra-k8s template sanmemory
 nix develop --command sam validate --lint --template-file target/cfn/sanmemory.json --region ap-northeast-1
-nix develop --command sam validate --lint --template-file target/cfn/sanmemory-without-stripe.json --region ap-northeast-1
+nix develop --command sam validate --lint --template-file target/cfn/sanmemory-without-ssm.json --region ap-northeast-1
 ```
 
 ## Operational Monitoring

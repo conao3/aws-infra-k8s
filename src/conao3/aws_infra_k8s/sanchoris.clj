@@ -107,6 +107,13 @@
    ["SANCHORIS_STRIPE_PRICE_ULTRA" "stripe-price-ultra"]
    ["SANCHORIS_STRIPE_PORTAL_CONFIG" "stripe-portal-config"]])
 
+;; Sign in with Apple の鍵 (api だけ)。3 つそろっているときだけ渡す。鍵 ID と Team ID はバージョン付きの動的参照、
+;; 秘密鍵はコールドスタートで読む
+(def apple-parameters
+  [["APPLE_KEY_ID" "apple-key-id"]
+   ["APPLE_TEAM_ID" "apple-team-id"]
+   ["APPLE_PRIVATE_KEY" "apple-private-key"]])
+
 (def ssm-cold-start-secrets
   #{"GITHUB_APP_PRIVATE_KEY"
     "GITHUB_APP_CLIENT_SECRET"
@@ -114,10 +121,11 @@
     "THREAD_TOKEN_SIGNING_KEY"
     "SANCHORIS_CREDENTIAL_KEY"
     "SANCHORIS_STRIPE_SECRET_KEY"
-    "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
+    "SANCHORIS_STRIPE_WEBHOOK_SECRET"
+    "APPLE_PRIVATE_KEY"})
 
 (def env->ssm-name
-  (into {} (into secrets stripe-secrets)))
+  (into {} (concat secrets stripe-secrets apple-parameters)))
 
 (defn- deployment-secrets [stripe?]
   (if stripe? (into secrets stripe-secrets) secrets))
@@ -136,6 +144,14 @@
 (defn- prefix-name [suffix] (sub (str "${Prefix}-sanchoris-" suffix)))
 (defn- import-value [export-suffix]
   {"Fn::ImportValue" (sub (str "${Prefix}-" export-suffix))})
+
+(defn- ssm-ref
+  "SSM パラメータ `/<prefix>/sanchoris/<name>` の動的参照。versions にバージョンがあれば固定する
+   (値を変えるとテンプレートが変わり、次の deploy で Lambda に届く)。"
+  [versions name]
+  (sub (str "{{resolve:ssm:/${Prefix}/sanchoris/" name
+            (when-let [v (get versions name)] (str ":" v))
+            "}}")))
 
 (defn- secret-parameter-id
   "秘密の環境変数に対応するスタックのパラメータの論理 ID (GITHUB_APP_ID -> GithubAppId)。"
@@ -652,7 +668,7 @@
     :MemorySize (:memory f)
     :ReservedConcurrentExecutions (:reserved f)
     :Role (get-att (function-role-id f) :Arn)
-    :Environment {:Variables (into (apply merge (map #(env-vars % table-spec) (:env f)))
+    :Environment {:Variables (into (apply merge (:ssm-env f) (map #(env-vars % table-spec) (:env f)))
                                    (for [env-name (:secrets f)]
                                      (if (ssm-cold-start-secrets env-name)
                                        [(keyword (str env-name "_SSM_PARAM"))
@@ -911,12 +927,17 @@
 
 ;; --- テンプレート ---
 
-(defn- function-resources [table-spec code-dir stripe?]
+(defn- function-resources [table-spec code-dir stripe? apple? ssm-versions]
   (into {}
         (mapcat (fn [f]
                   (let [f (cond-> f
                             (and stripe? (= api-function (:id f)))
-                            (update :secrets into (map first stripe-secrets)))]
+                            (update :secrets into (map first stripe-secrets))
+                            (and apple? (= api-function (:id f)))
+                            (-> (update :secrets conj "APPLE_PRIVATE_KEY")
+                                (assoc :ssm-env (into {} (for [[env-name ssm-name] apple-parameters
+                                                               :when (not (ssm-cold-start-secrets env-name))]
+                                                           [(keyword env-name) (ssm-ref ssm-versions ssm-name)])))))]
                     [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
                      [(function-role-id f) (resource-function-role f table-spec)]
                      [(function-id f) (resource-function f table-spec code-dir)]]))
@@ -925,7 +946,10 @@
 (defn- route-id [prefix route-key]
   (keyword (str prefix (str/join (map str/capitalize (re-seq #"[A-Za-z]+" route-key))) "Route")))
 
-(defn cfn [{:keys [table-spec code-dir stripe?]}]
+(defn cfn
+  "stripe? で Stripe の秘密と ID を api に渡し、apple? で api に Sign in with Apple の鍵を渡す。
+   ssm-versions は SSM パラメータの名前からバージョンへの写像 (nil ならバージョンを付けない)。"
+  [{:keys [table-spec code-dir stripe? apple? ssm-versions]}]
   (a.cfn/template
    {:Globals {:Function function-globals}
     :Parameters
@@ -992,7 +1016,7 @@
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
-     (function-resources table-spec code-dir stripe?)
+     (function-resources table-spec code-dir stripe? apple? ssm-versions)
      (alarm-resources)
      {:Budget (resource-budget)}
      {:WorkEventSource (resource-work-event-source)}
@@ -1082,6 +1106,19 @@
         (throw (ex-info (str "unsupported prefix for Stripe: " prefix) {:prefix prefix}))))
     values))
 
+(defn- apple-versions
+  "SSM `/<prefix>/sanchoris/apple-*` が 3 つともあれば、名前からバージョンへの写像を返す。1 つでも無ければ nil (鍵を渡さない)。"
+  [prefix]
+  (let [names (mapv (fn [[_ ssm-name]] (format "/%s/sanchoris/%s" prefix ssm-name)) apple-parameters)
+        found (-> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters" "--region" "ap-northeast-1"
+                         "--output" "json" "--names" names)
+                  :out
+                  (json/parse-string true)
+                  :Parameters)]
+    (c.util/ensure-no-secure-strings found)
+    (when (= (count found) (count names))
+      (into {} (map (fn [{:keys [Name Version]}] [(last (str/split Name #"/")) Version])) found))))
+
 (defn template-input
   "sanchoris のリポジトリ (SANCHORIS_DIR、既定 ~/ghq/github.com/sancode-org/sanchoris) の表の定義と Lambda の成果物の場所。"
   []
@@ -1123,10 +1160,14 @@
              :CertificateArn cert))))
 
 (defn- write-template
-  "テンプレートを target/cfn/sanchoris.json に書く。"
-  [param]
+  "テンプレートを target/cfn/sanchoris.json に書く。apple は Sign in with Apple の鍵の SSM のバージョン
+   (nil なら鍵を渡さない、空の写像なら渡してバージョンを付けない)。"
+  [param apple]
   (let [file (fs/file "target/cfn/sanchoris.json")
-        input (assoc (template-input) :stripe? (boolean (#{"dev-k8s" "prd-k8s"} (:prefix param))))
+        input (assoc (template-input)
+                     :stripe? (boolean (#{"dev-k8s" "prd-k8s"} (:prefix param)))
+                     :apple? (some? apple)
+                     :ssm-versions apple)
         template (timed "template" (cfn input))]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
@@ -1137,9 +1178,9 @@
      :stack-name (str (-> param :prefix) "-" "sanchoris")}))
 
 (defn template
-  "テンプレートを書き、場所を JSON で標準出力に出す。AWS は呼ばない。"
+  "テンプレート (Sign in with Apple の鍵あり、SSM のバージョンなし) を書き、場所を JSON で標準出力に出す。AWS は呼ばない。"
   [param]
-  (let [{:keys [file stack-name]} (write-template param)]
+  (let [{:keys [file stack-name]} (write-template param {})]
     (println (json/generate-string {:stackName stack-name :file (str (fs/absolutize file))}))))
 
 (defn- lint
@@ -1199,7 +1240,7 @@
   (let [stack-name (str (-> param :prefix) "-" "sanchoris")]
     (if-let [change-set (System/getenv "SANCHORIS_EXECUTE")]
       (aws "cloudformation" "execute-change-set" "--stack-name" stack-name "--change-set-name" change-set)
-      (let [{:keys [file input]} (timed "write template" (write-template param))
+      (let [{:keys [file input]} (timed "write template" (write-template param (apple-versions (:prefix param))))
             packaged (fs/absolutize (fs/path "target/cfn/sanchoris-packaged.json"))
             change-set (str "sanchoris-" (System/currentTimeMillis))]
         (doseq [f functions]
