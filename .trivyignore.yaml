@@ -45,7 +45,8 @@ misconfigurations:
     paths: ["k8s/node-exporter/daemonset.yaml", "k8s/aws-efs-csi-driver/node.yaml", "k8s/aws-efs-csi-driver/controller.yaml"]
     statement: >-
       node-exporter reports the node's network stack and serves 9100 on the node; the EFS CSI node plugin mounts NFS
-      for the kubelet; the EFS CSI controller reaches the instance metadata service for the node role's credentials.
+      for the kubelet (as upstream v2.2.0 does); the EFS CSI controller takes the node role's credentials from the
+      instance metadata service through the node's network (upstream v2.2.0 runs the controller on the pod network).
   - id: KSV-0010
     paths: ["k8s/node-exporter/daemonset.yaml"]
     statement: node-exporter runs in the host PID namespace, as the upstream node-exporter manifests do.
@@ -58,8 +59,9 @@ misconfigurations:
   - id: KSV-0014
     paths: ["k8s/aws-efs-csi-driver/node.yaml", "k8s/aws-efs-csi-driver/controller.yaml"]
     statement: >-
-      The privileged efs-plugin containers write the efs-utils configuration and logs into their own filesystem; their
-      CSI sidecars have a read-only root filesystem.
+      The privileged efs-plugin containers write the efs-utils configuration (/var/amazon/efs, /etc/amazon/efs) into
+      their own filesystem, as in upstream v2.2.0, which does not make it read-only either; their CSI sidecars have a
+      read-only root filesystem.
   - id: KSV-0041
     paths: ["k8s/traefik/rbac.yaml"]
     statement: The Traefik v2 Kubernetes Ingress provider watches Secrets for Ingress TLS certificates.

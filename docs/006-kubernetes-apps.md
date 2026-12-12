@@ -171,14 +171,14 @@ See [008-monitoring.md](008-monitoring.md) for query examples.
 **Components**:
 - Deployment: Grafana server
 - Service: NodePort 30300
-- PVC: EFS-backed storage (5Gi, ReadWriteMany)
+- PVC: `grafana-storage` (1Gi, ReadWriteOnce, the cluster's default StorageClass: k3s local-path on the node's EBS volume)
 - ConfigMap: Auto-configured Prometheus data source
 
 **Credentials**: Provided at deploy time via `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`
 
 **Data Persistence**:
-- All dashboards, settings, users stored in EFS
-- Persists across pod restarts/deletions
+- All dashboards, settings, users stored on the `grafana-storage` PVC
+- Persists across pod restarts/deletions; the node's EBS volume, and with it the data, is deleted when the node instance is terminated
 
 **Access**:
 
