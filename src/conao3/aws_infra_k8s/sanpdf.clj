@@ -27,7 +27,7 @@
 (def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
 (def log-retention-days 30)
 (def runtime "provided.al2023")
-(def architecture "arm64")
+(def architecture "x86_64")
 ;; Required entries in the Lambda bundle directory.
 (def dist-entries ["bootstrap" "web"])
 
