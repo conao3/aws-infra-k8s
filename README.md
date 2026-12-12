@@ -128,7 +128,7 @@ echo 'http://localhost:8788/'
 # Public API endpoint
 echo 'https://dev-cli-proxy-api.sancode.dev/v1'
 
-# ManagementKey for the management UI
+# ManagementKey for the management UI (in the secret created in docs/002-prerequisites.md, section 3)
 AWS_PROFILE=conao3.dev.k8s AWS_REGION=ap-northeast-1 \
   aws secretsmanager get-secret-value \
     --secret-id dev-k8s-secret \

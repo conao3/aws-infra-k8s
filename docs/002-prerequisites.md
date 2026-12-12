@@ -40,7 +40,7 @@ AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy vm-import
 
 ### 3. Secrets Manager Secret
 
-Create a secret containing credentials used by various services:
+The k3s cluster's credentials live in the Secrets Manager secret `<prefix>-secret`. It exists only while the cluster is built: create it in this step, before `deploy rds` and the CLIProxyAPI and Sanplan deploy builds read it. The secret string is a JSON object holding the keys in the table below.
 
 ```bash
 cat <<EOF > /tmp/dev-k8s-secret.json
@@ -60,6 +60,12 @@ rm /tmp/dev-k8s-secret.json
 | Key | Description | Used By |
 |-----|-------------|---------|
 | `rds-postgres-password` | RDS PostgreSQL master password | rds stack |
+| `cli-proxy-api-key` | API key for CLIProxyAPI clients | `conao3/aws-cli-proxy-api` deploy build |
+| `cli-proxy-api-management-key` | CLIProxyAPI management key (optional) | `conao3/aws-cli-proxy-api` deploy build, the management UI |
+| `cli-proxy-api-basic-auth-users` | htpasswd users for the CLIProxyAPI ingress basic auth | `conao3/aws-cli-proxy-api` deploy build |
+| `stripe-secret-key`, `stripe-price-pro`, `stripe-price-max`, `stripe-price-ultra`, `stripe-portal-config` (optional) | Sanplan Stripe settings | `sancode-org/sanplan` deploy build |
+| `google-client-id`, `google-client-secret` | Sanplan Google OAuth client | `sancode-org/sanplan` deploy build |
+| `n8n-owner-password` | n8n owner password | operators, through the app-admin page command |
 
 The Google OAuth client for the shared Cognito user pool is not in this secret. See "3b. Google OAuth client for Cognito" below.
 
