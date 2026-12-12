@@ -8,13 +8,13 @@ The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Browser (Zero-Upload PDF Engine + SPA + GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanpdf / sanpdf.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanpdf-http, $default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanpdf-api (provided.al2023, x86_64, 1024 MB, 29 s)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanpdf-api (provided.al2023, arm64, 1024 MB, 29 s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanpdfUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanpdf (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   ApiFn -. stateless fetch .-> SaaS["External SaaS (Notion, Airtable, Sheets, HubSpot, Salesforce, Stripe, REST; kintone excluded)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanpdf-stripe)"]
   Bus --> BillingQ["SQS: <prefix>-sanpdf-billing (180 s visibility, maxReceiveCount 5) + DLQ (14 d)"]
-  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, x86_64, 256 MB, 30 s)"]
+  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, arm64, 256 MB, 30 s)"]
   BillingQ --> BillingFn
   BillingFn <--> Table
 ```

@@ -27,7 +27,7 @@
 (def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
 (def log-retention-days 30)
 (def runtime "provided.al2023")
-(def architecture "x86_64")
+(def architecture "arm64")
 ;; Required entries in the Lambda bundle directory.
 (def dist-entries ["bootstrap" "web"])
 
@@ -423,6 +423,21 @@
                                    [(last (str/split name #"/")) {:version version :value value}]))))]
     (when (= (count found) (count names)) found)))
 
+(def ^:private elf-machines
+  "ELF `e_machine` values of the Lambda architectures."
+  {0x3e "x86_64" 0xb7 "arm64"})
+
+(defn elf-architecture
+  "Lambda architecture name of the ELF executable `file`, or nil when it is not an ELF file of a Lambda architecture."
+  [file]
+  (let [header (byte-array 20)]
+    (with-open [in (io/input-stream (fs/file file))]
+      (when (= 20 (.read in header))
+        (when (and (= 0x7f (aget header 0)) (= (int \E) (aget header 1))
+                   (= (int \L) (aget header 2)) (= (int \F) (aget header 3)))
+          (elf-machines (bit-or (bit-and (aget header 18) 0xff)
+                                (bit-shift-left (bit-and (aget header 19) 0xff) 8))))))))
+
 (defn- code-uri []
   (let [dir (str (fs/absolutize
                   (or (System/getenv "SANPDF_DIST")
@@ -431,6 +446,10 @@
       (when-not (fs/exists? (fs/path dir entry))
         (throw (ex-info (format "build the Lambda bundle of sanpdf first (%s/%s)" dir entry)
                         {:code-uri dir :entry entry}))))
+    (let [found (elf-architecture (fs/path dir "bootstrap"))]
+      (when-not (= architecture found)
+        (throw (ex-info (format "%s/bootstrap is built for %s, the Lambda runs %s" dir (or found "no Lambda architecture") architecture)
+                        {:code-uri dir :architecture architecture :bootstrap found}))))
     dir))
 
 (defn- write-template [file input]
