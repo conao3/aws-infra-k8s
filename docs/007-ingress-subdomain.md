@@ -220,12 +220,41 @@ spec:
       labels:
         app: my-app
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: nginx
         image: nginx:1.28.3-alpine
         ports:
-        - containerPort: 80
+        - name: http
+          containerPort: 8080
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: nginx-config
+          mountPath: /etc/nginx/conf.d
+        - name: cache
+          mountPath: /var/cache/nginx
+        - name: run
+          mountPath: /run
+      volumes:
+      - name: nginx-config
+        configMap:
+          name: my-app-nginx-config   # a default.conf with `listen 8080;`, as in k8s/app1/deployment.yaml
+      - name: cache
+        emptyDir: {}
+      - name: run
+        emptyDir: {}
 ```
+
+Copy the NetworkPolicy of `k8s/app1/network-policy.yaml` as well (ingress from Traefik on the pod port 8080).
 
 **service.yaml**:
 ```yaml
@@ -239,7 +268,7 @@ spec:
     app: my-app
   ports:
   - port: 80
-    targetPort: 80
+    targetPort: http
 ```
 
 **ingress.yaml**:
@@ -321,23 +350,6 @@ curl -H "Host: app1.example.com" https://xxx.cloudfront.net/
 curl -H "Host: app2.example.com" https://xxx.cloudfront.net/
 curl -H "Host: app3.example.com" https://xxx.cloudfront.net/
 ```
-
-## Traefik Dashboard
-
-Access the Traefik dashboard (not exposed publicly by default):
-
-```bash
-# Port forward
-AWS_PROFILE=conao3.dev.k8s bin/ssh/node login 'kubectl port-forward -n traefik svc/traefik 8080:8080'
-
-# Open browser: http://localhost:8080
-```
-
-The dashboard shows:
-- Active routers and services
-- Middleware configurations
-- TLS certificates
-- Health checks
 
 ## Troubleshooting
 

@@ -11,11 +11,16 @@ rules:
 - apiGroups: [""]
   resources:
   - nodes
-  - nodes/proxy
   - services
   - endpoints
   - pods
   verbs: ["get", "list", "watch"]
+# The kubernetes-nodes job scrapes each kubelet's /metrics directly (https://<node>:10250), which the kubelet
+# authorizes as get on nodes/metrics.
+- apiGroups: [""]
+  resources:
+  - nodes/metrics
+  verbs: ["get"]
 - apiGroups:
   - extensions
   resources:

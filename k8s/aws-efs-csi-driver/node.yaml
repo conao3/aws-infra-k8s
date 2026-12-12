@@ -19,6 +19,13 @@ spec:
       serviceAccountName: efs-csi-node-sa
       priorityClassName: system-node-critical
       hostNetwork: true
+      # The efs-plugin containers run privileged as root to mount NFS; the CSI sidecars run as root to use the
+      # root-owned plugin sockets, with no capabilities and a read-only root filesystem.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
       tolerations:
       - operator: Exists
       containers:
@@ -53,6 +60,11 @@ spec:
         - --csi-address=$(ADDRESS)
         - --kubelet-registration-path=$(DRIVER_REG_SOCK_PATH)
         - --v=2
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         env:
         - name: ADDRESS
           value: /csi/csi.sock
@@ -73,6 +85,11 @@ spec:
         args:
         - --csi-address=/csi/csi.sock
         - --health-port=9809
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         volumeMounts:
         - name: plugin-dir
           mountPath: /csi

@@ -28,7 +28,7 @@ k8s/
 
 **Components**:
 - Deployment: Traefik v2.11
-- Service: NodePort 30080 (HTTP)
+- Service: NodePort 30080 (HTTP) to the `web` entrypoint on container port 8000
 - RBAC: ServiceAccount, ClusterRole, ClusterRoleBinding
 - IngressClass: `traefik` (default)
 
@@ -36,9 +36,11 @@ k8s/
 ```yaml
 args:
 - --providers.kubernetesingress=true
-- --entrypoints.web.address=:80
+- --entrypoints.web.address=:8000
 - --log.level=INFO
 ```
+
+Traefik runs as user 65532 with a read-only root filesystem; every workload's pod security settings are listed in [012-security.md](012-security.md#pod-security).
 
 See [007-ingress-subdomain.md](007-ingress-subdomain.md) for Ingress configuration.
 
@@ -49,8 +51,8 @@ See [007-ingress-subdomain.md](007-ingress-subdomain.md) for Ingress configurati
 **Namespace**: `default`
 
 **Components per app**:
-- Deployment: nginx with custom HTML (via ConfigMap)
-- Service: ClusterIP
+- Deployment: nginx with custom HTML (via ConfigMap), listening on 8080 as user 101
+- Service: ClusterIP, port 80 to the pod's `http` port (8080)
 - Ingress: Host-based routing
 
 **Hostnames**:
@@ -107,9 +109,10 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node dashboard
 - Filesystem statistics
 
 **Configuration**:
-- `hostNetwork: true` - Access host network
+- `hostNetwork: true` - Access host network (serves 9100 on the node)
 - `hostPID: true` - Access host processes
-- Mounts `/proc`, `/sys`, `/` from host
+- Mounts `/proc`, `/sys`, `/` from host, read-only
+- Runs as user 65534 with a read-only root filesystem
 
 ### kube-state-metrics
 
@@ -120,13 +123,13 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node dashboard
 **Components**:
 - Deployment: kube-state-metrics
 - Service: ClusterIP on port 8080
-- RBAC: ClusterRole with read access to all resources
+- RBAC: ClusterRole with `list`/`watch` on the resources it exports (no Secrets); `--resources` names the same resources
 
 **Metrics Collected**:
 - Deployments (replicas, conditions, status)
 - Pods (phase, conditions, restarts, resources)
 - Nodes (capacity, allocatable, conditions)
-- Services, ConfigMaps, Secrets
+- Services, ConfigMaps
 - Jobs, CronJobs, DaemonSets, StatefulSets
 
 ### Prometheus
@@ -139,7 +142,7 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node dashboard
 - Deployment: Prometheus server
 - Service: NodePort 30900
 - ConfigMap: Scrape configuration
-- RBAC: ClusterRole for k8s API access
+- RBAC: ClusterRole for service discovery and `nodes/metrics` (kubelet `/metrics`)
 
 **Scrape Targets**:
 - Kubernetes API server

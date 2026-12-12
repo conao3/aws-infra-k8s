@@ -16,9 +16,20 @@ spec:
     spec:
       imagePullSecrets:
       - name: ecr-secret
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
       - name: migrate
         image: ${AWS_ACCOUNT_ID}.dkr.ecr.ap-northeast-1.amazonaws.com/${PREFIX}-sanplan-migrate:latest
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         command: ["sh", "-c"]
         args:
         - |
@@ -39,9 +50,19 @@ spec:
         - name: seed
           mountPath: /seed.sql
           subPath: seed.sql
+        - name: tmp
+          mountPath: /tmp
       containers:
       - name: sanplan-backend
         image: ${AWS_ACCOUNT_ID}.dkr.ecr.ap-northeast-1.amazonaws.com/${PREFIX}-sanplan-backend:latest
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
         ports:
         - containerPort: 3000
         envFrom:
@@ -95,3 +116,5 @@ spec:
       - name: seed
         configMap:
           name: sanplan-seed
+      - name: tmp
+        emptyDir: {}

@@ -16,13 +16,30 @@ spec:
         app: traefik
     spec:
       serviceAccountName: traefik
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: traefik
         image: traefik:v2.11
         args:
         - --providers.kubernetesingress=true
-        - --entrypoints.web.address=:80
+        - --entrypoints.web.address=:8000
         - --log.level=INFO
         ports:
         - name: web
-          containerPort: 80
+          containerPort: 8000
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      volumes:
+      - name: tmp
+        emptyDir: {}

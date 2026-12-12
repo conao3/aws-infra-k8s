@@ -14,12 +14,24 @@ spec:
       labels:
         app: grafana
     spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 472
+        runAsGroup: 472
+        fsGroup: 472
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: grafana
         image: grafana/grafana:12.4.2
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 3000
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         env:
         - name: GF_SECURITY_ADMIN_USER
           valueFrom:
@@ -36,7 +48,15 @@ spec:
           mountPath: /var/lib/grafana
         - name: datasources
           mountPath: /etc/grafana/provisioning/datasources
+        - name: logs
+          mountPath: /var/log/grafana
+        - name: tmp
+          mountPath: /tmp
       volumes:
+      - name: logs
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}
       - name: storage
         persistentVolumeClaim:
           claimName: grafana-storage

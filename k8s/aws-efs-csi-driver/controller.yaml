@@ -21,6 +21,13 @@ spec:
       priorityClassName: system-cluster-critical
       hostNetwork: true
       dnsPolicy: ClusterFirst
+      # The efs-plugin containers run privileged as root to mount NFS; the CSI sidecars run as root to use the
+      # root-owned plugin sockets, with no capabilities and a read-only root filesystem.
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
       tolerations:
       - key: CriticalAddonsOnly
         operator: Exists
@@ -54,6 +61,11 @@ spec:
         - --v=2
         - --feature-gates=Topology=true
         - --leader-election
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         env:
         - name: ADDRESS
           value: /var/lib/csi/sockets/pluginproxy/csi.sock

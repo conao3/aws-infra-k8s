@@ -14,14 +14,16 @@ k3s supports NetworkPolicy by default. It uses a built-in Network Policy Control
 
 ## Implemented NetworkPolicies
 
+NetworkPolicy ports are Pod (container) ports, not Service ports: app1, app2, app3 and app-admin listen on 8080 behind Services on port 80, and Traefik listens on 8000 behind NodePort 30080.
+
 ### Applications (app1, app2, app3)
 
 Each application has the same NetworkPolicy applied.
 
 **Allowed traffic:**
 - **Ingress**:
-  - From Traefik namespace (`kubernetes.io/metadata.name=traefik`) with `app=traefik` Pod on port 80
-  - From `app=prometheus` Pod in the same namespace on port 80
+  - From Traefik namespace (`kubernetes.io/metadata.name=traefik`) with `app=traefik` Pod on port 8080
+  - From `app=prometheus` Pod in the same namespace on port 8080
 - **Egress**:
   - DNS to kube-system namespace (`kubernetes.io/metadata.name=kube-system`) on port 53 (TCP/UDP)
 
@@ -32,11 +34,11 @@ Each application has the same NetworkPolicy applied.
 As an Ingress Controller, it accepts connections from external sources and routes them to applications.
 
 **Allowed traffic:**
-- **Ingress**:
-  - From all namespaces on port 80
+- **Ingress**: not restricted (the policy sets only Egress); the ALB reaches the `web` entrypoint (Pod port 8000) through NodePort 30080
 - **Egress**:
-  - To all Pods in default namespace (for routing to applications)
-  - To kube-system namespace for DNS (port 53 TCP/UDP) and Kubernetes API (port 443)
+  - To the default namespace on ports 80 (sanplan frontend), 3000 (Grafana, sanplan backend), 8080 (app1, app2, app3, app-admin), 8317 (CLIProxyAPI) and 5678 (n8n)
+  - To kube-system namespace for DNS (port 53 TCP/UDP) and port 443
+  - To the Kubernetes API Service (`10.43.0.1`) on port 443
 
 **Configuration file:** `k8s/traefik/network-policy.yaml`
 
@@ -48,10 +50,10 @@ Accesses each application, node-exporter, and kube-state-metrics for metrics col
 - **Ingress**:
   - From `app=grafana` Pod in the same namespace on port 9090
 - **Egress**:
-  - To `app=app1`, `app=app2`, `app=app3` on port 80 (application metrics collection)
-  - To `app=node-exporter` on port 9100
-  - To `app=kube-state-metrics` on port 8080
-  - To kube-system namespace for DNS (port 53 TCP/UDP), Kubernetes API (port 443), and kubelet (port 10250)
+  - To `app=app1`, `app=app2`, `app=app3`, `app=app-admin` on port 8080
+  - To `app=kube-state-metrics` in kube-system on ports 8080 and 8081
+  - To the VPC (`10.0.0.0/16`, the nodes) on port 9100 (node-exporter, on the host network) and port 10250 (kubelet `/metrics`)
+  - To kube-system namespace for DNS (port 53 TCP/UDP) and Kubernetes API (port 443)
 
 **Configuration file:** `k8s/prometheus/network-policy.yaml`
 
@@ -71,9 +73,7 @@ As a visualization tool, it retrieves data from Prometheus and accepts external 
 
 ### node-exporter
 
-Provides node metrics to Prometheus.
-
-**Allowed traffic:**
+Provides node metrics to Prometheus. It runs on the host network, so NetworkPolicy does not apply to it; Prometheus reaches it through the `10.0.0.0/16` egress rule on port 9100. The policy lists:
 - **Ingress**:
   - From `app=prometheus` Pod in the same namespace on port 9100
 
@@ -83,7 +83,7 @@ Provides node metrics to Prometheus.
 
 Provides Kubernetes resource state as metrics to Prometheus.
 
-**Allowed traffic:**
+`kube-state-metrics-policy` is created in the default namespace, while kube-state-metrics runs in kube-system, so it selects no Pod and kube-state-metrics traffic is not restricted. The policy lists:
 - **Ingress**:
   - From `app=prometheus` Pod in the same namespace on port 8080
 - **Egress**:
@@ -97,9 +97,9 @@ Provides Kubernetes resource state as metrics to Prometheus.
 [Internet/CloudFront]
     ↓
 [Traefik (traefik namespace)]
-    ↓ (port 80)
+    ↓ (port 8080)
 [app1/app2/app3 (default namespace)]
-    ↑ (port 80)
+    ↑ (port 8080)
 [Prometheus (default namespace)]
     ↓ (port 9090)
 [Grafana (default namespace)]
@@ -107,6 +107,7 @@ Provides Kubernetes resource state as metrics to Prometheus.
 [Traefik] → [External Access]
 
 [Prometheus] → [node-exporter] (port 9100)
+[Prometheus] → [kubelet] (port 10250)
 [Prometheus] → [kube-state-metrics] (port 8080)
 ```
 
@@ -118,8 +119,7 @@ NetworkPolicy blocks unnecessary traffic such as:
 - app2 → app1, app3
 - app3 → app1, app2
 - Grafana → app1/app2/app3 (direct)
-- node-exporter → all other Pods
-- kube-state-metrics → anything except Kubernetes API
+- app-admin → app1/app2/app3
 
 ## Verification
 

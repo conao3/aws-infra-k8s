@@ -25,28 +25,28 @@ spec:
           app: app1
     ports:
     - protocol: TCP
-      port: 80
+      port: 8080
   - to:
     - podSelector:
         matchLabels:
           app: app2
     ports:
     - protocol: TCP
-      port: 80
+      port: 8080
   - to:
     - podSelector:
         matchLabels:
           app: app3
     ports:
     - protocol: TCP
-      port: 80
+      port: 8080
   - to:
     - podSelector:
         matchLabels:
           app: app-admin
     ports:
     - protocol: TCP
-      port: 80
+      port: 8080
   - to:
     - namespaceSelector:
         matchLabels:
@@ -70,11 +70,11 @@ spec:
       port: 53
     - protocol: TCP
       port: 443
-    - protocol: TCP
-      port: 10250
   - to:
     - ipBlock:
         cidr: 10.0.0.0/16
     ports:
     - protocol: TCP
       port: 9100
+    - protocol: TCP
+      port: 10250

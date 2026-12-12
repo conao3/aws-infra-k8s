@@ -4,61 +4,6 @@
 
 This document describes the security measures implemented in the aws-infra-k8s project.
 
-## Security Improvements from Review
-
-### 1. Kubernetes Dashboard Permission Restriction
-
-**Issue**: Dashboard had cluster-admin permissions with write access to the entire cluster.
-
-**Improvement**: Changed ClusterRoleBinding from `cluster-admin` to `view`, restricting to read-only access.
-
-**Configuration file**: `k8s/kubernetes-dashboard/admin-user.yaml`
-
-```yaml
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: view  # Previously cluster-admin
-```
-
-### 2. Kubernetes Dashboard Authentication Hardening
-
-**Issue**: Dashboard allowed `--enable-skip-login`, bypassing token-based authentication.
-
-**Improvement**: Removed `--enable-skip-login`, requiring an explicit service account token for access.
-
-**Configuration file**: `k8s/kubernetes-dashboard/deployment-patch.yaml`
-
-### 3. Traefik Insecure API Exposure Removal
-
-**Issue**: Traefik exposed its dashboard/API through `--api.insecure=true` on a separate service port.
-
-**Improvement**: Removed the insecure API flag and the extra dashboard service port, leaving only the HTTP entrypoint used by the ALB.
-
-**Configuration files**:
-- `k8s/traefik/deployment.yaml`
-- `k8s/traefik/service.yaml`
-
-### 4. NetworkPolicy Implementation
-
-**Issue**: No communication restrictions between Pods; all Pods could communicate with each other.
-
-**Improvement**: Implemented NetworkPolicy for all applications and services, allowing only minimum necessary communication.
-
-See [011-network-policy.md](./011-network-policy.md) for details.
-
-### 5. EFS IAM Permission Restriction
-
-**Issue**: EFS CSI Driver IAM permissions had Resource set to `"*"`.
-
-**Improvement**: Restricted Resource to a specific EFS ARN, allowing access only to the designated EFS filesystem.
-
-**Configuration file**: `src/conao3/aws_infra_k8s/cluster.clj`
-
-```clojure
-:Resource {"Fn::Sub" "arn:aws:elasticfilesystem:${AWS::Region}:${AWS::AccountId}:file-system/${EfsFileSystemId}"}
-```
-
 ## Implemented Security Measures
 
 ### Network Security
@@ -111,13 +56,36 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 ### Kubernetes Security
 
 #### RBAC
-- **Dashboard**: view role only (read-only)
-- **Prometheus**: cluster metrics read permission
+- **Dashboard**: `dashboard-admin` is bound to the `view` ClusterRole (read-only, `k8s/kubernetes-dashboard/admin-user.yaml`), and the dashboard runs without `--enable-skip-login`, so a service account token is required
+- **Prometheus**: `get`/`list`/`watch` on nodes, services, endpoints and pods, and `get` on `nodes/metrics`, which is what the kubelet checks for `https://<node>:10250/metrics` (the `kubernetes-nodes` job). No `nodes/proxy`
 - **EFS CSI Driver**: minimum necessary storage operations
-- **kube-state-metrics**: Kubernetes resource read permission
+- **kube-state-metrics**: `list`/`watch` on the resources in its ClusterRole, which does not include Secrets; `--resources` names exactly those resources
+- **Traefik**: reads Services, Endpoints, EndpointSlices, Ingresses, IngressClasses and Secrets (its Kubernetes Ingress provider watches Secrets for Ingress TLS) and updates Ingress status. The insecure API (`--api.insecure`) is off and the Service exposes only the `web` entrypoint
+
+#### Pod Security
+Every workload sets a pod and container `securityContext` (`k8s/*/`):
+
+| Workload | User | Root filesystem | Other |
+|---|---|---|---|
+| app1, app2, app3 (`nginx:1.28.3-alpine`) | 101 | read-only; `emptyDir` on `/var/cache/nginx` and `/run` | listens on 8080 |
+| app-admin (`docker/app-admin`, `nginxinc/nginx-unprivileged`) | 101 (image `USER 101:101`) | read-only; `emptyDir` on `/tmp` | nginx on 8080, JWT validator on 127.0.0.1:8081 |
+| Traefik | 65532 | read-only; `emptyDir` on `/tmp` | `web` entrypoint on 8000 |
+| Prometheus | 65534 | read-only; TSDB on its `emptyDir` | |
+| Grafana | 472 | read-only; `emptyDir` on `/var/log/grafana` and `/tmp` | data on its PVC |
+| node-exporter | 65534 | read-only | `hostNetwork`, `hostPID`, host `/`, `/proc`, `/sys` read-only |
+| kube-state-metrics | 65534 | read-only | |
+| kubernetes-dashboard, dashboard-metrics-scraper | 1001 | read-only | |
+| n8n | 1000 | read-only; `emptyDir` on `/home/node/.cache` and `/tmp` | data on EFS |
+| sanplan backend and its `migrate` init container | 65532 | read-only; `emptyDir` on `/tmp` | |
+| sanplan backend-bun | 1000 | read-only; `emptyDir` on `/tmp` | |
+| sanplan frontend | 101 | read-only; `emptyDir` on `/var/cache/nginx` and `/run` | the image's nginx listens on 80, so the pod sets the namespaced sysctl `net.ipv4.ip_unprivileged_port_start=0` |
+| EFS CSI sidecars (`csi-provisioner`, `csi-driver-registrar`, `liveness-probe`) | 0 | read-only | use the root-owned plugin sockets |
+| EFS CSI `efs-plugin` (controller and node) | 0, privileged | writable | mounts NFS; `hostNetwork` |
+
+Apart from the privileged `efs-plugin`, every container has `allowPrivilegeEscalation: false` and drops all Linux capabilities; every pod uses the `RuntimeDefault` seccomp profile, and every pod that does not need root sets `runAsNonRoot: true`.
 
 #### NetworkPolicy
-- **Pod-to-pod communication restriction**: Allow only necessary traffic
+- **Pod-to-pod communication restriction**: Allow only necessary traffic (every application and monitoring component has one)
 - **Details**: [011-network-policy.md](./011-network-policy.md)
 
 #### Service Account
@@ -135,7 +103,7 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 ### Storage Security
 
 #### EFS
-- **Encryption**: Encryption at rest with the AWS managed key `aws/elasticfilesystem`. EFS encrypts at rest only with a KMS key, and the file system holds the Grafana and n8n data (the Aurora cluster of the optional `rds` stack likewise sets `StorageEncrypted`, with `aws/rds`). EFS makes the KMS requests itself for its data keys; no IAM policy here has a `kms:` action
+- **Encryption**: Encryption at rest with the AWS managed key `aws/elasticfilesystem`. EFS encrypts at rest only with a KMS key, and the file system holds the n8n data (the Aurora cluster of the optional `rds` stack likewise sets `StorageEncrypted`, with `aws/rds`). EFS makes the KMS requests itself for its data keys; no IAM policy here has a `kms:` action
 - **Access control**: IAM role-based access control
 - **Mount targets**: Private subnets only
 

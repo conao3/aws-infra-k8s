@@ -17,11 +17,21 @@ spec:
         app: n8n
     spec:
       securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
         fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - name: n8n
         image: n8nio/n8n:2.19.5
         imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: [ALL]
         ports:
         - name: http
           containerPort: 5678
@@ -92,6 +102,10 @@ spec:
         volumeMounts:
         - name: data
           mountPath: /home/node/.n8n
+        - name: cache
+          mountPath: /home/node/.cache
+        - name: tmp
+          mountPath: /tmp
         readinessProbe:
           httpGet:
             path: /healthz
@@ -110,3 +124,7 @@ spec:
       - name: data
         persistentVolumeClaim:
           claimName: n8n-data
+      - name: cache
+        emptyDir: {}
+      - name: tmp
+        emptyDir: {}

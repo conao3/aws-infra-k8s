@@ -1,72 +1,65 @@
 # Findings that `trivy fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL` reports and that are accepted.
-# Every entry is scoped to the paths it covers; anything else still fails CI.
+# Every entry is scoped to the files it covers; anything else still fails CI.
 misconfigurations:
-  # --- san* CloudFormation templates generated into target/ (clojure -M:test, clojure -M:write-templates) ---
+  # --- san* CloudFormation templates generated into target/cfn-check/ (clojure -M:write-templates) ---
   - id: AWS-0096
-    paths: ["target/**"]
+    paths: ["target/cfn-check/san*.json"]
     statement: >-
-      SQS server-side encryption is off on purpose on every san* queue and DLQ (SqsManagedSseEnabled false, enforced by
-      policy_test.clj): the queues hold transient job and billing events, queue policies require TLS, and SSE-KMS bills
-      KMS requests (docs/012-security.md).
+      Server-side encryption is off on every san* queue and DLQ (SqsManagedSseEnabled false, enforced by
+      policy_test.clj): they carry transient job and billing events only and their queue policies require TLS
+      (docs/012-security.md). The check passes only with SSE-KMS, which bills KMS requests.
   - id: AWS-0132
-    paths: ["target/**"]
+    paths: ["target/cfn-check/san*.json"]
     statement: >-
-      Buckets use SSE-S3 (AES256). A customer managed KMS key bills per key and per request, which the san* stacks avoid
-      (zero KMS usage).
+      Buckets use SSE-S3 (AES256). A customer managed KMS key bills per key and per request, which the san* stacks
+      avoid.
   - id: AWS-0095
-    paths: ["target/**"]
+    paths: ["target/cfn-check/sanchoris*.json", "target/cfn-check/sanrecap*.json"]
     statement: >-
-      SNS topics (sanchoris AlarmTopic, sanrecap JobsTopic) carry alarm and job notifications without secrets; SSE-KMS
-      would bill KMS requests.
+      SNS encrypts at rest only with KMS, which bills requests. The topics (sanchoris AlarmTopic, sanrecap JobsTopic)
+      carry alarm and job notifications without secrets.
   - id: AWS-0104
-    paths: ["target/**"]
+    paths: ["target/cfn-check/sanchoris*.json"]
     statement: >-
-      sanchoris Workspace tasks need outbound HTTPS to GitHub, package registries and model APIs; they have no inbound
-      rule and do not talk to each other (docs/014-sanchoris.md).
+      sanchoris Workspace tasks need outbound HTTPS to GitHub, package registries and model APIs; their security group
+      has no inbound rule, so Workspaces do not reach each other (docs/014-sanchoris.md).
   - id: AWS-0031
-    paths: ["target/**"]
+    paths: ["target/cfn-check/sanchoris*.json"]
     statement: >-
-      The sanchoris workspace repository moves its latest* / runtime-latest* tags on every build by design; release
-      images are referenced by their own tags.
+      The deploy flow of the sanchoris Workspace repository pushes new images under the moving tags latest-<arch> and
+      runtime-latest-<arch>, which RunTask resolves at each Workspace start (docs/014-sanchoris.md). The check also
+      fails IMMUTABLE_WITH_EXCLUSION.
   - id: AWS-0035
-    paths: ["target/**"]
+    paths: ["target/cfn-check/sanchoris*.json"]
     statement: >-
-      False positive: the sanchoris Workspace task volumes are ephemeral task storage (name only), not EFS, so there is
-      no in-transit encryption setting.
+      False positive: the Workspace task definitions' volumes carry only a name (task storage), not an
+      EFSVolumeConfiguration, so there is no transit encryption to set.
   - id: AWS-0112
-    paths: ["target/**"]
+    paths: ["target/cfn-check/sanrecap*.json"]
     statement: >-
-      False positive: the sanrecap AWS::Serverless::Api has no Domain; its custom domain is a separate resource with
-      SecurityPolicy TLS_1_2.
+      False positive: the sanrecap AWS::Serverless::Api has no Domain; its custom domain is the separate
+      AWS::ApiGateway::DomainName ApiDomain with SecurityPolicy TLS_1_2.
 
-  # --- k3s manifests and the app-admin image (existing cluster workloads, outside the san* serverless stacks) ---
+  # --- k3s manifests: the node agents that need the host, and traefik's RBAC ---
   - id: KSV-0009
-    paths: ["k8s/**"]
-    statement: efs-csi-driver and node-exporter need the host network.
+    paths: ["k8s/node-exporter/daemonset.yaml", "k8s/aws-efs-csi-driver/node.yaml", "k8s/aws-efs-csi-driver/controller.yaml"]
+    statement: >-
+      node-exporter reports the node's network stack and serves 9100 on the node; the EFS CSI node plugin mounts NFS
+      for the kubelet; the EFS CSI controller reaches the instance metadata service for the node role's credentials.
   - id: KSV-0010
-    paths: ["k8s/**"]
-    statement: node-exporter needs the host PID namespace.
-  - id: KSV-0017
-    paths: ["k8s/**"]
-    statement: The EFS CSI driver plugin must run privileged to mount volumes.
-  - id: KSV-0024
-    paths: ["k8s/**"]
-    statement: node-exporter exposes its host port for Prometheus.
+    paths: ["k8s/node-exporter/daemonset.yaml"]
+    statement: node-exporter runs in the host PID namespace, as the upstream node-exporter manifests do.
   - id: KSV-0121
-    paths: ["k8s/**"]
-    statement: node-exporter mounts /, /proc and /sys to read host metrics.
-  - id: KSV-0041
-    paths: ["k8s/**"]
-    statement: The traefik and kube-state-metrics ClusterRoles cover Secrets (TLS certificates; Secret metrics).
-  - id: KSV-0047
-    paths: ["k8s/**"]
-    statement: Prometheus scrapes node and kubelet metrics through nodes/proxy.
+    paths: ["k8s/node-exporter/daemonset.yaml"]
+    statement: node-exporter mounts the host's /, /proc and /sys read-only to read host metrics.
+  - id: KSV-0017
+    paths: ["k8s/aws-efs-csi-driver/node.yaml", "k8s/aws-efs-csi-driver/controller.yaml"]
+    statement: The efs-plugin containers run privileged to mount NFS file systems, as the upstream driver does.
   - id: KSV-0014
-    paths: ["k8s/**"]
-    statement: Existing workloads write to their root filesystem; read-only roots are a separate hardening change.
-  - id: KSV-0118
-    paths: ["k8s/**"]
-    statement: Existing workloads use the default security context; pod security settings are a separate hardening change.
-  - id: DS-0002
-    paths: ["docker/app-admin/Dockerfile"]
-    statement: The app-admin image runs as root; a non-root user is a separate hardening change.
+    paths: ["k8s/aws-efs-csi-driver/node.yaml", "k8s/aws-efs-csi-driver/controller.yaml"]
+    statement: >-
+      The privileged efs-plugin containers write the efs-utils configuration and logs into their own filesystem; their
+      CSI sidecars have a read-only root filesystem.
+  - id: KSV-0041
+    paths: ["k8s/traefik/rbac.yaml"]
+    statement: The Traefik v2 Kubernetes Ingress provider watches Secrets for Ingress TLS certificates.
