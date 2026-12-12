@@ -1055,19 +1055,19 @@
     (when (str/starts-with? arn "arn:") arn)))
 
 (defn- secret-values
-  "SSM パラメータ `/<prefix>/sanchoris/*` の値を読む。無ければ名前を挙げて止める。"
+  "String の SSM パラメータ `/<prefix>/sanchoris/*` の値を読む。無いか SecureString なら名前を挙げて止める。"
   [prefix stripe?]
   (let [names (into {} (for [[env-name ssm-name] (deployment-secrets stripe?)]
                          [(format "/%s/sanchoris/%s" prefix ssm-name) env-name]))
-        found (into {}
-                    (for [batch (partition-all 10 (keys names))
-                          {:keys [Name Value]} (-> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters"
-                                                          "--region" "ap-northeast-1" "--with-decryption"
-                                                          "--output" "json" "--names" batch)
-                                                   :out
-                                                   (json/parse-string true)
-                                                   :Parameters)]
-                      [Name Value]))
+        parameters (vec (for [batch (partition-all 10 (keys names))
+                              parameter (-> (apply c.util/eshell {:out :string} "aws" "ssm" "get-parameters"
+                                                   "--region" "ap-northeast-1" "--output" "json" "--names" batch)
+                                            :out
+                                            (json/parse-string true)
+                                            :Parameters)]
+                          parameter))
+        _ (c.util/ensure-no-secure-strings parameters)
+        found (into {} (map (juxt :Name :Value)) parameters)
         missing (filter #(str/blank? (found %)) (keys names))
         values (update-keys found names)]
     (when (seq missing)

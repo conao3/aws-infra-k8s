@@ -90,9 +90,9 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 ```
 
 #### EBS Volumes
-- **Encryption**: Encrypted by default (AWS account setting)
+- **Encryption**: None. The launch template does not set `Encrypted`, and EBS encryption by default is off in the dev and prd accounts
 - **Delete on termination**: EBS automatically deleted with instance
-- **Minimum size**: 10GB (minimized according to usage)
+- **Size**: 30 GiB gp3
 
 ### IAM Security
 
@@ -104,6 +104,9 @@ See [011-network-policy.md](./011-network-policy.md) for details.
   - AmazonEC2ContainerRegistryReadOnly (container images)
 - **Custom policies**:
   - EFS CSI Driver (access only to specific EFS)
+  - `ssm:PutParameter` on `<prefix>-kubeconfig`, a Standard `String` parameter that `k3s-publish-kubeconfig` writes (see [004-nixos-ami.md](./004-nixos-ami.md#kubeconfig-parameter))
+  - sanplan billing queue (`sqs:ReceiveMessage`, `DeleteMessage`, `GetQueueAttributes` on `<prefix>-sanplan-billing`)
+- **No KMS for SSM**: no SSM parameter is a `SecureString`, no script or deploy step reads SSM with decryption, and no IAM policy has a `kms:` action. `deploy` refuses a `SecureString` under `/<prefix>/<module>/`. `test/conao3/aws_infra_k8s/policy_test.clj` checks the san* templates, the `cluster`, `cli-proxy-api-resources` and `sanplan-resources` templates, the NixOS configuration and every script, manifest and workflow
 
 ### Kubernetes Security
 
@@ -132,7 +135,7 @@ See [011-network-policy.md](./011-network-policy.md) for details.
 ### Storage Security
 
 #### EFS
-- **Encryption**: Encryption at rest
+- **Encryption**: Encryption at rest with the AWS managed key `aws/elasticfilesystem`. EFS encrypts at rest only with a KMS key, and the file system holds the Grafana and n8n data (the Aurora cluster of the optional `rds` stack likewise sets `StorageEncrypted`, with `aws/rds`). EFS makes the KMS requests itself for its data keys; no IAM policy here has a `kms:` action
 - **Access control**: IAM role-based access control
 - **Mount targets**: Private subnets only
 

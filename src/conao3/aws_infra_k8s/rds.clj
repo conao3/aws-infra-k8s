@@ -42,6 +42,7 @@
     :DBSubnetGroupName {:Ref :DBSubnetGroup}
     :VpcSecurityGroupIds [{:Ref :SecurityGroupRds}]
     :DBClusterParameterGroupName {:Ref :DBClusterParameterGroup}
+    ;; Aurora は KMS の鍵でしか保存時暗号化できない。AWS 管理キー (aws/rds) で暗号化する。
     :StorageEncrypted true
     :BackupRetentionPeriod 7
     :PreferredBackupWindow "03:00-04:00"

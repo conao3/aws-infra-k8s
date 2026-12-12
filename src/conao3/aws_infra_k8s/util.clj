@@ -15,15 +15,26 @@
       (apply eprintln args)))
   (apply process/shell args))
 
+(defn ensure-no-secure-strings
+  "parameters (`aws ssm get-parameters*` の `Parameters`) に SecureString があれば名前を挙げて止める
+   (SecureString は読むたびに KMS の復号が課金される。パラメータはすべて Standard の `String`)。"
+  [parameters]
+  (let [secure (map :Name (filter #(= "SecureString" (:Type %)) parameters))]
+    (when (seq secure)
+      (throw (ex-info (str "the SSM parameters must be String (not SecureString, which bills KMS): " (str/join " " secure))
+                      {:secure-strings secure})))))
+
 (defn ensure-trimmed-ssm-values
-  "SSM パラメータ `<path>` 配下の値が前後に空白を持たないことを確かめる。PEM の鍵 (`-----END ...-----` で終わる値) は除く。
-   あれば名前を挙げて止める。"
+  "SSM パラメータ `<path>` 配下がすべて String で、値が前後に空白を持たないことを確かめる。PEM の鍵 (`-----END ...-----`
+   で終わる値) は除く。あれば名前を挙げて止める。"
   [path]
-  (let [untrimmed (->> (-> (eshell {:out :string} "aws" "ssm" "get-parameters-by-path" "--region" "ap-northeast-1"
-                                   "--path" path "--recursive" "--with-decryption" "--output" "json")
-                           :out
-                           (json/parse-string true)
-                           :Parameters)
+  (let [parameters (-> (eshell {:out :string} "aws" "ssm" "get-parameters-by-path" "--region" "ap-northeast-1"
+                               "--path" path "--recursive" "--output" "json")
+                       :out
+                       (json/parse-string true)
+                       :Parameters)
+        _ (ensure-no-secure-strings parameters)
+        untrimmed (->> parameters
                        (remove #(re-find #"-----END [A-Z ]+-----\s*$" (:Value %)))
                        (remove #(= (:Value %) (str/trim (:Value %))))
                        (map :Name))]

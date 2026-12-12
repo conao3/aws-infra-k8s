@@ -44,6 +44,8 @@
     };
   };
 
+  # Writes the Standard `String` parameter `<prefix>-kubeconfig` (no KMS key, so writing and reading it make no KMS
+  # request). The CodeBuild deploy projects of cli-proxy-api-resources and sanplan-resources read it.
   systemd.services.k3s-publish-kubeconfig = {
     description = "Publish k3s kubeconfig to SSM Parameter Store";
     after = ["network-online.target" "fix-metadata-route.service" "k3s.service"];
@@ -66,7 +68,8 @@
         ${pkgs.awscli2}/bin/aws ssm put-parameter \
           --name "$prefix-kubeconfig" \
           --region "ap-northeast-1" \
-          --type "SecureString" \
+          --type "String" \
+          --tier "Standard" \
           --value "$kubeconfig" \
           --overwrite
       '';

@@ -18,6 +18,8 @@ nixos/
 - k3s service configuration
 - NFS support for EFS
 - EC2 metadata service route fix
+- ECR credential refresh for k3s (`k3s-ecr-login`, every 10 hours)
+- kubeconfig publishing (`k3s-publish-kubeconfig`, every 10 minutes)
 - Firewall rules
 
 **hosts/ec2-image.nix**: EC2-specific configuration
@@ -46,6 +48,10 @@ services.k3s = {
   ];
 };
 ```
+
+### kubeconfig Parameter
+
+`k3s-publish-kubeconfig` writes `/etc/rancher/k3s/k3s.yaml`, with the server address set to the node's private IP, to the SSM parameter `<prefix>-kubeconfig` in ap-northeast-1 every 10 minutes. The parameter is a Standard-tier `String`: there is no KMS key, so neither the write nor a read makes a KMS request, and a Standard parameter has no storage or API charge. The cluster role (`<prefix>-cluster`) has `ssm:PutParameter` on the parameter; the CodeBuild deploy projects of `cli-proxy-api-resources` and `sanplan-resources` have `ssm:GetParameter` on it and write the value to `~/.kube/config`. The value holds the cluster's admin client certificate and key, so read access to it is admin access to the cluster: keep `ssm:GetParameter*` on `<prefix>-kubeconfig` with those roles and the account's administrators (`AmazonSSMManagedInstanceCore`, which the cluster role also has, allows `ssm:GetParameter` on every parameter).
 
 ### Why Disable Built-in Components?
 

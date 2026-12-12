@@ -51,9 +51,7 @@
       {:Version "2012-10-17"
        :Statement
        [{:Effect "Allow"
-         :Action
-         ["ssm:GetParameter"
-          "ssm:PutParameter"]
+         :Action ["ssm:PutParameter"]
          :Resource {"Fn::Sub" "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}-kubeconfig"}}]}}]}})
 
 (defn resource-instance-profile []

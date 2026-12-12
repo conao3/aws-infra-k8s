@@ -22,6 +22,8 @@
       {:AvailabilityZoneName "ap-northeast-1a"
        :PerformanceMode "generalPurpose"
        :ThroughputMode "bursting"
+       ;; EFS は KMS の鍵でしか保存時暗号化できない。Grafana と n8n のデータを置くので AWS 管理キー
+       ;; (aws/elasticfilesystem) で暗号化する。KMS の要求は EFS 自身が出し、IAM に kms: の権限は要らない。
        :Encrypted true
        :FileSystemTags
        [{:Key "Name"

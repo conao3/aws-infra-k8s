@@ -1,11 +1,14 @@
 (ns conao3.aws-infra-k8s.policy-test
-  "Cost and secret-handling guards over every generated san* template (cognito and the product stacks).
+  "Cost and secret-handling guards over every generated san* template (cognito and the product stacks), the k3s cluster
+   stacks that write and read the kubeconfig parameter, and the scripts and NixOS configuration in this repository.
    Templates are generated offline; any external command fails the test."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is run-tests testing]]
+   [conao3.aws-infra-k8s.cli-proxy-api-resources :as cli-proxy-api-resources]
+   [conao3.aws-infra-k8s.cluster :as cluster]
    [conao3.aws-infra-k8s.cognito :as cognito]
    [conao3.aws-infra-k8s.sanchoris :as sanchoris]
    [conao3.aws-infra-k8s.sanfreceipt :as sanfreceipt]
@@ -14,6 +17,7 @@
    [conao3.aws-infra-k8s.sanlang :as sanlang]
    [conao3.aws-infra-k8s.sanmemory :as sanmemory]
    [conao3.aws-infra-k8s.sanpdf :as sanpdf]
+   [conao3.aws-infra-k8s.sanplan-resources :as sanplan-resources]
    [conao3.aws-infra-k8s.sanrecap :as sanrecap]
    [conao3.aws-infra-k8s.util :as util]))
 
@@ -206,6 +210,67 @@
   (testing "a SecureString (KMS-billed) parameter is refused"
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be a String"
                           (deploy-cognito-with-ssm-type "SecureString")))))
+
+(deftest deploy-time-ssm-reads-refuse-secure-strings
+  (with-redefs [util/eshell (fn [& _]
+                              {:out (json/generate-string
+                                     {:Parameters [{:Name "/dev-k8s/sanrecap/a" :Type "String" :Value "x"}
+                                                   {:Name "/dev-k8s/sanrecap/b" :Type "SecureString" :Value "AQICAH..."}]})})]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must be String.*/dev-k8s/sanrecap/b"
+                          (util/ensure-trimmed-ssm-values "/dev-k8s/sanrecap/")))))
+
+;; The k3s cluster writes the kubeconfig to `<prefix>-kubeconfig` (nixos/nixos-configuration.nix, k3s-publish-kubeconfig);
+;; the CodeBuild deploy projects of cli-proxy-api-resources and sanplan-resources read it.
+(defn- kubeconfig-templates []
+  (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
+    {"cluster" (cluster/cfn {:env "dev" :prefix "dev-k8s"})
+     "cli-proxy-api-resources" (cli-proxy-api-resources/cfn {:env "dev" :prefix "dev-k8s"})
+     "sanplan-resources" (sanplan-resources/cfn {:env "dev" :prefix "dev-k8s"})}))
+
+(defn- kubeconfig-statements [template]
+  (filter (fn [statement]
+            (some #(str/includes? (json/generate-string %) "${Prefix}-kubeconfig")
+                  (let [resource (:Resource statement)] (if (sequential? resource) resource [resource]))))
+          (policy-statements template)))
+
+(deftest kubeconfig-parameter-needs-no-kms
+  (doseq [[module template] (kubeconfig-templates)]
+    (testing module
+      (is (seq (kubeconfig-statements template)) "the check sees the kubeconfig statement")
+      (is (not (re-find #"(?i)\"kms:" (json/generate-string template))))))
+  (testing "the cluster role only writes the parameter; the CodeBuild deploy roles only read it"
+    (let [templates (kubeconfig-templates)]
+      (is (= [["ssm:PutParameter"]] (map actions (kubeconfig-statements (templates "cluster")))))
+      (doseq [module ["cli-proxy-api-resources" "sanplan-resources"]]
+        (is (= [["ssm:GetParameter"]] (map actions (kubeconfig-statements (templates module)))) module)))))
+
+(deftest k3s-publishes-the-kubeconfig-as-a-string-parameter
+  (let [nix (slurp "nixos/nixos-configuration.nix")
+        publish (second (re-find #"(?s)k3s-publish-kubeconfig\" ''(.*?)'';" nix))]
+    (is (some? publish))
+    (is (str/includes? publish "--type \"String\""))
+    (is (str/includes? publish "--tier \"Standard\""))))
+
+(def ^:private source-roots
+  "Every file that runs outside the san* templates: deploy code, scripts, NixOS, Lambda, manifests, images, workflows."
+  ["src" "bin" "nixos" "lambda" "k8s" "docker" ".github" "buildspec-ami.yml" "Makefile" "flake.nix"])
+
+(defn- source-files []
+  (for [root source-roots
+        file (if (fs/directory? root) (fs/glob root "**" {:hidden true}) [(fs/path root)])
+        :when (fs/regular-file? file)]
+    file))
+
+(deftest no-kms-in-scripts-and-configuration
+  (testing "no SSM read asks for decryption and nothing resolves a SecureString"
+    (doseq [file (source-files)
+            :let [text (slurp (fs/file file))]]
+      (is (not (re-find #"--with-decryption|WithDecryption|resolve:ssm-secure" text)) (str file))))
+  (testing "outside the deploy code (which names SecureString only to refuse it), no SecureString and no kms: action"
+    (doseq [file (source-files)
+            :when (not (str/starts-with? (str file) "src"))
+            :let [text (slurp (fs/file file))]]
+      (is (not (re-find #"SecureString|(?i)\bkms:" text)) (str file)))))
 
 (defn -main [& _]
   (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.policy-test)]
