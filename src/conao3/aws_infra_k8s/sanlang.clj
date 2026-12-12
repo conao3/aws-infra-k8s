@@ -63,6 +63,14 @@
 (defn- allow [actions resource-id]
   {:Effect "Allow" :Action actions :Resource (get-att resource-id :Arn)})
 
+(def customers-index
+  "Sparse GSI of the users table: rows with a Stripe customer carry `customerIndex` = `C`."
+  "customers")
+
+(defn- allow-index [actions resource-id index]
+  {:Effect "Allow" :Action actions
+   :Resource {"Fn::Join" ["/" [(get-att resource-id :Arn) "index" index]]}})
+
 (defn- role [log-id statements]
   {:Type "AWS::IAM::Role"
    :Properties
@@ -74,21 +82,33 @@
                 {:Version "2012-10-17"
                  :Statement (into [(allow ["logs:CreateLogStream" "logs:PutLogEvents"] log-id)] statements)}}]}})
 
-(defn- table [suffix keys]
-  {:Type "AWS::DynamoDB::Table"
-   :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
-   :Properties {:TableName (named suffix) :BillingMode "PAY_PER_REQUEST"
-                :AttributeDefinitions (mapv (fn [[attr]] {:AttributeName attr :AttributeType "S"}) keys)
-                :KeySchema (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys)
-                :DeletionProtectionEnabled true
-                :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}})
+(defn- key-schema [keys]
+  (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys))
+
+(defn- table
+  ([suffix keys] (table suffix keys nil))
+  ([suffix keys indexes]
+   {:Type "AWS::DynamoDB::Table"
+    :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
+    :Properties (cond-> {:TableName (named suffix) :BillingMode "PAY_PER_REQUEST"
+                         :AttributeDefinitions (->> (into keys (mapcat :keys indexes))
+                                                    (map first) distinct
+                                                    (mapv (fn [attr] {:AttributeName attr :AttributeType "S"})))
+                         :KeySchema (key-schema keys)
+                         :DeletionProtectionEnabled true
+                         :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}
+                  (seq indexes)
+                  (assoc :GlobalSecondaryIndexes
+                         (mapv (fn [{:keys [name keys]}]
+                                 {:IndexName name :KeySchema (key-schema keys) :Projection {:ProjectionType "KEYS_ONLY"}})
+                               indexes)))}))
 
 ;; SSM parameters under /<prefix>/sanlang/<name>, all Standard String (no KMS). [ssm-name env-var #{functions}]
 ;; For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the value at cold
 ;; start; the others are resolved into `<env-var>` by a dynamic reference.
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
-   ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
+   ["stripe-price-pro" "STRIPE_PRICES_PRO" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
 
@@ -221,7 +241,8 @@
                                             :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
                              :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}}
    :BillingRole (role :BillingLogGroup
-                      (into [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
+                      (into [(allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
+                             (allow-index ["dynamodb:Query"] :UsersTable customers-index)
                              (allow ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)]
                             (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
@@ -263,11 +284,12 @@
       (merge
        api
        {:UsageTable (table "usage" [["userId" "HASH"] ["period" "RANGE"]])
-        :UsersTable (table "users" [["userId" "HASH"]])
+        :UsersTable (table "users" [["userId" "HASH"]]
+                           [{:name customers-index :keys [["customerIndex" "HASH"] ["stripeCustomerId" "RANGE"]]}])
         :TranslateLogGroup (log-group "translate")
         :ApiLogGroup (log-group "api")
-        :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:UpdateItem"] :UsageTable)
-                                                 (allow ["dynamodb:GetItem"] :UsersTable)])
+        :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
+                                                 (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)])
         :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem"] :UsageTable)
                                            (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)]
                                           (when stripe? (secret-statements :api))))

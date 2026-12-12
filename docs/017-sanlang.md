@@ -16,7 +16,7 @@ Web (Device by default; optional Server, Cognito ID token)
       GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal,
       OPTIONS on all five routes → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
-  → DynamoDB users: userId (S)
+  → DynamoDB users: userId (S), sparse GSI customers: customerIndex (S) + stripeCustomerId (S), KEYS_ONLY
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
@@ -63,9 +63,9 @@ item actions on these exact tables and queue:
 
 | Function | Permissions |
 |---|---|
-| `translate` | `dynamodb:UpdateItem` on usage; `dynamodb:GetItem` on users |
+| `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
 | `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
-| `billing` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` on the billing queue; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` on the billing queue; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 
 No role has a `kms:` permission.
 
@@ -148,7 +148,7 @@ from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
 `TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
 prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,
-`STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
+`STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
 `STRIPE_SECRET_KEY_SSM_PARAM` is unset and the app disables billing.
 Translate additionally receives the production container paths:
 `LLAMA_SERVER=/opt/bin/llama-server`, `LLAMA_PORT=8081`,
@@ -185,7 +185,7 @@ the functions on the next `deploy sanlang`.
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
 | `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
-| `stripe-price-pro` | Price ID of `Sanlang Pro` (monthly, lookup key `sanlang_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
+| `stripe-price-pro` | Price ID of `Sanlang Pro` (monthly, lookup key `sanlang_pro_monthly`) | `STRIPE_PRICES_PRO` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the Pro price | `STRIPE_PORTAL_CONFIG` | api |
 | `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
 
@@ -210,7 +210,7 @@ cancels duplicate or unsupported trial subscriptions in Stripe, applies each
 message and deletes it. A message body is the EventBridge envelope of one
 Stripe event (`detail` is the Stripe event object). A message it cannot apply
 (unknown price or payment method not yet attached) must not be deleted, so that it moves to the DLQ after 5 receives. Billing
-receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICE_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
+receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
 On the Stripe side (test mode on dev, live mode on prd):
