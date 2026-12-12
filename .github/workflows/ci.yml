@@ -10,6 +10,15 @@ permissions:
   contents: read
 
 jobs:
+  # .github/workflows/actions.lock matches every `uses:` and each locked tag still resolves to its locked commit.
+  actions-lock:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/gh-actions-lock@verify/v0.5.1
+
   check:
     runs-on: ubuntu-latest
     steps:
