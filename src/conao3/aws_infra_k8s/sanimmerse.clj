@@ -547,7 +547,7 @@
                                (format "%s=\"%s\"" (name k) v)))
                         (str/join " ")))))
 
-(def agent-files ["sanimmerse-linux-x64" "sanimmerse-macos-arm64" "sanimmerse-windows-x64.exe"])
+(def agent-files ["sanimmerse-linux-x64"])
 (def agent-upload-subject (sub "repo:sancode-org@248270855/sanimmerse@1442783865:environment:${Env}"))
 
 (defn agent-upload-cfn [_param]
