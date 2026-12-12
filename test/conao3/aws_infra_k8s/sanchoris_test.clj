@@ -1,5 +1,6 @@
 (ns conao3.aws-infra-k8s.sanchoris-test
   (:require
+   [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [conao3.aws-infra-k8s.policy-test :as policy]
    [conao3.aws-infra-k8s.sanchoris :as sanchoris]
@@ -79,18 +80,10 @@
     (is (= {:ThrottlingRateLimit 10 :ThrottlingBurstLimit 20} (get-in stage [:Properties :RouteSettings "$connect"])))
     (is (contains? (:Resources (template)) (keyword (first (:DependsOn stage)))))))
 
-(deftest alarms-cover-the-dlqs-the-functions-and-the-stream
-  (let [resources (:Resources (template))
-        alarms (into {} (filter #(= "AWS::CloudWatch::Alarm" (:Type (val %)))) resources)]
-    (is (= #{:WorkDlqAlarm :DispatcherDlqAlarm :DispatcherIteratorAgeAlarm
-             :ApiErrorsAlarm :ApiThrottlesAlarm :WorkerErrorsAlarm :WorkerThrottlesAlarm
-             :DispatcherErrorsAlarm :DispatcherThrottlesAlarm}
-           (set (keys alarms))))
-    (doseq [[_ {p :Properties}] alarms]
-      (is (= [{:Ref :AlarmTopic}] (:AlarmActions p)))
-      (is (= "notBreaching" (:TreatMissingData p))))
-    (is (= 300000 (get-in alarms [:DispatcherIteratorAgeAlarm :Properties :Threshold])))
-    (is (= "UseAlarmEmail" (get-in resources [:AlarmSubscription :Condition])))
+(deftest no-monitoring-resources
+  (let [types (set (map :Type (vals (:Resources (template)))))]
+    (is (not (contains? types "AWS::CloudWatch::Alarm")))
+    (is (not-any? #(str/starts-with? % "AWS::SNS::") types))
     (is (= "alerm+sanchoris@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
 
 (deftest the-budget-follows-the-cost-tag

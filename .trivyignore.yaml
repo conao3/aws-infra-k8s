@@ -14,10 +14,10 @@ misconfigurations:
       Buckets use SSE-S3 (AES256). A customer managed KMS key bills per key and per request, which the san* stacks
       avoid.
   - id: AWS-0095
-    paths: ["target/cfn-check/sanchoris*.json", "target/cfn-check/sanrecap*.json"]
+    paths: ["target/cfn-check/sanrecap*.json"]
     statement: >-
-      SNS encrypts at rest only with KMS, which bills requests. The topics (sanchoris AlarmTopic, sanrecap JobsTopic)
-      carry alarm and job notifications without secrets.
+      SNS encrypts at rest only with KMS, which bills requests. The topic (sanrecap JobsTopic) carries job
+      notifications without secrets.
   - id: AWS-0104
     paths: ["target/cfn-check/sanchoris*.json"]
     statement: >-

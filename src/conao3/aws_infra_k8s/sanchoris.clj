@@ -847,55 +847,6 @@
     :ApiId {:Ref api}
     :Stage stage}})
 
-;; --- アラーム (SNS のメールへ) ---
-;; DLQ に 1 件でも入るか、関数の Errors か Throttles が 1 件でも出るか、stream の処理が 5 分以上遅れたら知らせる。
-;; 値の無い時間 (アイドルのキュー、呼ばれない関数) は正常として扱う
-
-(def stream-iterator-age-ms (* 5 60 1000))
-
-(defn resource-alarm-topic []
-  {:Type "AWS::SNS::Topic"
-   :Properties {:TopicName (prefix-name "alarms")}})
-
-(defn resource-alarm-subscription
-  "AlarmEmail が空でなければメールの購読を作る (届いた確認メールのリンクを開くまで送られない)。
-   既定は san* 製品の運用通知の宛先 alerm+<製品名>@sancode.dev。"
-  []
-  {:Type "AWS::SNS::Subscription"
-   :Condition "UseAlarmEmail"
-   :Properties {:TopicArn {:Ref :AlarmTopic}
-                :Protocol "email"
-                :Endpoint {:Ref :AlarmEmail}}})
-
-(defn resource-alarm [namespace metric statistic dimension value threshold]
-  {:Type "AWS::CloudWatch::Alarm"
-   :Properties
-   {:Namespace namespace
-    :MetricName metric
-    :Dimensions [{:Name dimension :Value value}]
-    :Statistic statistic
-    :Period 300
-    :EvaluationPeriods 1
-    :Threshold threshold
-    :ComparisonOperator "GreaterThanThreshold"
-    :TreatMissingData "notBreaching"
-    :AlarmActions [{:Ref :AlarmTopic}]
-    :OKActions [{:Ref :AlarmTopic}]}})
-
-(defn alarm-resources []
-  (merge
-   {:AlarmTopic (resource-alarm-topic)
-    :AlarmSubscription (resource-alarm-subscription)
-    :DispatcherIteratorAgeAlarm (resource-alarm "AWS/Lambda" "IteratorAge" "Maximum" "FunctionName"
-                                                {:Ref (function-id {:id stream-function})} stream-iterator-age-ms)}
-   (into {} (for [queue [:WorkDlq :DispatcherDlq]]
-              [(keyword (str (name queue) "Alarm"))
-               (resource-alarm "AWS/SQS" "ApproximateNumberOfMessagesVisible" "Maximum" "QueueName" (get-att queue :QueueName) 0)]))
-   (into {} (for [f functions
-                  metric ["Errors" "Throttles"]]
-              [(keyword (str (:id f) metric "Alarm"))
-               (resource-alarm "AWS/Lambda" metric "Sum" "FunctionName" {:Ref (function-id f)} 0)]))))
-
 ;; --- 費用 (コスト配分タグと Budget) ---
 ;; deploy がスタックに付けるタグ。CloudFormation がタグを持てるリソースすべてに伝える。
 ;; Budget はこのタグで絞るので、管理アカウントで user:Product をコスト配分タグとして有効にしておく
@@ -1017,7 +968,6 @@
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
      (function-resources table-spec code-dir stripe? apple? ssm-versions)
-     (alarm-resources)
      {:Budget (resource-budget)}
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]

@@ -14,7 +14,6 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Thread channel | API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, JSON access logs; 100 messages/s with a burst of 200, and `$connect` 10/s with a burst of 20, shared by every agent, Host and browser, since a WebSocket API has no limit per connection; prd peaked at 16 incoming messages/s and 4 connects a minute over two weeks of December 2026, and the account allows 10,000 requests/s across all its APIs ([quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html)) and 500 new WebSocket connections/s ([WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html))). `$connect` has a REQUEST authorizer (the api Lambda) with an empty identity source, because agents and Hosts send their token as `Authorization: Bearer` and browsers, which cannot set headers on a WebSocket, send it in the `token` query parameter; API Gateway therefore calls the authorizer on every `$connect` and caches nothing. Its context carries the User, thread and Workspace of the connection |
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and recent `runtime-src-*` and `src-*` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one task definition per architecture (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
-| Alarms | SNS topic `<prefix>-sanchoris-alarms` with an email subscription to `AlarmEmail` (see [Monitoring](#monitoring)), and 9 CloudWatch alarms on it |
 | Cost | The tag `Product=sanchoris` on the stack, which CloudFormation puts on every resource that takes tags, and a monthly AWS Budget on the costs with that tag (named by CloudFormation, since a change to its notifications replaces it) (see [Cost estimate](#cost-estimate)) |
 | Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
 
@@ -113,7 +112,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-arm64` and `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
-| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `alerm+sanchoris@sancode.dev`, the address for operational notices of san* products. Empty creates no email subscription and no Budget notification |
+| `AlarmEmail` | `SANCHORIS_ALARM_EMAIL`; default `alerm+sanchoris@sancode.dev`, the address for operational notices of san* products. Empty creates no Budget notification |
 | `MonthlyBudgetUsd` | `SANCHORIS_MONTHLY_BUDGET_USD`; default 5 for `dev-k8s` and 10 for `prd-k8s` (`monthly-budget-usd`) |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
@@ -138,20 +137,21 @@ The dev and prd accounts each allow 1000 concurrent Lambda executions in total, 
 
 ## Monitoring
 
-The alarms send to the SNS topic `<prefix>-sanchoris-alarms` when they go off and when they are OK again. Each looks at 5 minutes, and a period without data (an idle queue, a function nobody calls) counts as OK.
+The stack has no CloudWatch alarms and no SNS topic: as for every san* product, the operator checks the following once a day and acts on what the check finds.
 
-| Alarm | Metric | Goes off when |
-|-------|--------|---------------|
-| `WorkDlqAlarm`, `DispatcherDlqAlarm` | `ApproximateNumberOfMessagesVisible` (maximum) of `work-dlq.fifo` and `dispatcher-dlq` | a message is in the queue |
-| `{Api,Worker,Dispatcher}ErrorsAlarm` | `Errors` (sum) of the function | an invocation fails (an error, a timeout, a crash) |
-| `{Api,Worker,Dispatcher}ThrottlesAlarm` | `Throttles` (sum) of the function | an invocation was refused for want of concurrency (the reserve is used up, or dev is stopped) |
-| `DispatcherIteratorAgeAlarm` | `IteratorAge` (maximum) of the dispatcher | the newest record the dispatcher got was more than 5 minutes old: the stream is behind, and records the dispatcher has not taken are lost after the 24 hours a stream keeps them |
+| What | Where | Look for |
+|------|-------|----------|
+| DLQs | `ApproximateNumberOfMessagesVisible` of `<prefix>-sanchoris-work-dlq.fifo` and `<prefix>-sanchoris-dispatcher-dlq` (`aws sqs get-queue-attributes`) | any message: recover it as below |
+| Functions | `Errors` and `Throttles` (sum, last 24 hours) of `api`, `worker` and `dispatcher` in `AWS/Lambda` | any error or throttle; then the function's log |
+| Stream | `IteratorAge` (maximum, last 24 hours) of the dispatcher | more than a few minutes: the stream is behind, and records the dispatcher has not taken are lost 24 hours after they were written |
+| HTTP API | `5xx` of the HTTP API in `AWS/ApiGateway` | any 5xx; then the api's log |
+| Logs | `/aws/lambda/<prefix>-sanchoris-{api,worker,dispatcher}` | `ERROR` lines and `"level":"error"` |
 
-The email subscription is pending until someone opens the link in the confirmation mail that SNS sends to `AlarmEmail` after the deploy that creates it (`aws sns list-subscriptions-by-topic` shows `PendingConfirmation` until then). Changing `AlarmEmail` makes a new subscription that needs confirming again.
+A message in `dispatcher-dlq` has to be handled **within 24 hours** of its `approximateArrivalOfFirstRecord` (see below). A check once a day can find it after most of those 24 hours have passed, or after they are over: look at `dispatcher-dlq` first, and when the records are already gone, follow the last paragraph of [dispatcher-dlq](#dispatcher-dlq).
 
 ### work-dlq.fifo
 
-A job that failed 5 times (the worker's partial batch failure, or its error) is in `<prefix>-sanchoris-work-dlq.fifo`, kept 14 days. Find why from the worker's log (`/aws/lambda/<prefix>-sanchoris-worker`, the message ID), deploy the fix, then move the jobs back to the work queue:
+A job that failed 5 times (the worker's partial batch failure, or its error) is in `<prefix>-sanchoris-work-dlq.fifo`, kept 14 days. When the daily check finds one, find why from the worker's log (`/aws/lambda/<prefix>-sanchoris-worker`, the message ID), deploy the fix, then move the jobs back to the work queue:
 
 ```bash
 DLQ=$(aws sqs get-queue-url --queue-name <prefix>-sanchoris-work-dlq.fifo --query QueueUrl --output text)
@@ -164,7 +164,7 @@ Without `--destination-arn` the messages go back to the queue they came from, wh
 
 ### dispatcher-dlq
 
-`<prefix>-sanchoris-dispatcher-dlq` gets a message when the dispatcher gave up on a batch of the stream of `main` (10 retries, the batch halved on each error). The message holds **only where the records are**, not the records: `DDBStreamBatchInfo` with `streamArn`, `shardId`, `startSequenceNumber`, `endSequenceNumber`, `batchSize` and `approximateArrivalOfFirstRecord` ([Lambda: DynamoDB Streams failure destinations](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html)). The stream keeps the records 24 hours after they were written ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)), so moving the message back to a queue recovers nothing, and the recovery has to happen within those 24 hours of `approximateArrivalOfFirstRecord`, not the 14 days the DLQ keeps the message:
+`<prefix>-sanchoris-dispatcher-dlq` gets a message when the dispatcher gave up on a batch of the stream of `main` (10 retries, the batch halved on each error). The message holds **only where the records are**, not the records: `DDBStreamBatchInfo` with `streamArn`, `shardId`, `startSequenceNumber`, `endSequenceNumber`, `batchSize` and `approximateArrivalOfFirstRecord` ([Lambda: DynamoDB Streams failure destinations](https://docs.aws.amazon.com/lambda/latest/dg/services-dynamodb-errors.html)). The stream keeps the records 24 hours after they were written ([DynamoDB Streams](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Streams.html)), so moving the message back to a queue recovers nothing, and the recovery has to happen within those 24 hours of `approximateArrivalOfFirstRecord`, not the 14 days the DLQ keeps the message. When the daily check finds a message, start at once:
 
 1. Read the messages (`aws sqs receive-message --queue-url <dispatcher-dlq URL> --max-number-of-messages 10 --visibility-timeout 600`), and the dispatcher's log for the error.
 2. Fetch the records while the stream still has them, and keep them in a file:
@@ -189,7 +189,7 @@ After the 24 hours the records are gone. The items of `main` still hold their cu
 
 ## Stopping dev
 
-To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris`, put the reserved concurrency of the three functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the `Throttles` alarms of the functions that still get requests go off. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings and the rate schedules. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency, the event source mappings and the schedules after it.
+To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris`, put the reserved concurrency of the three functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the functions that still get requests count `Throttles`. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings and the rate schedules. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency, the event source mappings and the schedules after it.
 
 ## Environments
 
@@ -227,7 +227,6 @@ Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price L
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.07 (50,000 requests) | 0 |
 | API Gateway WebSocket | $1.26 per million messages, $0.315 per million connection minutes | 0 | 0.25 (200,000 messages) | 0 |
 | S3 Standard | $0.025 per GB-month, $0.0047 per 1,000 PUT and COPY, $0.00037 per 1,000 GET and HEAD | 0 | 0.15 (5 GB) | 0 to 0.08 (attachments, at most 1 GiB a thread kept 90 days) |
-| CloudWatch alarms | $0.10 per standard alarm metric a month (10 free in the account) | 0 to 0.90 (9 alarms; the other products have none) | 0 to 0.90 | 0 |
 | CloudWatch Logs | $0.76 per GB ingested, $0.033 per GB-month (5 GB free) | 0 | 0 | 0 |
 | ECR | $0.10 per GB-month | 0.16 to 0.50 (the arm64 and amd64 Workspace images of about 0.8 GB each, times the 1 to 3 kept versions) | 0.50 | 0 |
 | Fargate Spot ARM (Workspace, 1 vCPU / 4 GiB) | $0.01249013 per vCPU-hour, $0.0013648 per GB-hour ($0.01795 per hour) | 0 | 0.18 | 0.009 (30 min) |
