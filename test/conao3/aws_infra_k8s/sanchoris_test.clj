@@ -1,5 +1,6 @@
 (ns conao3.aws-infra-k8s.sanchoris-test
   (:require
+   [cheshire.core :as json]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [conao3.aws-infra-k8s.policy-test :as policy]
@@ -85,6 +86,12 @@
     (is (not (contains? types "AWS::CloudWatch::Alarm")))
     (is (not-any? #(str/starts-with? % "AWS::SNS::") types))
     (is (= "alerm+sanchoris@sancode.dev" (get-in (template) [:Parameters :AlarmEmail :Default])))))
+
+(deftest blob-gc-runs-daily
+  (let [schedule (get-in (template) [:Resources :BlobGcSchedule :Properties])]
+    (is (= "rate(1 day)" (:ScheduleExpression schedule)))
+    (is (= "blob.gc" (get (json/parse-string (get-in schedule [:Target :Input])) "type")))
+    (is (= {:MessageGroupId "blob.gc"} (get-in schedule [:Target :SqsParameters])))))
 
 (deftest the-budget-follows-the-cost-tag
   (let [t (template)

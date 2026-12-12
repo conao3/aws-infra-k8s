@@ -137,7 +137,8 @@
 (def rate-schedules
   [["GithubPoll" "github.poll" "rate(5 minutes)"]
    ["ConfigPoll" "config.poll" "rate(5 minutes)"]
-   ["WorkspaceSweep" "workspace.sweep" "rate(1 minute)"]])
+   ["WorkspaceSweep" "workspace.sweep" "rate(1 minute)"]
+   ["BlobGc" "blob.gc" "rate(1 day)"]])
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
