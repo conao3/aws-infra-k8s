@@ -247,7 +247,7 @@ The 30 GiB of ephemeral storage add $0.00133 per hour (10 GiB over the included 
 The budget (5 USD a month in dev, 10 in prd: about five times the idle dev and three to four times light use) mails `AlarmEmail` when the month's actual cost passes 80 % and 100 % and when the forecast for the month passes 100 %. It counts the costs tagged `Product=sanchoris`, so:
 
 - The tag key has to be activated once as a cost allocation tag in the management account of the organization (Billing, Cost allocation tags, `Product`, Activate). The key appears there up to 24 hours after the first tagged resource, and takes up to 24 hours more to be active ([activating tags](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/activating-tags.html)). Costs from before the activation are not tagged.
-- Workspaces started by `RunTask` carry no tag unless the worker passes `tags` or `propagateTags: TASK_DEFINITION` (the task definitions have the stack's tag), so until it does, Fargate and the Workspaces' public IPv4 addresses are outside the budget.
+- The worker starts Workspaces with `propagateTags: TASK_DEFINITION`, so a task carries the stack's tag of its task definition; a dev task definition the worker registers for a custom image copies the tags of the one it derives from (`ecs:TagResource` with `ecs:RegisterTaskDefinition`).
 - Budgets without actions cost nothing ([pricing](https://aws.amazon.com/aws-cost-management/aws-budgets/pricing/)).
 
 Light use means about 20 threads a month with one 30 minute Workspace each and a few people on the screens. Traffic out to the internet is within the 100 GB a month that AWS does not charge.

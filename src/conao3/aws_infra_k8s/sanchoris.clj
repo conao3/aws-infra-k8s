@@ -609,11 +609,11 @@
                                         {:Ref "AWS::NoValue"}]}))
            :Condition {:ArnEquals {"ecs:cluster" (get-att :Cluster :Arn)}}}
           {"Fn::If" ["DevWorkspaceImages"
-                     {:Effect "Allow" :Action "ecs:DescribeTaskDefinition" :Resource "*"}
+                     {:Effect "Allow" :Action ["ecs:DescribeTaskDefinition" "ecs:ListTagsForResource"] :Resource "*"}
                      {:Ref "AWS::NoValue"}]}
           {"Fn::If" ["DevWorkspaceImages"
                      {:Effect "Allow"
-                      :Action "ecs:RegisterTaskDefinition"
+                      :Action ["ecs:RegisterTaskDefinition" "ecs:TagResource"]
                       :Resource (mapv (fn [{:keys [family]}]
                                         (sub (str "arn:aws:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${Prefix}-sanchoris-" family "-image-*:*")))
                                       workspace-architectures)}
