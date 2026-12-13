@@ -121,27 +121,7 @@ Steps for a new environment, in order:
      --query 'Certificate.DomainValidationOptions[].ResourceRecord'
    ```
 
-2. Cognito: on dev, `nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito`. On prd, review a change set built from the offline template (every parameter, including the NoEcho `GoogleClientSecret`, keeps its previous value):
-
-   ```bash
-   nix develop --command clojure -M:write-templates   # writes target/cfn-check/cognito.json
-   aws cloudformation create-change-set --region ap-northeast-1 \
-     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client \
-     --template-body file://target/cfn-check/cognito.json \
-     --capabilities CAPABILITY_NAMED_IAM \
-     --parameters ParameterKey=Env,UsePreviousValue=true \
-       ParameterKey=Prefix,UsePreviousValue=true \
-       ParameterKey=DomainName,UsePreviousValue=true \
-       ParameterKey=CertificateArn,UsePreviousValue=true \
-       ParameterKey=SanlangWebOrigin,UsePreviousValue=true \
-       ParameterKey=GoogleClientSecret,UsePreviousValue=true
-   aws cloudformation wait change-set-create-complete --region ap-northeast-1 \
-     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client
-   aws cloudformation describe-change-set --region ap-northeast-1 \
-     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client
-   ```
-
-   Execute it (`aws cloudformation execute-change-set --region ap-northeast-1 --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client`) only when the change set is exactly `Add AWS::Cognito::UserPoolClient (UserPoolClientSanpitch)` (the new output `SanpitchUserPoolClient` comes with it).
+2. Cognito: on dev, `nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito`. On prd the stack is shared with every other product, so create the change set through the same `deploy cognito` path without executing it: put a `sam` wrapper first on `PATH` that appends `--no-execute-changeset` to `sam deploy`, then run `DEPLOY_ENV=prd nix develop --command bash -c 'export PATH=<wrapper dir>:$PATH; clojure -M -m conao3.aws-infra-k8s deploy cognito'`. Execute the printed change set (`aws cloudformation execute-change-set --change-set-name <arn>`, then `aws cloudformation wait stack-update-complete --stack-name prd-k8s-cognito`) only when it is exactly `Add UserPoolClientSanpitch`. A change set built from the raw `target/cfn-check/cognito.json` is not equivalent: it drops the `SamResourceId` metadata that `sam deploy` adds, so every resource shows up as modified.
 3. Code, in sanpitch: build `target/lambda/api.zip` (or set `SANPITCH_LAMBDA_ZIP`).
 4. Stack:
 
