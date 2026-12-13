@@ -248,7 +248,17 @@
     :PreventUserExistenceErrors "ENABLED"
     :EnableTokenRevocation true
     :CallbackURLs (sanmemory-urls "/auth/callback" "sanmemory://auth")
-    :LogoutURLs (sanmemory-urls "/login" "sanmemory://logout")
+    ;; "/" is the web client's sign-out return, as sanlab's; "/login" stays for the web build
+    ;; deployed before it.
+    :LogoutURLs {"Fn::If" ["IsPrd"
+                           ["https://sanmemory.sancode.dev/"
+                            "https://sanmemory.sancode.dev/login"
+                            "sanmemory://logout"]
+                           ["http://localhost:5173/"
+                            "http://localhost:5173/login"
+                            {"Fn::Sub" "https://${Env}-sanmemory.sancode.dev/"}
+                            {"Fn::Sub" "https://${Env}-sanmemory.sancode.dev/login"}
+                            "sanmemory://logout"]]}
     :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
