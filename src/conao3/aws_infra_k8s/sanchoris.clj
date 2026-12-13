@@ -62,7 +62,8 @@
 (def functions
   [{:id "Api" :name "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
-    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
+    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
+                                   "SANCHORIS_CHANNEL_KEY"])
     :grants [:tables :docs :records :delete-store-objects :connections]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
@@ -72,7 +73,7 @@
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
     :env (into common-env [:scheduler])
-    :secrets common-secrets
+    :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
     :grants [:tables :docs :records :delete-store-objects :connections :stream :work-send :schedules]
     :reserved 10}])
 
@@ -98,7 +99,10 @@
    ["GITHUB_APP_CLIENT_ID" "github-app-client-id"]
    ["GITHUB_APP_CLIENT_SECRET" "github-app-client-secret"]
    ["GITHUB_WEBHOOK_SECRET" "github-webhook-secret"]
-   ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]])
+   ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]
+   ;; Cloudflare Worker sanchoris-channel と共有する HMAC 鍵 (32 バイトの base64url)。api はチケットに署名して
+   ;; Worker からの presence 報告を検証し、dispatcher は通知に署名する。同じ値を Worker の secret CHANNEL_KEY に置く
+   ["SANCHORIS_CHANNEL_KEY" "channel-key"]])
 
 (def stripe-secrets
   [["SANCHORIS_STRIPE_SECRET_KEY" "stripe-secret-key"]
@@ -120,6 +124,7 @@
     "GITHUB_APP_CLIENT_SECRET"
     "GITHUB_WEBHOOK_SECRET"
     "SANCHORIS_CREDENTIAL_KEY"
+    "SANCHORIS_CHANNEL_KEY"
     "SANCHORIS_STRIPE_SECRET_KEY"
     "SANCHORIS_STRIPE_WEBHOOK_SECRET"
     "APPLE_PRIVATE_KEY"})
@@ -510,6 +515,12 @@
              (sub "https://${ChannelDomainName}")
              (sub (str "https://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/" channel-stage-name))]})
 
+(defn- channel-worker-url
+  "Cloudflare Worker sanchoris-channel の URL (チャネルのホスト名にかけた Worker のルートが /v1/* を受ける)。
+   カスタムドメインがないときは空で、関数は API Gateway のチャネルだけを使う。"
+  [scheme path]
+  {"Fn::If" ["UseApiDomains" (sub (str scheme "://${ChannelDomainName}" path)) ""]})
+
 (defn env-vars
   "環境変数のまとまり。名前と意味は sanchoris の docs/architecture.md「Lambda functions」「Environment」。"
   [group table-spec]
@@ -528,8 +539,13 @@
     :frontend {:SANCHORIS_FRONTEND_DIR "/var/task/apps/frontend/dist"}
     :github-api {:GITHUB_URL "https://github.com"
                  :GITHUB_API_URL "https://api.github.com"}
+    ;; SANCHORIS_CHANNEL_URL と ENDPOINT は API Gateway のチャネル、CONNECT_URL、NOTIFY_URL、ENV は Worker のチャネル。
+    ;; Worker の設定と鍵 (SANCHORIS_CHANNEL_KEY) がそろった関数だけが Worker を使う (sanchoris の docs/architecture.md「Live updates」)
     :channel {:SANCHORIS_CHANNEL_ENDPOINT (channel-endpoint)
-              :SANCHORIS_CHANNEL_URL (channel-url)}
+              :SANCHORIS_CHANNEL_URL (channel-url)
+              :SANCHORIS_CHANNEL_CONNECT_URL (channel-worker-url "wss" "/v1/connect")
+              :SANCHORIS_CHANNEL_NOTIFY_URL (channel-worker-url "https" "/v1/notify")
+              :SANCHORIS_CHANNEL_ENV {:Ref :Env}}
     :work-queue {:SANCHORIS_WORK_QUEUE_URL {:Ref :WorkQueue}
                  :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)}
     ;; owner ごとの 1 回限りのスケジュールの置き場所と、それが作業キューへ送るときのロール (dispatcher だけ)

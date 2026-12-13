@@ -115,6 +115,22 @@
     (is (str/includes? (pr-str target) "ChannelKeepaliveIntegration"))
     (is (not-any? #(= "AWS::ApiGatewayV2::RouteResponse" (:Type %)) (vals resources)))))
 
+(deftest api-and-dispatcher-reach-the-worker-channel
+  (let [t (template)
+        env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
+        worker-url (fn [scheme path] {"Fn::If" ["UseApiDomains" {"Fn::Sub" (str scheme "://${ChannelDomainName}" path)} ""]})]
+    (doseq [function [:ApiFunction :DispatcherFunction :WorkerFunction]]
+      (is (= (worker-url "wss" "/v1/connect") (:SANCHORIS_CHANNEL_CONNECT_URL (env function))))
+      (is (= (worker-url "https" "/v1/notify") (:SANCHORIS_CHANNEL_NOTIFY_URL (env function))))
+      (is (= {:Ref :Env} (:SANCHORIS_CHANNEL_ENV (env function))))
+      (is (some? (:SANCHORIS_CHANNEL_URL (env function))) "the API Gateway channel stays"))
+    (doseq [function [:ApiFunction :DispatcherFunction]]
+      (is (= "/${Prefix}/sanchoris/channel-key"
+             (get-in (env function) [:SANCHORIS_CHANNEL_KEY_SSM_PARAM "Fn::Sub"]))
+          "the key is read at cold start, never put in the template"))
+    (is (nil? (:SANCHORIS_CHANNEL_KEY_SSM_PARAM (env :WorkerFunction))))
+    (is (nil? (:SANCHORIS_CHANNEL_KEY (env :ApiFunction))))))
+
 (deftest no-monitoring-resources
   (let [types (set (map :Type (vals (:Resources (template)))))]
     (is (not (contains? types "AWS::CloudWatch::Alarm")))
