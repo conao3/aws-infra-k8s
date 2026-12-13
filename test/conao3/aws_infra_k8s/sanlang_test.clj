@@ -1,5 +1,6 @@
 (ns conao3.aws-infra-k8s.sanlang-test
   (:require
+   [babashka.fs :as fs]
    [clojure.string :as str]
    [clojure.test :refer [deftest is run-tests testing]]
    [cheshire.core :as json]
@@ -372,8 +373,11 @@
                   util/ensure-trimmed-ssm-values (fn [path] (swap! trimmed conj path))
                   sanlang/ssm-values (fn [prefix] (is (= "dev-k8s" prefix)) stripe)]
       (with-out-str (sanlang/deploy deploy-param)))
-    {:commands @commands :stacks @stacks :trimmed @trimmed
-     :template (json/parse-string (slurp "target/cfn/sanlang.json") true)}))
+    ;; The deploy writes the template it lints; read it and remove it, so that no test leaves a template that
+    ;; Trivy scans outside target/cfn-check.
+    (let [template (json/parse-string (slurp "target/cfn/sanlang.json") true)]
+      (fs/delete "target/cfn/sanlang.json")
+      {:commands @commands :stacks @stacks :trimmed @trimmed :template template})))
 
 (deftest deployment-arguments
   (let [{:keys [commands stacks trimmed template]} (run-deploy nil)]
