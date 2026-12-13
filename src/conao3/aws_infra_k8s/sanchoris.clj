@@ -84,6 +84,9 @@
 ;; (ステージが $connect のルート、ひいてはオーソライザーの api 関数に依存するので、参照すると循環する)
 (def channel-stage-name "prod")
 (def channel-routes ["$connect" "$disconnect" "$default"])
+;; Cloudflare は 100 秒余り無通信の WebSocket を切るので、クライアントは 1 分ごとに {"action":"keepalive"} を送る。
+;; このルートは MOCK 統合で API Gateway 内で完結し (Lambda も DynamoDB も使わない)、応答も返さない
+(def channel-keepalive-route "keepalive")
 
 ;; --- SSM パラメータ (Standard の String、`/<prefix>/sanchoris/<名前>`。KMS を使わない) ---
 ;; 秘密値 (`ssm-cold-start-secrets`) はパラメータ名 (`<ENV>_SSM_PARAM`) のみを Lambda 環境変数へ渡し、
@@ -780,6 +783,22 @@
     :IntegrationType "AWS_PROXY"
     :IntegrationUri (lambda-invocation-uri api-function)}})
 
+(defn resource-channel-keepalive-integration []
+  {:Type "AWS::ApiGatewayV2::Integration"
+   :Properties
+   {:ApiId {:Ref :ChannelApi}
+    :IntegrationType "MOCK"
+    :TemplateSelectionExpression "200"
+    :RequestTemplates {"200" "{\"statusCode\": 200}"}}})
+
+(defn resource-channel-keepalive-route []
+  {:Type "AWS::ApiGatewayV2::Route"
+   :Properties
+   {:ApiId {:Ref :ChannelApi}
+    :RouteKey channel-keepalive-route
+    :AuthorizationType "NONE"
+    :Target (sub "integrations/${ChannelKeepaliveIntegration}")}})
+
 (defn resource-channel-route [route-key]
   {:Type "AWS::ApiGatewayV2::Route"
    :Properties
@@ -938,6 +957,8 @@
      {:ChannelAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanchoris-channel-access"))
       :ChannelApi (resource-channel-api)
       :ChannelIntegration (resource-channel-integration)
+      :ChannelKeepaliveIntegration (resource-channel-keepalive-integration)
+      :ChannelKeepaliveRoute (resource-channel-keepalive-route)
       :ChannelStage (resource-channel-stage)
       :ChannelInvokePermission (resource-invoke-permission api-function :ChannelApi "*")}
      (into {} (for [route-key channel-routes]

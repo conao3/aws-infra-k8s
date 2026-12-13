@@ -104,6 +104,15 @@
                                 :when (= {:Ref :ChannelApi} (get-in r [:Properties :ApiId]))]
                             (get-in r [:Properties :AuthorizationType])))))))
 
+(deftest the-channel-answers-keepalives-without-the-lambda
+  (let [resources (:Resources (template))
+        route (:ChannelKeepaliveRoute resources)
+        target (get-in route [:Properties :Target])]
+    (is (= "keepalive" (get-in route [:Properties :RouteKey])))
+    (is (= "MOCK" (get-in resources [:ChannelKeepaliveIntegration :Properties :IntegrationType])))
+    (is (str/includes? (pr-str target) "ChannelKeepaliveIntegration"))
+    (is (not-any? #(= "AWS::ApiGatewayV2::RouteResponse" (:Type %)) (vals resources)))))
+
 (deftest no-monitoring-resources
   (let [types (set (map :Type (vals (:Resources (template)))))]
     (is (not (contains? types "AWS::CloudWatch::Alarm")))
