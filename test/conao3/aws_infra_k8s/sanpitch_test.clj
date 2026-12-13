@@ -83,12 +83,31 @@
         api (statements template :ApiFunctionRole)
         all-actions (set (mapcat actions api))]
     (is (not (contains? all-actions "dynamodb:Scan")))
-    (is (= (set sanpitch/main-item-actions) (set (filter #(str/starts-with? % "dynamodb:") all-actions))))
+    (is (= (set sanpitch/api-item-actions) (set (filter #(str/starts-with? % "dynamodb:") all-actions))))
     (is (= #{"s3:GetObject" "s3:ListBucket"} (set (filter #(str/starts-with? % "s3:") all-actions))))
     (is (= [{"Fn::Sub" "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/sanpitch/stripe-secret-key"}]
            (:Resource (first (filter #(= "ssm:GetParameters" (:Action %)) api)))))
     (testing "no function can scan the table"
       (is (not (str/includes? (json/generate-string template) "dynamodb:Scan"))))))
+
+(deftest billing-permissions
+  (let [template (cfn true)
+        table (filter #(some (fn [a] (str/starts-with? a "dynamodb:")) (actions %))
+                      (statements template :BillingFunctionRole))]
+    (testing "billing gets and puts items of the table, without the index"
+      (is (= [{:Effect "Allow" :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
+               :Resource {"Fn::GetAtt" [:MainTable :Arn]}}]
+             table)))))
+
+(deftest generated-role-names
+  (doseq [stripe? [false true]
+          :let [template (cfn stripe?)
+                roles (filter #(= "AWS::IAM::Role" (:Type (val %))) (:Resources template))]]
+    (testing "CloudFormation names the roles, so the stack deploys with CAPABILITY_IAM"
+      (is (= (cond-> #{:ApiFunctionRole :EraseFunctionRole} stripe? (conj :BillingFunctionRole))
+             (set (keys roles))))
+      (doseq [[id role] roles]
+        (is (nil? (get-in role [:Properties :RoleName])) (name id))))))
 
 (deftest erase-function
   (doseq [stripe? [false true]

@@ -46,9 +46,16 @@
 (def erase-item-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 
-(def main-item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
+;; The app calls GetItem, PutItem, Query and TransactWriteItems (sanpitch `sanpitch.dynamo`); IAM authorises each
+;; element of a transaction as PutItem, DeleteItem or ConditionCheckItem. The api reads the users on gsi1 (operator
+;; route), writes users, attempts, usage, reports and audits with conditions, and moves the identity link of an
+;; account that an operator's erasure deletes first.
+(def api-item-actions
+  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"])
+
+;; billing reads the user of a customer and writes the user record and the trial card ledger (conditional PutItem).
+(def billing-item-actions
+  ["dynamodb:GetItem" "dynamodb:PutItem"])
 
 ;; SSM parameters under /<prefix>/sanpitch/<name>
 ;; [ssm-name env-var #{functions}]
@@ -257,17 +264,21 @@
                 :Principal {:Service "lambda.amazonaws.com"}
                 :Action "sts:AssumeRole"}]})
 
-(defn- main-table-statement []
+(defn- api-table-statement []
   {:Effect "Allow"
-   :Action main-item-actions
+   :Action api-item-actions
    :Resource [(get-att :MainTable :Arn)
               (sub "${MainTable.Arn}/index/*")]})
+
+(defn- billing-table-statement []
+  {:Effect "Allow"
+   :Action billing-item-actions
+   :Resource (get-att :MainTable :Arn)})
 
 (defn resource-api-role [stripe?]
   {:Type "AWS::IAM::Role"
    :Properties
-   {:RoleName (prefix-name "api-role")
-    :AssumeRolePolicyDocument (lambda-assume-role)
+   {:AssumeRolePolicyDocument (lambda-assume-role)
     :Policies
     [{:PolicyName "sanpitch-api"
       :PolicyDocument
@@ -277,7 +288,7 @@
         [{:Effect "Allow"
           :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
           :Resource (sub "${ApiLogGroup.Arn}:*")}
-         (main-table-statement)
+         (api-table-statement)
          {:Effect "Allow"
           :Action ["s3:GetObject"]
           :Resource (sub "${AssetsBucket.Arn}/*")}
@@ -294,8 +305,7 @@
 (defn resource-billing-role []
   {:Type "AWS::IAM::Role"
    :Properties
-   {:RoleName (prefix-name "billing-role")
-    :AssumeRolePolicyDocument (lambda-assume-role)
+   {:AssumeRolePolicyDocument (lambda-assume-role)
     :Policies
     [{:PolicyName "sanpitch-billing"
       :PolicyDocument
@@ -305,7 +315,7 @@
         [{:Effect "Allow"
           :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
           :Resource (sub "${BillingLogGroup.Arn}:*")}
-         (main-table-statement)
+         (billing-table-statement)
          {:Effect "Allow"
           :Action ["sqs:SendMessage"]
           :Resource (get-att :BillingDlq :Arn)}]
@@ -314,8 +324,7 @@
 (defn resource-erase-role []
   {:Type "AWS::IAM::Role"
    :Properties
-   {:RoleName (prefix-name "erase-role")
-    :AssumeRolePolicyDocument (lambda-assume-role)
+   {:AssumeRolePolicyDocument (lambda-assume-role)
     :Policies
     [{:PolicyName "sanpitch-erase"
       :PolicyDocument
@@ -641,7 +650,7 @@
                      "--template-file" (str (fs/path file))
                      "--stack-name" stack-name
                      "--region" "ap-northeast-1"
-                     "--capabilities" "CAPABILITY_NAMED_IAM"
+                     "--capabilities" "CAPABILITY_IAM"
                      "--resolve-s3"
                      "--no-fail-on-empty-changeset"
                      "--on-failure" "DELETE"

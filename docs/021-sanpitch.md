@@ -48,11 +48,13 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 
 ### Lambda IAM Permissions
 
+CloudFormation generates the role names (no `RoleName`), so `deploy sanpitch` runs with `CAPABILITY_IAM`.
+
 | Role | Permissions |
 |---|---|
-| `<prefix>-sanpitch-api-role` | Logs to its log group; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on the table and `index/*` (no `Scan`); `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket (a missing key answers 404); `lambda:InvokeFunction` on `<prefix>-sanpitch-erase` only; with Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
-| `<prefix>-sanpitch-erase-role` | Logs to its log group; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on the table (it deletes the user's items in transactions of `Delete` actions and rewrites the user record); `sqs:SendMessage` on `erase-dlq` |
-| `<prefix>-sanpitch-billing-role` | Logs to its log group; the same DynamoDB item actions on the table and `index/*`; `sqs:SendMessage` on `billing-dlq`; `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
+| `ApiFunctionRole` | Logs to its log group; `dynamodb:GetItem`, `PutItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on the table and `index/*` (no `Scan`; the app calls GetItem, PutItem, Query and TransactWriteItems, whose `Put`, `Delete` and `ConditionCheck` elements IAM authorises as `PutItem`, `DeleteItem` and `ConditionCheckItem`); `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket (a missing key answers 404); `lambda:InvokeFunction` on `<prefix>-sanpitch-erase` only; with Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
+| `EraseFunctionRole` | Logs to its log group; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on the table (it deletes the user's items in transactions of `Delete` actions and rewrites the user record); `sqs:SendMessage` on `erase-dlq` |
+| `BillingFunctionRole` | Stripe only. Logs to its log group; `dynamodb:GetItem` and `PutItem` on the table (it reads the user of a customer and writes the user record and the trial card ledger); `sqs:SendMessage` on `billing-dlq`; `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
 
 ## Interface with the Application
 
