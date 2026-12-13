@@ -16,6 +16,9 @@ flowchart LR
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanpitch-billing (same zip, 1024 MB, 60 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanpitch-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
+  ApiFn -- "async Invoke (POST /api/operator/erase)" --> EraseFn["Lambda: <prefix>-sanpitch-erase (same zip, 1024 MB, 120 s)"]
+  EraseFn <--> Table
+  EraseFn -- "on failure after 2 retries" --> EraseDlq["SQS: <prefix>-sanpitch-erase-dlq (14 d, no SSE)"]
 ```
 
 The EventBridge bus, rule, `billing` function and DLQ exist only when all six Stripe SSM parameters exist.
@@ -26,7 +29,7 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with app client `<prefix>-user-pool-client-sanpitch` (export `<prefix>-SanpitchUserPoolClient`) |
 | `<prefix>-sanpitch-certificate` | `deploy sanpitch-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanpitch.sancode.dev` / `sanpitch.sancode.dev`, export `<prefix>-SanpitchCertificateArn` |
-| `<prefix>-sanpitch` | `deploy sanpitch` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanpitch-main`, S3 `AssetsBucket`, CloudWatch log groups (30 days), and with Stripe the EventBridge bus and rule, the `billing` Lambda and `<prefix>-sanpitch-billing-dlq` |
+| `<prefix>-sanpitch` | `deploy sanpitch` | HTTP API v2, `api` and `erase` Lambdas, `<prefix>-sanpitch-erase-dlq`, DynamoDB `<prefix>-sanpitch-main`, S3 `AssetsBucket`, CloudWatch log groups (30 days), and with Stripe the EventBridge bus and rule, the `billing` Lambda and `<prefix>-sanpitch-billing-dlq` |
 
 ## AWS Resources
 
@@ -40,18 +43,22 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 | `StripeEventBus`, `StripeRule` | EventBridge bus on the Stripe partner event source, rule `<prefix>-sanpitch-stripe` | Stripe only. Pattern `source` prefix `aws.partner/stripe.com` and `detail.data.object.metadata.app = ["sanpitch"]`; target `billing` with `MaximumEventAgeInSeconds` 86400 and a dead-letter queue |
 | `BillingFunction` | Lambda `<prefix>-sanpitch-billing` | Stripe only. Same zip as `api`, handler `billing`, 1024 MB, 60 s, reserved concurrency 1, `EventInvokeConfig` 2 retries with on-failure destination `billing-dlq` |
 | `BillingDlq`, `BillingDlqPolicy` | SQS `<prefix>-sanpitch-billing-dlq` | Stripe only. 14 days retention, `SqsManagedSseEnabled: false`, `sqs:SendMessage` allowed only from the rule, non-TLS denied |
+| `EraseFunction` | Lambda `<prefix>-sanpitch-erase` | Same zip as `api`, handler `erase`, 1024 MB, 120 s, log group `/aws/lambda/<prefix>-sanpitch-erase`. No event source and no schedule: only `api` invokes it, asynchronously, for an operator's erasure (contract P11). `EventInvokeConfig` 2 retries (a run is idempotent) with on-failure destination `erase-dlq` |
+| `EraseDlq`, `EraseDlqPolicy` | SQS `<prefix>-sanpitch-erase-dlq` | 14 days retention, `SqsManagedSseEnabled: false`, non-TLS denied |
 
 ### Lambda IAM Permissions
 
 | Role | Permissions |
 |---|---|
-| `<prefix>-sanpitch-api-role` | Logs to its log group; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on the table and `index/*` (no `Scan`); `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket (a missing key answers 404); with Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
+| `<prefix>-sanpitch-api-role` | Logs to its log group; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on the table and `index/*` (no `Scan`); `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket (a missing key answers 404); `lambda:InvokeFunction` on `<prefix>-sanpitch-erase` only; with Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
+| `<prefix>-sanpitch-erase-role` | Logs to its log group; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on the table (it deletes the user's items in transactions of `Delete` actions and rewrites the user record); `sqs:SendMessage` on `erase-dlq` |
 | `<prefix>-sanpitch-billing-role` | Logs to its log group; the same DynamoDB item actions on the table and `index/*`; `sqs:SendMessage` on `billing-dlq`; `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
 
 ## Interface with the Application
 
 - Code: one zip with `bootstrap` (launching the bundled JRE) at its root. `deploy sanpitch` reads `SANPITCH_LAMBDA_ZIP` (default `~/ghq/github.com/sancode-org/sanpitch/target/lambda/api.zip`) and stops when the file is missing or has no root `bootstrap`.
-- Both functions run the same zip. The custom runtime receives the handler name in `_HANDLER`: `api` for HTTP requests (API Gateway payload 2.0) and `billing` for Stripe EventBridge events.
+- Every function runs the same zip. The custom runtime receives the handler name in `_HANDLER`: `api` for HTTP requests (API Gateway payload 2.0), `billing` for Stripe EventBridge events and `erase` for `{"userId"}` from `api`.
+- `POST /api/operator/erase` (operator only, audited) deletes an open account first and then invokes `SANPITCH_ERASE_FUNCTION` with invocation type `Event`; the request never waits for the erasure. The owner's `make ops ARGS="erase-account --user-id <id>"` does the work in the command instead.
 - `GET /api/assets/<key>` answers `{"url", "expiresAt"}` with a presigned `GetObject` URL on `SANPITCH_ASSETS_BUCKET` for a signed-in user with paid features; the browser downloads the object from `https://<bucket>.s3.ap-northeast-1.amazonaws.com` under the bucket's CORS rule, and the app's Content-Security-Policy allows `connect-src` to exactly that origin. Objects are put into the bucket outside the Lambda (the `api` role cannot write); the Mecari files live under `mecari/` (keys in sanpitch `docs/mecari.md`).
 
 ### Environment Variables (`api`)
@@ -64,10 +71,11 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 | `SANPITCH_COGNITO_CLIENT_ID` | Export `<prefix>-SanpitchUserPoolClient` |
 | `SANPITCH_TABLE` | `<prefix>-sanpitch-main` |
 | `SANPITCH_ASSETS_BUCKET` | `AssetsBucket` name |
+| `SANPITCH_ERASE_FUNCTION` | `<prefix>-sanpitch-erase` (the app refuses to start without it) |
 | `SANPITCH_REDIRECT_ORIGINS` | Comma-separated origins whose `/auth/callback` the app accepts as a sign-in `redirect_uri`: `SANPITCH_PUBLIC_URL` and `http://localhost:4173` on dev, `SANPITCH_PUBLIC_URL` on prd |
 | `SANPITCH_ALLOWED_SOURCES` | Comma-separated Cloudflare IPv4 CIDRs from `resources/cloudflare-ips.edn` with the custom domain, `""` without it |
 
-`billing` gets `SANPITCH_PUBLIC_URL`, `SANPITCH_TABLE` and `SANPITCH_ASSETS_BUCKET`. Both get the Stripe variables below when Stripe is configured.
+`billing` gets `SANPITCH_PUBLIC_URL`, `SANPITCH_TABLE` and `SANPITCH_ASSETS_BUCKET`. `erase` gets `SANPITCH_TABLE` only. Both get the Stripe variables below when Stripe is configured.
 
 ## SSM Parameters and Secrets Manager Inventory
 
@@ -164,10 +172,10 @@ After a deploy:
 
 No CloudWatch Alarms or notification SNS topics are deployed. Daily manual checks on dev and prd:
 
-1. `ApproximateNumberOfMessagesVisible` of `<prefix>-sanpitch-billing-dlq` is `0` (with Stripe).
-2. `Errors` and `Throttles` of `<prefix>-sanpitch-api` and `<prefix>-sanpitch-billing`.
+1. `ApproximateNumberOfMessagesVisible` of `<prefix>-sanpitch-billing-dlq` (with Stripe) and `<prefix>-sanpitch-erase-dlq` is `0`.
+2. `Errors` and `Throttles` of `<prefix>-sanpitch-api`, `<prefix>-sanpitch-billing` and `<prefix>-sanpitch-erase`.
 3. `5xx` of the HTTP API `<prefix>-sanpitch-http`.
-4. `ERROR` entries in `/aws/lambda/<prefix>-sanpitch-api` and `/aws/lambda/<prefix>-sanpitch-billing` (CloudWatch Logs Insights).
+4. `ERROR` entries in the log groups of the three functions (CloudWatch Logs Insights).
 
 ## Rollback
 
@@ -182,6 +190,7 @@ No CloudWatch Alarms or notification SNS topics are deployed. Daily manual check
   ```
 
 - Billing: events that failed three invocations (Lambda failure records, the event in `requestPayload`) or that the rule could not deliver (the event is the body) are in `<prefix>-sanpitch-billing-dlq` (output `SanpitchBillingDlqUrl`). After fixing the cause, read them with `aws sqs receive-message`, invoke `<prefix>-sanpitch-billing` with `aws lambda invoke --invocation-type Event`, and delete each message.
+- Erasure: a run that failed three invocations is in `<prefix>-sanpitch-erase-dlq` (output `SanpitchEraseDlqUrl`, the payload `{"userId"}` in `requestPayload`). The account is already closed. After fixing the cause, run `make ops ARGS="erase-account --user-id <id>"` in sanpitch (idempotent) and delete the message.
 - Removal: delete `<prefix>-sanpitch`; the table and assets bucket stay (`Retain`) until deleted by hand. Then delete `<prefix>-sanpitch-certificate`, remove `UserPoolClientSanpitch` from the `cognito` stack once nothing imports its export, and remove the Cloudflare records, the Access application and the Stripe event destination.
 
 ## Environments

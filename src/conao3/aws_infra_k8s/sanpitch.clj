@@ -6,7 +6,9 @@
    - S3 private `assets` bucket (SSE-S3 AES256, TLS-only, CORS GET/HEAD from the app origin); `api` answers
      /api/assets/<key> with a presigned GET URL that the browser downloads
    - Optional Stripe EventBridge rule (`metadata.app = sanpitch`) -> Lambda `billing` (same zip as `api`), invoked
-     asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
+     asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`).
+   - Lambda `erase` (same zip) does the work of an operator's account erasure (contract P11); `api` invokes it
+     asynchronously (failures -> `erase-dlq`). No Lambda runs on a schedule.
    Zero CloudWatch Alarms, zero notification SNS topics, no KMS and no Secrets Manager per san-products.md."
   (:require
    [babashka.fs :as fs]
@@ -27,12 +29,22 @@
 (def billing-memory-mb 1024)
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
+;; erase runs the same JVM bundle; one run deletes a user's items in transactions of at most 100 deletes.
+(def erase-timeout-sec 120)
+(def erase-memory-mb 1024)
+;; Lambda retries for an asynchronous erase run; a run is idempotent.
+(def erase-max-retries 2)
 (def log-retention-days 30)
 (def runtime "provided.al2023")
 (def architecture "x86_64")
 ;; Lambda handler names (`_HANDLER` in the custom runtime); both functions run the same `bootstrap`.
 (def api-handler "api")
 (def billing-handler "billing")
+(def erase-handler "erase")
+
+;; The erasure reads the user's items, deletes them (TransactWriteItems of Delete actions) and rewrites the record.
+(def erase-item-actions
+  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 
 (def main-item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
@@ -216,6 +228,27 @@
        :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
       (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
+;; --- Account erasure (asynchronous invocations from `api` only; failures -> DLQ) ---
+
+(defn resource-erase-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "erase-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-erase-dlq-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :EraseDlq}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "sqs:*" (get-att :EraseDlq :Arn))]}}})
+
+;; The erase function's ARN from its name, so that the api role can name it without waiting for the function.
+(def erase-function-arn
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpitch-erase"))
+
 ;; --- IAM (least privilege per function) ---
 
 (defn- lambda-assume-role []
@@ -251,7 +284,11 @@
          ;; Lets a GET of a missing key answer 404 instead of 403.
          {:Effect "Allow"
           :Action ["s3:ListBucket"]
-          :Resource (get-att :AssetsBucket :Arn)}]
+          :Resource (get-att :AssetsBucket :Arn)}
+         ;; POST /api/operator/erase starts the erase function asynchronously.
+         {:Effect "Allow"
+          :Action ["lambda:InvokeFunction"]
+          :Resource erase-function-arn}]
         (secret-statements :api stripe?))}}]}})
 
 (defn resource-billing-role []
@@ -273,6 +310,26 @@
           :Action ["sqs:SendMessage"]
           :Resource (get-att :BillingDlq :Arn)}]
         (secret-statements :billing true))}}]}})
+
+(defn resource-erase-role []
+  {:Type "AWS::IAM::Role"
+   :Properties
+   {:RoleName (prefix-name "erase-role")
+    :AssumeRolePolicyDocument (lambda-assume-role)
+    :Policies
+    [{:PolicyName "sanpitch-erase"
+      :PolicyDocument
+      {:Version "2012-10-17"
+       :Statement
+       [{:Effect "Allow"
+         :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
+         :Resource (sub "${EraseLogGroup.Arn}:*")}
+        {:Effect "Allow"
+         :Action erase-item-actions
+         :Resource (get-att :MainTable :Arn)}
+        {:Effect "Allow"
+         :Action ["sqs:SendMessage"]
+         :Resource (get-att :EraseDlq :Arn)}]}}]}})
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -306,6 +363,7 @@
       {:SANPITCH_AUTH_DOMAIN (import-value "UserPoolDomain")
        :SANPITCH_COGNITO_USER_POOL_ID (import-value "UserPool")
        :SANPITCH_COGNITO_CLIENT_ID (import-value "SanpitchUserPoolClient")
+       :SANPITCH_ERASE_FUNCTION {:Ref :EraseFunction}
        ;; Origins whose /auth/callback the app relays a code exchange for.
        :SANPITCH_REDIRECT_ORIGINS (redirect-origins)
        ;; With a custom domain, the app rejects requests whose source IP is outside Cloudflare's IPv4 ranges.
@@ -335,6 +393,25 @@
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
                                      :Destination (get-att :BillingDlq :Arn)}}}}})
+
+(defn resource-erase-function [code-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["EraseLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "erase")
+    :Runtime runtime
+    :Architectures [architecture]
+    :Handler erase-handler
+    :CodeUri code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout erase-timeout-sec
+    :MemorySize erase-memory-mb
+    :Role (get-att :EraseFunctionRole :Arn)
+    :Environment {:Variables {:SANPITCH_TABLE {:Ref :MainTable}}}
+    :EventInvokeConfig
+    {:MaximumRetryAttempts erase-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :EraseDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` route, application-level auth) ---
 
@@ -437,6 +514,11 @@
       :AssetsBucketPolicy (resource-assets-bucket-policy)
       :ApiFunctionRole (resource-api-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
+      :EraseLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanpitch-erase"))
+      :EraseDlq (resource-erase-dlq)
+      :EraseDlqPolicy (resource-erase-dlq-policy)
+      :EraseFunctionRole (resource-erase-role)
+      :EraseFunction (resource-erase-function code-uri)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpRoute (resource-http-route)
@@ -460,7 +542,9 @@
       {:SanpitchApiEndpoint (get-att :HttpApi :ApiEndpoint)
        :SanpitchPublicUrl (public-url)
        :SanpitchMainTable {:Ref :MainTable}
-       :SanpitchAssetsBucket {:Ref :AssetsBucket}})
+       :SanpitchAssetsBucket {:Ref :AssetsBucket}
+       :SanpitchEraseFunction {:Ref :EraseFunction}
+       :SanpitchEraseDlqUrl {:Ref :EraseDlq}})
      {:SanpitchApiDomainTarget
       {:Condition "UseApiDomain"
        :Value (get-att :ApiDomainNameResource :RegionalDomainName)
