@@ -16,7 +16,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 |-------|-----------|
 | Entry | API Gateway HTTP API `<prefix>-sanimmerse-http` with one `$default` route (no authorizer) to the `api` function (payload 2.0, integration timeout 30 s), stage `$default` (20 requests/s, burst 40, JSON access logs without headers, query strings or bodies). With the certificate: regional custom domain and API mapping, and the `execute-api` endpoint disabled |
 | Compute | Lambda `<prefix>-sanimmerse-api` and, with Stripe, `<prefix>-sanimmerse-billing`: `nodejs24.x`, `x86_64`, JSON logs, the same code directory, one IAM role each |
-| Data | DynamoDB on demand: `<prefix>-sanimmerse-accounts` (`subject`), `-data` (`userId` + `sk`), `-tokens` (`tokenHash`), all keys strings. `accounts` and `data` have point-in-time recovery; all three have deletion protection, and `accounts` also has `DeletionPolicy`/`UpdateReplacePolicy` `Retain`. Encryption at rest is DynamoDB's default; the stack has no KMS key |
+| Data | DynamoDB on demand: `<prefix>-sanimmerse-accounts` (`subject`), `-data` (`userId` + `sk`), `-tokens` (`tokenHash`), all keys strings; `accounts` has the GSI `customers` (`customerIndex` + `stripeCustomerId`, keys only). `accounts` and `data` have point-in-time recovery; all three have deletion protection, and `accounts` also has `DeletionPolicy`/`UpdateReplacePolicy` `Retain`. Encryption at rest is DynamoDB's default; the stack has no KMS key |
 | Downloads | S3 bucket (output `SanimmerseDownloadsBucket`): public access blocked, bucket owner enforced, SSE-S3, TLS only, incomplete multipart uploads aborted after 1 day |
 | Billing (Stripe only) | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) that invokes `billing` asynchronously (`AWS::Lambda::Permission` for `events.amazonaws.com` from this rule only; the rule retries delivery for up to 24 hours), and DLQ `<prefix>-sanimmerse-billing-dlq` (14 days, TLS only, no SSE). `billing` has reserved concurrency 1; Lambda retries a failed invocation twice, then sends it to the DLQ, which also receives the events the rule cannot deliver (its queue policy allows `sqs:SendMessage` only from this rule) |
 | Agent upload | Stack `<prefix>-sanimmerse-agent-upload` (`deploy sanimmerse-agent-upload`): an IAM role (output `SanimmerseAgentUploadRoleArn`) that the `Deploy agent executables` workflow of sancode-org/sanimmerse assumes through the account's GitHub OIDC provider (stack `<prefix>-github-oidc-provider`, `deploy github-oidc-provider`, export `<prefix>-GitHubOIDCProviderArn`). The trust requires `aud` `sts.amazonaws.com` and `sub` `repo:sancode-org@248270855/sanimmerse@1442783865:environment:<Env>` (the repository's immutable subject for a job in the GitHub environment `dev` or `prd`); the role allows `s3:PutObject` and `s3:AbortMultipartUpload` only for `sanimmerse-linux-x64` in the downloads bucket |
@@ -26,8 +26,8 @@ Two stacks per environment, plus the shared `cognito` stack:
 
 | Function | Trigger | Handler | Timeout / memory | Environment |
 |----------|---------|---------|------------------|-------------|
-| `api` | HTTP API `$default` | `index.handler` | 29 s / 1024 MB | `USERS_TABLE`, `DATA_TABLE`, `TOKENS_TABLE`, `DOWNLOADS_BUCKET`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `APPLE_AUDIENCE`, `PUBLIC_URL`, `ALLOWED_SOURCES`; with Stripe also `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PORTAL_CONFIG`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`; with the Apple key also `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_PRIVATE_KEY_SSM_PARAM` |
-| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` |
+| `api` | HTTP API `$default` | `index.handler` | 29 s / 1024 MB | `USERS_TABLE`, `DATA_TABLE`, `TOKENS_TABLE`, `DOWNLOADS_BUCKET`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `APPLE_AUDIENCE`, `PUBLIC_URL`, `ALLOWED_SOURCES`; with Stripe also `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PORTAL_CONFIG`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`; with the Apple key also `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_PRIVATE_KEY_SSM_PARAM` |
+| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` |
 
 - `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` are imported from the `cognito` stack (`<prefix>-UserPool`, `<prefix>-SanimmerseUserPoolClient`, `<prefix>-UserPoolDomain`: `dev-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - `APPLE_AUDIENCE` is `dev.sancode.sanimmerse`, the iOS app's bundle ID, which Sign in with Apple puts in the identity token's `aud`. It is also the `client_id` of the Sign in with Apple REST API calls.
@@ -40,7 +40,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Function | Permissions |
 |----------|-------------|
 | `api` | On `accounts`, `data` and `tokens`: `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` (transactions are authorized through the item actions). `s3:GetObject` on the downloads bucket's objects and `s3:ListBucket` on the bucket (a missing key then answers 404) |
-| `billing` | `GetItem`, `UpdateItem` on `accounts`; `GetItem`, `Query`, `PutItem`, `UpdateItem` on `data`; `sqs:SendMessage` on the billing DLQ |
+| `billing` | `GetItem`, `UpdateItem` on `accounts`; `Query` on `accounts/index/customers`; `GetItem`, `Query`, `PutItem`, `UpdateItem` on `data`; `sqs:SendMessage` on the billing DLQ |
 
 With Stripe or Sign in with Apple configured, each role also has `ssm:GetParameters` on exactly the secret parameters the function reads, and no `kms:` permission (`api`: `stripe-secret-key` and `apple-private-key`; `billing`: `stripe-secret-key`).
 
@@ -56,7 +56,7 @@ The stack fixes these names; the app (sanimmerse `apps/api`) matches them.
 | `index.handler` | HTTP API payload 2.0 for every path: the web app, `/api/*` (`/api/config`, `/api/graphql`, `/api/events`, `/api/session`, billing) and `/download/*`. Logs one JSON object per line to stdout |
 | `/download/sanimmerse-linux-x64` | The api function redirects to a presigned `GetObject` URL for the Linux executable in `DOWNLOADS_BUCKET` |
 | `billing.handler` | The EventBridge event of one Stripe event (`detail` is the Stripe event object), invoked asynchronously by the rule. An event it cannot apply (unknown price) must throw so that, after two retries, it ends up in the DLQ |
-| Tables | `accounts`: key `subject` (`cognito:<sub>` or `apple:<sub>`), passed as `USERS_TABLE`. `data`: `userId` + `sk` (`A#<activity id>`, `R#<field>#<service>#<value>`, `S`, `O#<device>#<app>`, `T#<token hash>`). `tokens`: `tokenHash` (SHA-256 of the device token). No secondary index and no TTL |
+| Tables | `accounts`: key `subject` (`cognito:<sub>` or `apple:<sub>`), passed as `USERS_TABLE`. `data`: `userId` + `sk` (`A#<activity id>`, `R#<field>#<service>#<value>`, `S`, `O#<device>#<app>`, `T#<token hash>`). `tokens`: `tokenHash` (SHA-256 of the device token). `accounts` has the sparse keys-only GSI `customers` (`customerIndex` + `stripeCustomerId`; only rows with a Stripe customer carry `customerIndex` = `C`). No TTL |
 | Cognito | ID tokens of the shared pool whose `aud` is `COGNITO_CLIENT_ID`; the web app uses the hosted UI at `https://<AUTH_DOMAIN>` with PKCE |
 | Stripe | The portal session names `STRIPE_PORTAL_CONFIG` (the Stripe account is shared with other products). Without the Stripe variables the billing routes are unavailable |
 | Apple | With `APPLE_KEY_ID`, `APPLE_TEAM_ID` and `APPLE_PRIVATE_KEY` the app exchanges the iOS app's Sign in with Apple authorization code for a refresh token at sign-in and revokes it when the account is deleted. Without them the sign-in skips the exchange |
@@ -79,9 +79,9 @@ Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
 | `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
-| `stripe-price-pro` | Price ID of `Sanimmerse Pro` (USD 20 a month, lookup key `sanimmerse_pro_monthly`) | `STRIPE_PRICE_PRO` | api, billing |
-| `stripe-price-max` | Price ID of `Sanimmerse Max` (USD 100 a month, lookup key `sanimmerse_max_monthly`) | `STRIPE_PRICE_MAX` | api, billing |
-| `stripe-price-ultra` | Price ID of `Sanimmerse Ultra` (USD 200 a month, lookup key `sanimmerse_ultra_monthly`) | `STRIPE_PRICE_ULTRA` | api, billing |
+| `stripe-price-pro` | Price ID of `Sanimmerse Pro` (USD 20 a month, lookup key `sanimmerse_pro_monthly`) | `STRIPE_PRICES_PRO` | api, billing |
+| `stripe-price-max` | Price ID of `Sanimmerse Max` (USD 100 a month, lookup key `sanimmerse_max_monthly`) | `STRIPE_PRICES_MAX` | api, billing |
+| `stripe-price-ultra` | Price ID of `Sanimmerse Ultra` (USD 200 a month, lookup key `sanimmerse_ultra_monthly`) | `STRIPE_PRICES_ULTRA` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the three prices | `STRIPE_PORTAL_CONFIG` | api |
 | `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
 

@@ -44,9 +44,9 @@
 
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
-   ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
-   ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
-   ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
+   ["stripe-price-pro" "STRIPE_PRICES_PRO" #{:api :billing}]
+   ["stripe-price-max" "STRIPE_PRICES_MAX" #{:api :billing}]
+   ["stripe-price-ultra" "STRIPE_PRICES_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
 
@@ -92,19 +92,33 @@
 
 ;; --- データ ---
 
-(defn- table [suffix keys & {:keys [protect? pitr?]}]
+(defn- key-schema [keys]
+  (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys))
+
+(defn- table [suffix keys & {:keys [protect? pitr? indexes]}]
   {:Type "AWS::DynamoDB::Table"
    :Properties
    (cond-> {:TableName (prefix-name suffix)
             :BillingMode "PAY_PER_REQUEST"
-            :AttributeDefinitions (mapv (fn [[attr]] {:AttributeName attr :AttributeType "S"}) keys)
-            :KeySchema (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys)}
+            :AttributeDefinitions (->> (into keys (mapcat :keys indexes))
+                                       (map first) distinct
+                                       (mapv (fn [attr] {:AttributeName attr :AttributeType "S"})))
+            :KeySchema (key-schema keys)}
+     (seq indexes) (assoc :GlobalSecondaryIndexes
+                          (mapv (fn [{:keys [name keys]}]
+                                  {:IndexName name :KeySchema (key-schema keys) :Projection {:ProjectionType "KEYS_ONLY"}})
+                                indexes))
      pitr? (assoc :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true})
      protect? (assoc :DeletionProtectionEnabled true))})
 
-;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・plan・Stripe の顧客と契約。環境変数 USERS_TABLE で渡す
+;; accounts の疎な GSI。Stripe の顧客を持つ行だけが `customerIndex` = `C` を持つ
+(def customers-index "customers")
+
+;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・version・plan・admin・Stripe の顧客と契約。
+;; 環境変数 USERS_TABLE で渡す。GSI customers (customerIndex + stripeCustomerId、KEYS_ONLY) で顧客から引く
 (defn resource-accounts-table []
-  (assoc (table "accounts" [["subject" "HASH"]] :protect? true :pitr? true)
+  (assoc (table "accounts" [["subject" "HASH"]] :protect? true :pitr? true
+                :indexes [{:name customers-index :keys [["customerIndex" "HASH"] ["stripeCustomerId" "RANGE"]]}])
          :DeletionPolicy "Retain"
          :UpdateReplacePolicy "Retain"))
 
@@ -241,6 +255,9 @@
    (into [{:Effect "Allow"
            :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
            :Resource (get-att :AccountsTable :Arn)}
+          {:Effect "Allow"
+           :Action ["dynamodb:Query"]
+           :Resource {"Fn::Join" ["/" [(get-att :AccountsTable :Arn) "index" customers-index]]}}
           {:Effect "Allow"
            :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
            :Resource (get-att :DataTable :Arn)}
