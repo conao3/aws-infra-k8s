@@ -68,12 +68,12 @@
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
-    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :schedules :ecs]
+    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
     :env common-env
     :secrets common-secrets
-    :grants [:tables :docs :records :connections :stream :work-send :schedules]
+    :grants [:tables :docs :records :connections :stream :work-send]
     :reserved 10}])
 
 (def api-function "Api")
@@ -133,7 +133,6 @@
 ;; EventBridge Scheduler の定期実行 (sanchoris の docs/architecture.md「GitHub」)
 (def rate-schedules
   [["GithubPoll" "github.poll" "rate(5 minutes)"]
-   ["ConfigPoll" "config.poll" "rate(5 minutes)"]
    ["WorkspaceSweep" "workspace.sweep" "rate(1 minute)"]
    ["BlobGc" "blob.gc" "rate(1 day)"]])
 
@@ -549,9 +548,7 @@
     :channel {:SANCHORIS_CHANNEL_ENDPOINT (channel-endpoint)
               :SANCHORIS_CHANNEL_URL (channel-url)}
     :work-queue {:SANCHORIS_WORK_QUEUE_URL {:Ref :WorkQueue}
-                 :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)
-                 :SANCHORIS_SCHEDULE_GROUP {:Ref :ScheduleGroup}
-                 :SANCHORIS_SCHEDULER_ROLE_ARN (get-att :SchedulerRole :Arn)}
+                 :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)}
     :ecs {:SANCHORIS_ECS_CLUSTER {:Ref :Cluster}
           :SANCHORIS_ECS_TASK_DEFINITION_X86_64 (prefix-name "workspace-x86_64")
           :SANCHORIS_ECS_CONTAINER workspace-container
@@ -580,13 +577,6 @@
     :work-send [{:Effect "Allow"
                  :Action "sqs:SendMessage"
                  :Resource (get-att :WorkQueue :Arn)}]
-    :schedules [{:Effect "Allow"
-                 :Action ["scheduler:CreateSchedule" "scheduler:DeleteSchedule" "scheduler:GetSchedule"]
-                 :Resource (sub "arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ScheduleGroup}/*")}
-                {:Effect "Allow"
-                 :Action "iam:PassRole"
-                 :Resource (get-att :SchedulerRole :Arn)
-                 :Condition {:StringEquals {"iam:PassedToService" "scheduler.amazonaws.com"}}}]
     :stream (into [{:Effect "Allow"
                     :Action "sqs:SendMessage"
                     :Resource (get-att :DispatcherDlq :Arn)}]
