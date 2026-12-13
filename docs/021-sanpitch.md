@@ -78,9 +78,9 @@ Secrets Manager is not used (`0` secrets). Parameters are SSM Parameter Store St
 | SSM Parameter | App Environment Variable | Lambda Functions | Source |
 |---|---|---|---|
 | `/<prefix>/sanpitch/stripe-secret-key` | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Stripe restricted key (`rk_test_...` on dev, `rk_live_...` on prd) |
-| `/<prefix>/sanpitch/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Stripe price ID of `sanpitch Pro` |
-| `/<prefix>/sanpitch/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Stripe price ID of `sanpitch Max` |
-| `/<prefix>/sanpitch/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Stripe price ID of `sanpitch Ultra` |
+| `/<prefix>/sanpitch/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Stripe price ID of the Pro plan |
+| `/<prefix>/sanpitch/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Stripe price ID of the Max plan |
+| `/<prefix>/sanpitch/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Stripe price ID of the Ultra plan |
 | `/<prefix>/sanpitch/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Stripe Customer Portal configuration ID (`bpc_...`) scoped to the sanpitch prices |
 | `/<prefix>/sanpitch/stripe-event-source` | Stack parameter `StripeEventSourceName` | EventBridge bus and rule | Stripe EventBridge destination partner source (`aws.partner/stripe.com/ed_...`) |
 
@@ -121,7 +121,27 @@ Steps for a new environment, in order:
      --query 'Certificate.DomainValidationOptions[].ResourceRecord'
    ```
 
-2. Cognito: `deploy cognito` on dev. On prd, create a change set from `target/cfn/cognito.json` with `UsePreviousValue=true` for every existing parameter (as in [019-sanlab.md](019-sanlab.md#1-update-shared-cognito-stack)), confirm it only adds `UserPoolClientSanpitch` and the output `SanpitchUserPoolClient`, and execute it.
+2. Cognito: on dev, `nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito`. On prd, review a change set built from the offline template (every parameter, including the NoEcho `GoogleClientSecret`, keeps its previous value):
+
+   ```bash
+   nix develop --command clojure -M:write-templates   # writes target/cfn-check/cognito.json
+   aws cloudformation create-change-set --region ap-northeast-1 \
+     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client \
+     --template-body file://target/cfn-check/cognito.json \
+     --capabilities CAPABILITY_NAMED_IAM \
+     --parameters ParameterKey=Env,UsePreviousValue=true \
+       ParameterKey=Prefix,UsePreviousValue=true \
+       ParameterKey=DomainName,UsePreviousValue=true \
+       ParameterKey=CertificateArn,UsePreviousValue=true \
+       ParameterKey=SanlangWebOrigin,UsePreviousValue=true \
+       ParameterKey=GoogleClientSecret,UsePreviousValue=true
+   aws cloudformation wait change-set-create-complete --region ap-northeast-1 \
+     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client
+   aws cloudformation describe-change-set --region ap-northeast-1 \
+     --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client
+   ```
+
+   Execute it (`aws cloudformation execute-change-set --region ap-northeast-1 --stack-name prd-k8s-cognito --change-set-name add-sanpitch-client`) only when the change set is exactly `Add AWS::Cognito::UserPoolClient (UserPoolClientSanpitch)` (the new output `SanpitchUserPoolClient` comes with it).
 3. Code, in sanpitch: build `target/lambda/api.zip` (or set `SANPITCH_LAMBDA_ZIP`).
 4. Stack:
 
@@ -167,7 +187,6 @@ No CloudWatch Alarms or notification SNS topics are deployed. Daily manual check
 2. `Errors` and `Throttles` of `<prefix>-sanpitch-api` and `<prefix>-sanpitch-billing`.
 3. `5xx` of the HTTP API `<prefix>-sanpitch-http`.
 4. `ERROR` entries in `/aws/lambda/<prefix>-sanpitch-api` and `/aws/lambda/<prefix>-sanpitch-billing` (CloudWatch Logs Insights).
-5. External alerts at `alerm+sanpitch@sancode.dev`.
 
 ## Rollback
 
