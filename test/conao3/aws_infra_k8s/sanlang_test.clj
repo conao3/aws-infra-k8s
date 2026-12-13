@@ -81,7 +81,7 @@
 
 (def api-statements
   [(statement ["dynamodb:GetItem"] :UsageTable)
-   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
+   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
    (index-statement ["dynamodb:Query"] :UsersTable "users")
    (statement ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
    (index-statement ["dynamodb:Query"] :AuditTable "all")

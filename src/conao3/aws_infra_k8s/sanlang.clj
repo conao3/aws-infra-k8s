@@ -355,7 +355,7 @@
         :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
                                                  (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)])
         :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem"] :UsageTable)
-                                           (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
+                                           (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
                                            (allow-index ["dynamodb:Query"] :UsersTable users-index)
                                            (allow ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
                                            (allow-index ["dynamodb:Query"] :AuditTable audit-index)

@@ -75,7 +75,7 @@ actions on these exact tables, indexes, functions and DLQs:
 | Function | Permissions |
 |---|---|
 | `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
-| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:DeleteItem` on users (an operator's deletion moves the identity link); `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 | `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:SendMessage` on the billing DLQ; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 | `erasure` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query`, `dynamodb:DeleteItem` on usage; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure` (itself); `sqs:SendMessage` on the erasure DLQ |
 
