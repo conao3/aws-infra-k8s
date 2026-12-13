@@ -5,6 +5,8 @@
    - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
    - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust x86_64 Lambda `billing`
+   - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store or account is deleted; it deletes
+     the store partition and S3 prefix in pages and re-invokes itself until done (failures -> `purge-dlq`)
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
    Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
   (:require
@@ -21,6 +23,9 @@
 (def billing-timeout-sec 30)
 (def billing-memory-mb 256)
 (def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+(def purge-timeout-sec 900)
+(def purge-memory-mb 256)
+(def purge-max-retries 2)
 (def log-retention-days 30)
 (def runtime "provided.al2023")
 
@@ -185,6 +190,13 @@
     :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
                     :maxReceiveCount 5}}})
 
+(defn resource-purge-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "purge-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
 (defn resource-stripe-event-bus []
   {:Type "AWS::Events::EventBus"
    :Properties
@@ -213,6 +225,9 @@
        :Resource (get-att :BillingQueue :Arn)
        :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
       (secure-transport-deny "sqs:*" (get-att :BillingQueue :Arn))]}}})
+
+(defn- purge-function-arn []
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanmemory-purge"))
 
 (defn- lambda-assume-role []
   {:Version "2012-10-17"
@@ -249,8 +264,46 @@
          :Resource (sub "${DataBucket.Arn}/*")}
         {:Effect "Allow"
          :Action ["s3:ListBucket"]
-         :Resource (get-att :DataBucket :Arn)}]
+         :Resource (get-att :DataBucket :Arn)}
+        {:Effect "Allow"
+         :Action ["lambda:InvokeFunction"]
+         :Resource (purge-function-arn)}]
        (secret-statements :api stripe? apple?))}}]}})
+
+(defn resource-purge-role []
+  {:Type "AWS::IAM::Role"
+   :Properties
+   {:RoleName (prefix-name "purge-role")
+    :AssumeRolePolicyDocument (lambda-assume-role)
+    :Policies
+    [{:PolicyName "sanmemory-purge"
+      :PolicyDocument
+      {:Version "2012-10-17"
+       :Statement
+       [{:Effect "Allow"
+         :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
+         :Resource (sub "${PurgeLogGroup.Arn}:*")}
+        {:Effect "Allow"
+         :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"]
+         :Resource (get-att :MainTable :Arn)}
+        {:Effect "Allow"
+         :Action ["dynamodb:PutItem"]
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Deny"
+         :Action audit-denied-actions
+         :Resource (get-att :AuditTable :Arn)}
+        {:Effect "Allow"
+         :Action ["s3:DeleteObject"]
+         :Resource (sub "${DataBucket.Arn}/*")}
+        {:Effect "Allow"
+         :Action ["s3:ListBucket"]
+         :Resource (get-att :DataBucket :Arn)}
+        {:Effect "Allow"
+         :Action ["lambda:InvokeFunction"]
+         :Resource (purge-function-arn)}
+        {:Effect "Allow"
+         :Action ["sqs:SendMessage"]
+         :Resource (get-att :PurgeDlq :Arn)}]}}]}})
 
 (defn resource-billing-role []
   {:Type "AWS::IAM::Role"
@@ -311,6 +364,7 @@
        :SANMEMORY_COGNITO_CLIENT_ID (import-value "SanmemoryUserPoolClient")
        :SANMEMORY_COGNITO_DOMAIN (import-value "UserPoolDomain")
        :SANMEMORY_PUBLIC_URL (public-url)
+       :SANMEMORY_PURGE_FUNCTION (prefix-name "purge")
        :SANMEMORY_ALLOWED_SOURCES
        {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
       (ssm-env core-parameters versions :api)
@@ -346,6 +400,29 @@
                           :Name (prefix-name "billing-drain")
                           :Description "Drains Stripe billing SQS queue on a 5-minute timer to avoid empty-queue polling charges."
                           :Enabled true}}}}})
+
+(defn resource-purge-function [purge-code-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["PurgeLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "purge")
+    :Runtime runtime
+    :Architectures ["x86_64"]
+    :Handler "bootstrap"
+    :CodeUri purge-code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout purge-timeout-sec
+    :MemorySize purge-memory-mb
+    :Role (get-att :PurgeFunctionRole :Arn)
+    :Environment
+    {:Variables
+     {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
+      :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
+      :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}}}
+    :EventInvokeConfig
+    {:MaximumRetryAttempts purge-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :PurgeDlq :Arn)}}}}})
 
 (defn resource-http-api []
   {:Type "AWS::ApiGatewayV2::Api"
@@ -422,7 +499,7 @@
 (defn cfn
   "stripe? adds the billing path; apple? gives `api` the Sign in with Apple key. ssm-versions maps SSM parameter
    names to the versions their dynamic references pin (none when nil)."
-  [{:keys [api-code-uri billing-code-uri stripe? apple? ssm-versions]}]
+  [{:keys [api-code-uri billing-code-uri purge-code-uri stripe? apple? ssm-versions]}]
   (a.cfn/template
    {:Parameters
     (merge
@@ -444,6 +521,10 @@
       :DataBucketPolicy (resource-data-bucket-policy)
       :ApiFunctionRole (resource-api-role stripe? apple?)
       :ApiFunction (resource-api-function api-code-uri stripe? apple? ssm-versions)
+      :PurgeLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-purge"))
+      :PurgeDlq (resource-purge-dlq)
+      :PurgeFunctionRole (resource-purge-role)
+      :PurgeFunction (resource-purge-function purge-code-uri)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpRoute (resource-http-route)
@@ -467,7 +548,8 @@
       {:SanmemoryApiEndpoint (get-att :HttpApi :ApiEndpoint)
        :SanmemoryMainTable {:Ref :MainTable}
        :SanmemoryAuditTable {:Ref :AuditTable}
-       :SanmemoryDataBucket {:Ref :DataBucket}})
+       :SanmemoryDataBucket {:Ref :DataBucket}
+       :SanmemoryPurgeDlqUrl {:Ref :PurgeDlq}})
      {:SanmemoryApiDomainTarget
       {:Condition "UseApiDomain"
        :Value (get-att :ApiDomainNameResource :RegionalDomainName)
@@ -489,6 +571,7 @@
       (json/generate-stream
        (cfn {:api-code-uri "placeholder/api.zip"
              :billing-code-uri "placeholder/billing.zip"
+             :purge-code-uri "placeholder/purge.zip"
              :stripe? ssm?
              :apple? ssm?
              :ssm-versions {}})
@@ -523,8 +606,10 @@
                            "/ghq/github.com/sancode-org/sanmemory/target/lambda"))
         api-zip (fs/file dist-root "sanmemory-api" "bootstrap.zip")
         billing-zip (fs/file dist-root "sanmemory-billing" "bootstrap.zip")
-        _ (when-not (fs/exists? api-zip)
-            (throw (ex-info "Missing sanmemory-api bootstrap.zip" {:path (str api-zip)})))
+        purge-zip (fs/file dist-root "sanmemory-purge" "bootstrap.zip")
+        _ (doseq [[label zip] [["sanmemory-api" api-zip] ["sanmemory-purge" purge-zip]]]
+            (when-not (fs/exists? zip)
+              (throw (ex-info (format "Missing %s bootstrap.zip" label) {:path (str zip)}))))
         _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanmemory/" prefix))
         core-ssm (or (fetch-ssm-group prefix core-parameters)
                      (throw (ex-info "Missing /<prefix>/sanmemory/credential-key in SSM" {:prefix prefix})))
@@ -541,6 +626,7 @@
       (json/generate-stream
        (cfn {:api-code-uri (str api-zip)
              :billing-code-uri (str billing-zip)
+             :purge-code-uri (str purge-zip)
              :stripe? stripe?
              :apple? (boolean apple-ssm)
              :ssm-versions versions})

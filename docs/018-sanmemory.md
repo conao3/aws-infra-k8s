@@ -19,6 +19,11 @@ flowchart LR
   BillingQ --> BillingFn
   BillingFn --> MainTbl
   BillingFn --> AuditTbl
+  ApiFn -- "async Invoke on store / account deletion" --> PurgeFn["Lambda: <prefix>-sanmemory-purge (x86_64 Rust, 256 MB, 900s)"]
+  PurgeFn -- "re-invokes itself until done" --> PurgeFn
+  PurgeFn --> MainTbl
+  PurgeFn --> S3
+  PurgeFn -- "on failure after 2 retries" --> PurgeDlq["SQS: <prefix>-sanmemory-purge-dlq (14d, no SSE)"]
 ```
 
 ## Stacks
@@ -27,7 +32,7 @@ flowchart LR
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with `SanmemoryUserPoolClient` (PKCE, Google IdP) |
 | `<prefix>-sanmemory-certificate` | `deploy sanmemory-certificate` | Regional ACM certificate in `ap-northeast-1` (`<env>-sanmemory.sancode.dev` / `sanmemory.sancode.dev`), export `<prefix>-SanmemoryCertificateArn` |
-| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api` and `billing` Lambdas, DynamoDB `main` and `audit` (encryption at rest with DynamoDB's default AWS owned key, `SSESpecification: {SSEEnabled: false}`, no KMS key), S3 `DataBucket`, optional Stripe EventBridge + SQS + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
+| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api`, `purge` and `billing` Lambdas, DynamoDB `main` and `audit` (encryption at rest with DynamoDB's default AWS owned key, `SSESpecification: {SSEEnabled: false}`, no KMS key), S3 `DataBucket`, optional Stripe EventBridge + SQS + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
 
 ## SSM Parameters and Secrets Manager Inventory
 
@@ -63,15 +68,20 @@ aws ssm put-parameter --type String --name /dev-k8s/sanmemory/apple-private-key 
 
 | Variable | Value | Lambda Functions |
 |---|---|---|
-| `SANMEMORY_TABLE_MAIN` | `MainTable` name | `api`, `billing` |
-| `SANMEMORY_TABLE_AUDIT` | `AuditTable` name | `api`, `billing` |
-| `SANMEMORY_DATA_BUCKET` | `DataBucket` name | `api`, `billing` |
+| `SANMEMORY_TABLE_MAIN` | `MainTable` name | `api`, `billing`, `purge` |
+| `SANMEMORY_TABLE_AUDIT` | `AuditTable` name | `api`, `billing`, `purge` |
+| `SANMEMORY_DATA_BUCKET` | `DataBucket` name | `api`, `billing`, `purge` |
 | `SANMEMORY_COGNITO_ISSUER` | `https://cognito-idp.ap-northeast-1.amazonaws.com/<UserPool>` | `api` |
 | `SANMEMORY_COGNITO_CLIENT_ID` | Export `<prefix>-SanmemoryUserPoolClient` | `api` |
 | `SANMEMORY_COGNITO_DOMAIN` | Export `<prefix>-UserPoolDomain` | `api` |
 | `SANMEMORY_PUBLIC_URL` | `https://<ApiDomainName>` (or `execute-api` URL without cert) | `api`, `billing` |
 | `SANMEMORY_ALLOWED_SOURCES` | Cloudflare IPv4 CIDRs from `resources/cloudflare-ips.edn` | `api` |
+| `SANMEMORY_PURGE_FUNCTION` | `<prefix>-sanmemory-purge` (function name) | `api` |
 | `SANMEMORY_BILLING_QUEUE_URL` | `BillingQueue` URL | `billing` |
+
+## Store and Account Deletion
+
+Deleting a store or an account never removes store data inside the API request. `api` revokes the store's tokens, removes the store from the user's partition, writes a job row, and invokes `<prefix>-sanmemory-purge` asynchronously (`lambda:InvokeFunction` on that function only). `purge` runs only when invoked: it deletes the `S#<store>` partition in key-only pages with `BatchWriteItem` and every object under `s/<store>/` in the data bucket, removes the job row last, and re-invokes itself asynchronously when its time budget runs out. Lambda retries a failed invocation twice, then sends the event to `<prefix>-sanmemory-purge-dlq`. The `purge` role has `dynamodb:GetItem`, `Query`, `DeleteItem` and `BatchWriteItem` on `main`, `dynamodb:PutItem` on `audit` (the `store.purge` record), `s3:ListBucket` and `s3:DeleteObject` on the data bucket, `lambda:InvokeFunction` on itself, and `sqs:SendMessage` on its DLQ. `deploy sanmemory` requires `target/lambda/sanmemory-purge/bootstrap.zip`.
 
 ## Validation (Offline, No Deploy)
 
@@ -85,4 +95,4 @@ nix develop --command sam validate --lint --template-file target/cfn/sanmemory-w
 
 ## Operational Monitoring
 
-Per `san-products.md`, no CloudWatch Alarms or notification SNS topics are deployed. Daily active checks inspect `<prefix>-sanmemory-billing-dlq`, Lambda `Errors` and `Throttles`, HTTP API `5xx`, and `ERROR` logs in CloudWatch Logs Insights. External service alert emails use `alerm+sanmemory@sancode.dev`.
+Per `san-products.md`, no CloudWatch Alarms or notification SNS topics are deployed. Daily active checks inspect `<prefix>-sanmemory-billing-dlq`, `<prefix>-sanmemory-purge-dlq`, Lambda `Errors` and `Throttles`, HTTP API `5xx`, and `ERROR` logs in CloudWatch Logs Insights. External service alert emails use `alerm+sanmemory@sancode.dev`.
