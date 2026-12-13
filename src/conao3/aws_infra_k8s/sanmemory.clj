@@ -4,7 +4,8 @@
    - Rust x86_64 Lambda `api` (provided.al2023) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
    - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
-   - Optional Stripe EventBridge -> SQS (+DLQ) -> 5-minute scheduled Rust x86_64 Lambda `billing`
+   - Optional Stripe EventBridge rule -> Rust x86_64 Lambda `billing`, invoked asynchronously once per Stripe event
+     (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
    - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store or account is deleted; it deletes
      the store partition and S3 prefix in pages and re-invokes itself until done (failures -> `purge-dlq`)
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
@@ -22,7 +23,8 @@
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
 (def billing-memory-mb 256)
-(def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+(def billing-max-retries 2)
+(def billing-rule-max-event-age-sec 86400)
 (def purge-timeout-sec 900)
 (def purge-memory-mb 256)
 (def purge-max-retries 2)
@@ -180,16 +182,6 @@
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
 
-(defn resource-billing-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "billing")
-    :VisibilityTimeout billing-visibility-timeout-sec
-    :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
-                    :maxReceiveCount 5}}})
-
 (defn resource-purge-dlq []
   {:Type "AWS::SQS::Queue"
    :Properties
@@ -209,22 +201,33 @@
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
-    :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}})
+    :Targets [{:Id "BillingFunction"
+               :Arn (get-att :BillingFunction :Arn)
+               :RetryPolicy {:MaximumEventAgeInSeconds billing-rule-max-event-age-sec}
+               :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}})
 
-(defn resource-billing-queue-policy []
+(defn resource-billing-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
+   :Properties
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :BillingFunction}
+    :Principal "events.amazonaws.com"
+    :SourceArn (get-att :StripeRule :Arn)}})
+
+(defn resource-billing-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
    :Properties
-   {:Queues [{:Ref :BillingQueue}]
+   {:Queues [{:Ref :BillingDlq}]
     :PolicyDocument
     {:Version "2012-10-17"
      :Statement
-     [{:Sid "AllowStripeRule"
+     [{:Sid "AllowStripeRuleDeadLetters"
        :Effect "Allow"
        :Principal {:Service "events.amazonaws.com"}
        :Action "sqs:SendMessage"
-       :Resource (get-att :BillingQueue :Arn)
+       :Resource (get-att :BillingDlq :Arn)
        :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-      (secure-transport-deny "sqs:*" (get-att :BillingQueue :Arn))]}}})
+      (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
 (defn- purge-function-arn []
   (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanmemory-purge"))
@@ -330,8 +333,8 @@
          :Action audit-denied-actions
          :Resource (get-att :AuditTable :Arn)}
         {:Effect "Allow"
-         :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-         :Resource (get-att :BillingQueue :Arn)}]
+         :Action ["sqs:SendMessage"]
+         :Resource (get-att :BillingDlq :Arn)}]
        (secret-statements :billing true false))}}]}})
 
 (defn- public-url []
@@ -390,16 +393,14 @@
       {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
        :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
        :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}
-       :SANMEMORY_BILLING_QUEUE_URL {:Ref :BillingQueue}
        :SANMEMORY_PUBLIC_URL (public-url)}
       (ssm-env core-parameters versions :billing)
       (ssm-env stripe-parameters versions :billing))}
-    :Events
-    {:Drain {:Type "Schedule"
-             :Properties {:Schedule "rate(5 minutes)"
-                          :Name (prefix-name "billing-drain")
-                          :Description "Drains Stripe billing SQS queue on a 5-minute timer to avoid empty-queue polling charges."
-                          :Enabled true}}}}})
+    :ReservedConcurrentExecutions 1
+    :EventInvokeConfig
+    {:MaximumRetryAttempts billing-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :BillingDlq :Arn)}}}}})
 
 (defn resource-purge-function [purge-code-uri]
   {:Type "AWS::Serverless::Function"
@@ -535,10 +536,10 @@
      (when stripe?
        {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-billing"))
         :BillingDlq (resource-billing-dlq)
-        :BillingQueue (resource-billing-queue)
         :StripeEventBus (resource-stripe-event-bus)
         :StripeRule (resource-stripe-rule)
-        :BillingQueuePolicy (resource-billing-queue-policy)
+        :BillingDlqPolicy (resource-billing-dlq-policy)
+        :BillingInvokePermission (resource-billing-invoke-permission)
         :BillingFunctionRole (resource-billing-role)
         :BillingFunction (resource-billing-function billing-code-uri ssm-versions)}))
 
