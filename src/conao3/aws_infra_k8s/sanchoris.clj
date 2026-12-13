@@ -549,7 +549,7 @@
     :tables (table-statements table-spec)
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
-    ;; worker は両バケットのオブジェクトを消せる (ストアのオブジェクト、添付、Cloud Workspace の受け渡し)
+    ;; worker は両バケットのオブジェクトを消せる
     :delete-objects [{:Effect "Allow"
                       :Action "s3:DeleteObject"
                       :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
