@@ -73,12 +73,12 @@
       (is (= "customers" (:CUSTOMER_INDEX (env template function))) (name function)))
     (is (= "customers" (:CUSTOMER_INDEX (env without-stripe :ApiFunction))))
     (is (= #{"dynamodb:Query"} (actions-on template :BillingFunctionRole index-arn)))
-    (is (empty? (actions-on template :ApiFunctionRole index-arn)))))
+    (is (= #{"dynamodb:Query"} (actions-on template :ApiFunctionRole index-arn)))))
 
 (deftest account-store-permissions
   (let [template (template true)
         arn (fn [table] {"Fn::GetAtt" [table :Arn]})]
-    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem" "dynamodb:Scan"}
+    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"}
            (actions-on template :ApiFunctionRole (arn :AccountsTable))))
     (is (= #{"dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"}
            (actions-on template :ApiFunctionRole (arn :JobsTable))))

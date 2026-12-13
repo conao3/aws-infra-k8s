@@ -82,8 +82,9 @@
 
 ;; --- アカウント ---
 
-;; Stripe の顧客の索引 (GSI)。顧客を持つアカウントごとの `customer#<顧客 ID>` の項目だけが hasCustomer を持つ (疎な索引)。
-;; 全顧客の同期 (billing の `sync-all-users` と `vp run admin:billing-sync`) が Scan でなく Query で読む。環境変数 CUSTOMER_INDEX で渡す
+;; Stripe の顧客と利用者の索引 (GSI、疎な索引)。顧客を持つアカウントごとの `customer#<顧客 ID>` の項目が hasCustomer = "yes"、
+;; 開いているか閉じた利用者の記録 (`user#<userId>`) が hasCustomer = "user" を持つ (消去した記録は持たない)。
+;; 全顧客の同期 (billing の `sync-all-users` と `vp run sync-all-users`) と運営の利用者一覧が Scan でなく Query で読む。環境変数 CUSTOMER_INDEX で渡す
 (def customer-index "customers")
 
 ;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・admin・version・Stripe の契約。
@@ -309,10 +310,14 @@
       :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"]
       :Resource (get-att :JobsTable :Arn)}
      ;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem はジョブと利用量の書き込みで
-     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除、Scan は運営の利用者一覧 (ページ送り)
+     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除
      {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem" "dynamodb:Scan"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"]
       :Resource (get-att :AccountsTable :Arn)}
+     ;; 運営の利用者一覧が索引の利用者の区画 (hasCustomer = "user") を Query で読む (Scan はしない)
+     {:Effect "Allow"
+      :Action ["dynamodb:Query"]
+      :Resource (customer-index-arn)}
      ;; Query と DeleteItem はアカウントの削除 (利用者の利用量を全部消す)
      {:Effect "Allow"
       :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"]
