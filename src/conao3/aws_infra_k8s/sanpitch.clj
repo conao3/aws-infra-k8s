@@ -3,7 +3,8 @@
    - API Gateway HTTP API v2 behind Cloudflare (custom domain <env>-sanpitch.sancode.dev / sanpitch.sancode.dev)
    - JVM Clojure x86_64 Lambda `api` (provided.al2023, bundled JRE, `bootstrap` at the zip root) serving every route
    - DynamoDB on-demand `<prefix>-sanpitch-main` (pk/sk + gsi1 + TTL `ttl`)
-   - S3 private `assets` bucket (SSE-S3 AES256, TLS-only); `api` redirects /assets/<key> to a presigned GET URL
+   - S3 private `assets` bucket (SSE-S3 AES256, TLS-only, CORS GET/HEAD from the app origin); `api` answers
+     /api/assets/<key> with a presigned GET URL that the browser downloads
    - Optional Stripe EventBridge rule (`metadata.app = sanpitch`) -> Lambda `billing` (same zip as `api`), invoked
      asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
    Zero CloudWatch Alarms, zero notification SNS topics, no KMS and no Secrets Manager per san-products.md."
@@ -121,12 +122,30 @@
     ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
     :SSESpecification {:SSEEnabled false}}})
 
+(defn- public-url []
+  {"Fn::If" ["UseApiDomain"
+             (sub "https://${ApiDomainName}")
+             (get-att :HttpApi :ApiEndpoint)]})
+
+;; The local web client (`nix run .` in sanpitch, port 4173) may complete sign-in and download assets through the dev stack only.
+(def local-origin "http://localhost:4173")
+
+(def assets-cors-max-age-sec 3600)
+
+(defn- assets-cors []
+  {:CorsRules [{:Id "app-download"
+                :AllowedMethods ["GET" "HEAD"]
+                :AllowedOrigins {"Fn::If" ["IsDev" [(public-url) local-origin] [(public-url)]]}
+                :ExposedHeaders ["Content-Length" "ETag"]
+                :MaxAge assets-cors-max-age-sec}]})
+
 (defn resource-assets-bucket []
   {:Type "AWS::S3::Bucket"
    :DeletionPolicy "Retain"
    :UpdateReplacePolicy "Retain"
    :Properties
-   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+   {:CorsConfiguration (assets-cors)
+    :PublicAccessBlockConfiguration {:BlockPublicAcls true
                                      :BlockPublicPolicy true
                                      :IgnorePublicAcls true
                                      :RestrictPublicBuckets true}
@@ -256,14 +275,6 @@
         (secret-statements :billing true))}}]}})
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
-
-(defn- public-url []
-  {"Fn::If" ["UseApiDomain"
-             (sub "https://${ApiDomainName}")
-             (get-att :HttpApi :ApiEndpoint)]})
-
-;; The local web client (`nix run .` in sanpitch, port 4173) may complete sign-in through the dev stack only.
-(def local-origin "http://localhost:4173")
 
 (defn- redirect-origins []
   {"Fn::If" ["IsDev"

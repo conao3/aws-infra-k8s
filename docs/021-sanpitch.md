@@ -11,7 +11,7 @@ flowchart LR
   APIGW --> ApiFn["Lambda: <prefix>-sanpitch-api (JVM Clojure + bundled JRE, provided.al2023, x86_64, 1024 MB, 29 s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanpitchUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanpitch-main (pk/sk + gsi1, TTL ttl, PITR, DeletionProtection)"]
-  ApiFn -- "GetObject, ListBucket; /assets/<key> -> presigned URL" --> S3["S3: AssetsBucket (private, SSE-S3 AES256, TLS-only)"]
+  ApiFn -- "GetObject, ListBucket; /api/assets/<key> -> presigned URL" --> S3["S3: AssetsBucket (private, SSE-S3 AES256, TLS-only, CORS)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule (metadata.app = sanpitch)"]
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanpitch-billing (same zip, 1024 MB, 60 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanpitch-billing-dlq (14 d, no SSE)"]
@@ -36,7 +36,7 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 | `ApiDomainNameResource`, `ApiMapping` | Custom domain `<env>-sanpitch.sancode.dev` / `sanpitch.sancode.dev` | Created only with a certificate (`UseApiDomain`); the default `execute-api` endpoint is then disabled |
 | `ApiFunction` | Lambda `<prefix>-sanpitch-api` | `provided.al2023`, x86_64, handler `api`, 1024 MB, 29 s, JSON log format, log group `/aws/lambda/<prefix>-sanpitch-api` |
 | `MainTable` | DynamoDB `<prefix>-sanpitch-main` | On-demand, `pk`/`sk` strings, GSI `gsi1` (`gsi1pk`/`gsi1sk`, projection ALL), TTL attribute `ttl`, PITR, deletion protection, default AWS owned key (`SSESpecification: {SSEEnabled: false}`), `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
-| `AssetsBucket`, `AssetsBucketPolicy` | S3 bucket (generated name, output `SanpitchAssetsBucket`) | Block Public Access, bucket owner enforced, SSE-S3 AES256, policy denying non-TLS requests, incomplete multipart uploads aborted after 1 day, `Retain` |
+| `AssetsBucket`, `AssetsBucketPolicy` | S3 bucket (generated name, output `SanpitchAssetsBucket`) | Block Public Access, bucket owner enforced, SSE-S3 AES256, policy denying non-TLS requests, incomplete multipart uploads aborted after 1 day, `Retain`. CORS rule `app-download`: `GET` and `HEAD` from `SANPITCH_PUBLIC_URL`, plus `http://localhost:4173` on dev; exposes `Content-Length` and `ETag`; `MaxAge` 3600 |
 | `StripeEventBus`, `StripeRule` | EventBridge bus on the Stripe partner event source, rule `<prefix>-sanpitch-stripe` | Stripe only. Pattern `source` prefix `aws.partner/stripe.com` and `detail.data.object.metadata.app = ["sanpitch"]`; target `billing` with `MaximumEventAgeInSeconds` 86400 and a dead-letter queue |
 | `BillingFunction` | Lambda `<prefix>-sanpitch-billing` | Stripe only. Same zip as `api`, handler `billing`, 1024 MB, 60 s, reserved concurrency 1, `EventInvokeConfig` 2 retries with on-failure destination `billing-dlq` |
 | `BillingDlq`, `BillingDlqPolicy` | SQS `<prefix>-sanpitch-billing-dlq` | Stripe only. 14 days retention, `SqsManagedSseEnabled: false`, `sqs:SendMessage` allowed only from the rule, non-TLS denied |
@@ -52,7 +52,7 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 
 - Code: one zip with `bootstrap` (launching the bundled JRE) at its root. `deploy sanpitch` reads `SANPITCH_LAMBDA_ZIP` (default `~/ghq/github.com/sancode-org/sanpitch/target/lambda/api.zip`) and stops when the file is missing or has no root `bootstrap`.
 - Both functions run the same zip. The custom runtime receives the handler name in `_HANDLER`: `api` for HTTP requests (API Gateway payload 2.0) and `billing` for Stripe EventBridge events.
-- `/assets/<key>` is served by redirecting to a presigned `GetObject` URL on `SANPITCH_ASSETS_BUCKET`; objects are put into the bucket outside the Lambda (the `api` role cannot write).
+- `GET /api/assets/<key>` answers `{"url", "expiresAt"}` with a presigned `GetObject` URL on `SANPITCH_ASSETS_BUCKET` for a signed-in user with paid features; the browser downloads the object from `https://<bucket>.s3.ap-northeast-1.amazonaws.com` under the bucket's CORS rule, and the app's Content-Security-Policy allows `connect-src` to exactly that origin. Objects are put into the bucket outside the Lambda (the `api` role cannot write); the Mecari files live under `mecari/` (keys in sanpitch `docs/mecari.md`).
 
 ### Environment Variables (`api`)
 

@@ -57,6 +57,20 @@
       (is (re-matches #"(\d+\.\d+\.\d+\.\d+/\d+)(,\d+\.\d+\.\d+\.\d+/\d+)+" cloudflare))
       (is (= "" none)))))
 
+(deftest assets-bucket-cors
+  (testing "the browser downloads assets with GET and HEAD from the app origin, and from the local client on dev only"
+    (let [template (cfn false)
+          [rule & more] (get-in (properties template :AssetsBucket) [:CorsConfiguration :CorsRules])
+          [condition dev prd] (get (:AllowedOrigins rule) "Fn::If")
+          public-url (:SANPITCH_PUBLIC_URL (env template :ApiFunction))]
+      (is (nil? more))
+      (is (= ["GET" "HEAD"] (:AllowedMethods rule)))
+      (is (= "IsDev" condition))
+      (is (= [public-url "http://localhost:4173"] dev))
+      (is (= [public-url] prd))
+      (is (= ["Content-Length" "ETag"] (:ExposedHeaders rule)))
+      (is (nil? (:AllowedHeaders rule))))))
+
 (deftest api-function-shape
   (let [api (properties (cfn false) :ApiFunction)]
     (is (= ["provided.al2023" ["x86_64"] 1024 29 "dist/api.zip" {:LogFormat "JSON"}]
