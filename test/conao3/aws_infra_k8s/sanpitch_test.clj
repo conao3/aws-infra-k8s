@@ -30,12 +30,12 @@
 (deftest api-environment-contract
   (testing "without Stripe"
     (is (= #{:SANPITCH_PUBLIC_URL :SANPITCH_AUTH_DOMAIN :SANPITCH_COGNITO_USER_POOL_ID :SANPITCH_COGNITO_CLIENT_ID
-             :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES}
+             :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES :SANPITCH_REDIRECT_ORIGINS}
            (set (keys (env (cfn false) :ApiFunction))))))
   (let [api-env (env (cfn true) :ApiFunction)]
     (testing "with Stripe"
       (is (= #{:SANPITCH_PUBLIC_URL :SANPITCH_AUTH_DOMAIN :SANPITCH_COGNITO_USER_POOL_ID :SANPITCH_COGNITO_CLIENT_ID
-               :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES
+               :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES :SANPITCH_REDIRECT_ORIGINS
                :STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PRICE_MAX :STRIPE_PRICE_ULTRA :STRIPE_PORTAL_CONFIG}
              (set (keys api-env)))))
     (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-UserPoolDomain"}} (:SANPITCH_AUTH_DOMAIN api-env)))
@@ -46,6 +46,13 @@
     (is (= {"Fn::Sub" "/${Prefix}/sanpitch/stripe-secret-key"} (:STRIPE_SECRET_KEY_SSM_PARAM api-env)))
     (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanpitch/stripe-price-pro:2}}"} (:STRIPE_PRICE_PRO api-env)))
     (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanpitch/stripe-price-max}}"} (:STRIPE_PRICE_MAX api-env)))
+    (testing "the local client may complete sign-in on dev only"
+      (let [[condition dev prd] (get (:SANPITCH_REDIRECT_ORIGINS api-env) "Fn::If")
+            public-url (:SANPITCH_PUBLIC_URL api-env)]
+        (is (= "IsDev" condition))
+        (is (= {"Fn::Join" ["," [public-url "http://localhost:4173"]]} dev))
+        (is (= public-url prd))
+        (is (= {"Fn::Equals" [{:Ref :Env} "dev"]} (get-in (cfn true) [:Conditions :IsDev])))))
     (let [[_ cloudflare none] (get (:SANPITCH_ALLOWED_SOURCES api-env) "Fn::If")]
       (is (re-matches #"(\d+\.\d+\.\d+\.\d+/\d+)(,\d+\.\d+\.\d+\.\d+/\d+)+" cloudflare))
       (is (= "" none)))))

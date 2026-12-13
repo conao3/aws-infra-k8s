@@ -41,7 +41,8 @@
 ;; [ssm-name env-var #{functions}]
 ;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM`
 ;; (the parameter name) and reads the value at cold start; the others are resolved into `<env-var>` by a dynamic reference.
-;; Enabled only when all six exist.
+;; The template adds the billing path only when all six exist; `deploy` stops without them, because the app refuses
+;; to start without its Stripe settings.
 (def stripe-parameters
   [["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
@@ -261,6 +262,14 @@
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
+;; The local web client (`nix run .` in sanpitch, port 4173) may complete sign-in through the dev stack only.
+(def local-origin "http://localhost:4173")
+
+(defn- redirect-origins []
+  {"Fn::If" ["IsDev"
+             {"Fn::Join" ["," [(public-url) local-origin]]}
+             (public-url)]})
+
 (defn- common-env []
   {:SANPITCH_TABLE {:Ref :MainTable}
    :SANPITCH_ASSETS_BUCKET {:Ref :AssetsBucket}
@@ -286,6 +295,8 @@
       {:SANPITCH_AUTH_DOMAIN (import-value "UserPoolDomain")
        :SANPITCH_COGNITO_USER_POOL_ID (import-value "UserPool")
        :SANPITCH_COGNITO_CLIENT_ID (import-value "SanpitchUserPoolClient")
+       ;; Origins whose /auth/callback the app relays a code exchange for.
+       :SANPITCH_REDIRECT_ORIGINS (redirect-origins)
        ;; With a custom domain, the app rejects requests whose source IP is outside Cloudflare's IPv4 ranges.
        :SANPITCH_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
       (when stripe? (ssm-env stripe-parameters versions :api)))}}})
@@ -403,7 +414,8 @@
        {:StripeEventSourceName {:Type "String"}}))
 
     :Conditions
-    {:UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}}
+    {:UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}
+     :IsDev {"Fn::Equals" [{:Ref :Env} "dev"]}}
 
     :Resources
     (merge
@@ -509,6 +521,10 @@
         _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanpitch/" prefix))
         stripe-ssm (fetch-ssm-group prefix stripe-parameters)
         stripe? (boolean stripe-ssm)
+        _ (when-not stripe?
+            (throw (ex-info (format "put all six Stripe parameters under /%s/sanpitch/ first; the app does not start without them"
+                                    prefix)
+                            {:prefix prefix})))
         cert-arn (find-certificate-arn prefix)
         file (fs/file "target/cfn/sanpitch.json")]
     (fs/create-dirs (fs/parent file))

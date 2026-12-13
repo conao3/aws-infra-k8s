@@ -64,6 +64,7 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 | `SANPITCH_COGNITO_CLIENT_ID` | Export `<prefix>-SanpitchUserPoolClient` |
 | `SANPITCH_TABLE` | `<prefix>-sanpitch-main` |
 | `SANPITCH_ASSETS_BUCKET` | `AssetsBucket` name |
+| `SANPITCH_REDIRECT_ORIGINS` | Comma-separated origins whose `/auth/callback` the app accepts as a sign-in `redirect_uri`: `SANPITCH_PUBLIC_URL` and `http://localhost:4173` on dev, `SANPITCH_PUBLIC_URL` on prd |
 | `SANPITCH_ALLOWED_SOURCES` | Comma-separated Cloudflare IPv4 CIDRs from `resources/cloudflare-ips.edn` with the custom domain, `""` without it |
 
 `billing` gets `SANPITCH_PUBLIC_URL`, `SANPITCH_TABLE` and `SANPITCH_ASSETS_BUCKET`. Both get the Stripe variables below when Stripe is configured.
@@ -84,7 +85,7 @@ Secrets Manager is not used (`0` secrets). Parameters are SSM Parameter Store St
 | `/<prefix>/sanpitch/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Stripe Customer Portal configuration ID (`bpc_...`) scoped to the sanpitch prices |
 | `/<prefix>/sanpitch/stripe-event-source` | Stack parameter `StripeEventSourceName` | EventBridge bus and rule | Stripe EventBridge destination partner source (`aws.partner/stripe.com/ed_...`) |
 
-The Stripe parameters are optional as a group: `deploy sanpitch` creates the billing path only when all six exist, and the event source name always comes from `stripe-event-source` (not from `STRIPE_EVENT_SOURCE_NAME`). Stripe objects for sanpitch must carry `metadata.app = sanpitch` to reach `billing`. Write values without leading or trailing whitespace (`deploy sanpitch` stops on such values and on `SecureString` parameters).
+`deploy sanpitch` stops unless all six Stripe parameters exist, because the app refuses to start without its Stripe settings (the template generator still renders a stack without them for review), and the event source name always comes from `stripe-event-source` (not from `STRIPE_EVENT_SOURCE_NAME`). Stripe objects for sanpitch must carry `metadata.app = sanpitch` to reach `billing`. Write values without leading or trailing whitespace (`deploy sanpitch` stops on such values and on `SecureString` parameters).
 
 ## Cognito App Client
 
@@ -129,7 +130,7 @@ Steps for a new environment, in order:
    nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanpitch
    ```
 
-   It checks the zip, checks the SSM values under `/<prefix>/sanpitch/`, reads the Stripe parameters, writes `target/cfn/sanpitch.json`, runs `sam validate --lint`, and runs `sam deploy` for `<prefix>-sanpitch`. The custom domain is created when the export `<prefix>-SanpitchCertificateArn` exists (`SANPITCH_CERTIFICATE_ARN` overrides it).
+   It checks the zip, checks the SSM values under `/<prefix>/sanpitch/`, reads the Stripe parameters (and stops when any of the six is missing), writes `target/cfn/sanpitch.json`, runs `sam validate --lint`, and runs `sam deploy` for `<prefix>-sanpitch`. The custom domain is created when the export `<prefix>-SanpitchCertificateArn` exists (`SANPITCH_CERTIFICATE_ARN` overrides it).
 5. Cloudflare DNS: add a **proxied** (orange cloud) CNAME `dev-sanpitch` (prd `sanpitch`) to the stack output `SanpitchApiDomainTarget` (export `<prefix>-SanpitchApiDomainTarget`, the regional API Gateway domain `d-....execute-api.ap-northeast-1.amazonaws.com`), SSL/TLS mode Full (strict):
 
    ```bash
@@ -139,7 +140,7 @@ Steps for a new environment, in order:
 
 6. Dev only: a Cloudflare Access application protecting `dev-sanpitch.sancode.dev` for internal users. No bypass path is needed (Stripe events arrive through EventBridge, not HTTP).
 
-Stripe is added later by writing the six SSM parameters (and the Stripe EventBridge destination for the account in `ap-northeast-1`) and running step 4 again. To deploy new code or a changed SSM value, run step 4 again.
+Write the six Stripe SSM parameters (and create the Stripe EventBridge destination for the account in `ap-northeast-1`) before step 4. To deploy new code or a changed SSM value, run step 4 again.
 
 ## Verification
 
