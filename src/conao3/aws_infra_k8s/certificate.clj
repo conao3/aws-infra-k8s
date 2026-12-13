@@ -77,8 +77,10 @@
                        :output-key :SanrecapCertificateArn}))
 
 (defn deploy-sanchoris
-  "sanchoris の API Gateway (リージョナル) のカスタムドメイン用 (ap-northeast-1)。
-   HTTP API のドメインを主に、WebSocket API (Run channel) のドメインを別名に持つ。"
+  "sanchoris の HTTP API (リージョナル) のカスタムドメイン用 (ap-northeast-1)。
+   HTTP API のドメインを主に、channel のホスト名を別名に持つ。channel のホスト名は Cloudflare Worker の
+   カスタムドメインで、この証明書を使わない。別名を変えると CloudFormation は証明書を置き換えるので、
+   使用中の HTTP API のカスタムドメインを新しい証明書へ移すまで古い証明書を消せない。"
   [param]
   (deploy-stack param {:stack-name (str (-> param :prefix) "-" "sanchoris-certificate")
                        :region "ap-northeast-1"
