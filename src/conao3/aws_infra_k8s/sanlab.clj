@@ -43,8 +43,8 @@
    "dynamodb:Query" "dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"
    "dynamodb:ConditionCheckItem"])
 
-;; Erasure reads items and owner copies, deletes them (in single-item transactions), and rewrites audit
-;; entries and the user record with PutItem.
+;; Erasure reads items and owner copies, deletes them one DeleteItem each, and rewrites audit entries
+;; and the user record with PutItem. It sends no TransactWriteItems.
 (def erasure-item-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 
