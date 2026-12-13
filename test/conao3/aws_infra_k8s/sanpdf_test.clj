@@ -23,3 +23,14 @@
     (fs/write-bytes text (.getBytes "#!/bin/sh\necho not an ELF file\n"))
     (fs/delete-on-exit text)
     (t/is (nil? (sanpdf/elf-architecture text)))))
+
+(t/deftest erasure-runs-in-the-billing-function-test
+  (let [resources (:Resources (sanpdf/cfn {:code-uri "dist/lambda" :stripe? true :ssm-versions nil}))
+        statements (fn [role] (get-in resources [role :Properties :Policies 0 :PolicyDocument :Statement]))
+        invokes (fn [role] (filter #(= "lambda:InvokeFunction" (:Action %)) (statements role)))]
+    (t/is (= {:Ref :BillingFunction}
+             (get-in resources [:ApiFunction :Properties :Environment :Variables :SANPDF_ERASURE_FUNCTION])))
+    (t/is (= [{"Fn::GetAtt" [:BillingFunction :Arn]}] (map :Resource (invokes :ApiFunctionRole))))
+    (t/is (= [{"Fn::Sub" "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-billing"}]
+             (map :Resource (invokes :BillingFunctionRole))))
+    (t/is (nil? (get-in resources [:BillingFunction :Properties :Events])) "no schedule invokes it")))

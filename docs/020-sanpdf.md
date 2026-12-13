@@ -1,6 +1,6 @@
 # 020: sanpdf
 
-The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Lambda (`api`, the GraalVM native image of the Clojure API) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event (reserved concurrency 1, two Lambda retries, `RetryPolicy.MaximumEventAgeInSeconds` 86400 on the rule), and the DLQ `<prefix>-sanpdf-billing-dlq` that receives failed invocations and undeliverable events (its queue policy allows `sqs:SendMessage` only from the rule and denies non-TLS requests). No Lambda runs on a schedule.
+The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Lambda (`api`, the GraalVM native image of the Clojure API) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event (reserved concurrency 1, two Lambda retries, `RetryPolicy.MaximumEventAgeInSeconds` 86400 on the rule), and the DLQ `<prefix>-sanpdf-billing-dlq` that receives failed invocations and undeliverable events (its queue policy allows `sqs:SendMessage` only from the rule and denies non-TLS requests). The `billing` Lambda also runs account erasures: the `api` Lambda invokes it asynchronously (`SANPDF_ERASURE_FUNCTION`, `lambda:InvokeFunction` on the billing function), and an erasure run that nears its timeout invokes the function again asynchronously (`lambda:InvokeFunction` on itself); a failed run is retried and then sent to the same DLQ. No Lambda runs on a schedule.
 
 ## Architecture Diagram
 
@@ -16,6 +16,8 @@ flowchart LR
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, x86_64, 256 MB, 30 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanpdf-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
+  ApiFn -- "async Invoke: account erasure" --> BillingFn
+  BillingFn -- "async Invoke: erasure continues" --> BillingFn
 ```
 
 ## Stacks

@@ -184,14 +184,23 @@
    "sanpdf"
    (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters)) secret-parameters function)))
 
+(defn- billing-function-arn
+  "The billing function's ARN by name, so that its own role can name it without a cycle."
+  []
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-billing"))
+
 (defn resource-api-function-role [stripe?]
   (lambda-role
    "sanpdf-api"
    :ApiLogGroup
-   (into [{:Effect "Allow"
-           :Action item-actions
-           :Resource (get-att :SanpdfTable :Arn)}]
-         (secret-statements :api stripe?))))
+   (cond-> (into [{:Effect "Allow"
+                   :Action item-actions
+                   :Resource (get-att :SanpdfTable :Arn)}]
+                 (secret-statements :api stripe?))
+     ;; The API starts an account erasure by invoking the billing function asynchronously.
+     stripe? (conj {:Effect "Allow"
+                    :Action "lambda:InvokeFunction"
+                    :Resource (get-att :BillingFunction :Arn)}))))
 
 (defn resource-billing-function-role []
   (lambda-role
@@ -202,7 +211,11 @@
            :Resource (get-att :SanpdfTable :Arn)}
           {:Effect "Allow"
            :Action ["sqs:SendMessage"]
-           :Resource (get-att :BillingDlq :Arn)}]
+           :Resource (get-att :BillingDlq :Arn)}
+          ;; An erasure run that nears its timeout continues in a new asynchronous invocation.
+          {:Effect "Allow"
+           :Action "lambda:InvokeFunction"
+           :Resource (billing-function-arn)}]
          (secret-statements :billing true))))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
@@ -237,7 +250,9 @@
        ;; With a custom domain, reject requests outside Cloudflare's published IP ranges with 403.
        :SANPDF_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
       (ssm-env core-parameters versions :api)
-      (when stripe? (ssm-env stripe-parameters versions :api)))}}})
+      (when stripe?
+        (merge (ssm-env stripe-parameters versions :api)
+               {:SANPDF_ERASURE_FUNCTION {:Ref :BillingFunction}})))}}})
 
 (defn resource-billing-function [code-uri versions]
   {:Type "AWS::Serverless::Function"
