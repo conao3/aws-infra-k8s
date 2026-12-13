@@ -1,7 +1,9 @@
 (ns conao3.aws-infra-k8s.sanchoris
-  "sanchoris (sancode-org/sanchoris) の基盤。制御側はサーバーレス: API Gateway の HTTP API (GraphQL、webhook、OAuth、画面) と
-  WebSocket API (Thread channel) の api Lambda、DynamoDB (main は stream 付き、audit は追記だけ)、S3 (docs / records、SSE-S3)、
-  SQS FIFO の作業キューとそれを消費する worker の Lambda、main の stream を作業キューと EventBridge Scheduler と接続に渡す dispatcher の Lambda。
+  "sanchoris (sancode-org/sanchoris) の基盤。制御側はサーバーレス: API Gateway の HTTP API (GraphQL、webhook、OAuth、画面、
+  channel の presence 報告) の api Lambda、DynamoDB (main は stream 付き、audit は追記だけ)、S3 (docs / records、SSE-S3)、
+  SQS FIFO の作業キューとそれを消費する worker の Lambda、main の stream を作業キューと EventBridge Scheduler と channel に渡す dispatcher の Lambda。
+  ライブの channel は Cloudflare Worker `sanchoris-channel` (dev は `dev-sanchoris-channel`、チャネルのホスト名の Workers カスタムドメイン) で、
+  このリポジトリの外で管理する。
   Workspace だけが ECS Fargate で動き、公開サブネットで公開 IP を持つ。Workspace は受け口を持たず、Workspace 同士は通信しない。
   認証は共有の Cognito ユーザープール (cognito スタック。先にデプロイする) の ID トークンで、api が検証する。k8s には載せない。
   表の定義は sanchoris の `infra/tables.json`、Lambda のコードは sanchoris の `infra/lambda/package` が作る `target/lambda/control.zip` (3 関数で共通)。"
@@ -14,7 +16,7 @@
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
-;; HTTP API と WebSocket API の統合の上限
+;; HTTP API の統合の上限
 (def http-timeout-sec 29)
 (def worker-timeout-sec 120)
 (def work-visibility-timeout-sec (* 6 worker-timeout-sec))
@@ -52,7 +54,7 @@
 ;; --- Lambda 関数 ---
 ;; 3 関数は同じパッケージ (sanchoris の infra/lambda/package が作る control.zip) を使い、役割を関数名で決める。:env は環境変数のまとまり (env-vars)、:secrets は環境変数に入れる秘密、
 ;; :grants は IAM の許可のまとまり (grant-statements)、:reserved は予約同時実行 (他製品と共有するアカウントの 1000 から取り置き、同時にこの関数の上限にもなる)。
-;; api は HTTP API と WebSocket API のスロットルの和 (50 + 100 リクエスト/秒) に p99 の所要時間 (prd で約 0.2 秒) を掛けた約 30 に余裕を見た 50、
+;; api は HTTP API のスロットル (50 リクエスト/秒) のリクエストが 1 秒かかっても受けられる 50 (prd の p99 は約 0.2 秒)、
 ;; worker は作業キューの MaximumConcurrency と同じ値 (下回ると Lambda がメッセージを絞る)、
 ;; dispatcher は main の stream の開いたシャード (dev、prd とも 4) が分割で増える分を見込んだ 10
 
@@ -64,30 +66,22 @@
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
                                    "SANCHORIS_CHANNEL_KEY"])
-    :grants [:tables :docs :records :delete-store-objects :connections]
+    :grants [:tables :docs :records :delete-store-objects]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
-    :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :ecs]
+    :grants [:tables :docs :records :delete-objects :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
     :env (into common-env [:scheduler])
     :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
-    :grants [:tables :docs :records :delete-store-objects :connections :stream :work-send :schedules]
+    :grants [:tables :docs :records :delete-store-objects :stream :work-send :schedules]
     :reserved 10}])
 
 (def api-function "Api")
 (def work-function "Worker")
 (def stream-function "Dispatcher")
-
-;; WebSocket API のステージ名。関数の環境変数と IAM はステージを参照せずこの名前で書く
-;; (ステージが $connect のルート、ひいてはオーソライザーの api 関数に依存するので、参照すると循環する)
-(def channel-stage-name "prod")
-(def channel-routes ["$connect" "$disconnect" "$default"])
-;; Cloudflare は 100 秒余り無通信の WebSocket を切るので、クライアントは 1 分ごとに {"action":"keepalive"} を送る。
-;; このルートは MOCK 統合で API Gateway 内で完結し (Lambda も DynamoDB も使わない)、応答も返さない
-(def channel-keepalive-route "keepalive")
 
 ;; --- SSM パラメータ (Standard の String、`/<prefix>/sanchoris/<名前>`。KMS を使わない) ---
 ;; 秘密値 (`ssm-cold-start-secrets`) はパラメータ名 (`<ENV>_SSM_PARAM`) のみを Lambda 環境変数へ渡し、
@@ -497,29 +491,16 @@
 (defn- function-id [f] (keyword (str (:id f) "Function")))
 (defn- function-arn [id] (get-att (keyword (str id "Function")) :Arn))
 
-(defn- channel-url []
-  {"Fn::If" ["UseApiDomains"
-             (sub "wss://${ChannelDomainName}")
-             (sub (str "wss://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/" channel-stage-name))]})
-
 (defn- public-url []
   {"Fn::If" ["UseApiDomains"
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
-(defn- channel-endpoint
-  "API Gateway Management API (@connections) の呼び先。カスタムドメインがあるときは execute-api のエンドポイントを止めるので、
-   カスタムドメイン (Cloudflare の proxied の CNAME) を通る。"
-  []
-  {"Fn::If" ["UseApiDomains"
-             (sub "https://${ChannelDomainName}")
-             (sub (str "https://${ChannelApi}.execute-api.${AWS::Region}.amazonaws.com/" channel-stage-name))]})
-
-(defn- channel-worker-url
-  "Cloudflare Worker sanchoris-channel の URL (チャネルのホスト名にかけた Worker のルートが /v1/* を受ける)。
-   カスタムドメインがないときは空で、関数は API Gateway のチャネルだけを使う。"
+(defn- channel-url
+  "Cloudflare Worker sanchoris-channel の URL (チャネルのホスト名 ChannelDomainName の Workers カスタムドメイン)。
+   ChannelDomainName が空なら空で、関数は channel を使わない。"
   [scheme path]
-  {"Fn::If" ["UseApiDomains" (sub (str scheme "://${ChannelDomainName}" path)) ""]})
+  {"Fn::If" ["HasChannelDomain" (sub (str scheme "://${ChannelDomainName}" path)) ""]})
 
 (defn env-vars
   "環境変数のまとまり。名前と意味は sanchoris の docs/architecture.md「Lambda functions」「Environment」。"
@@ -539,12 +520,10 @@
     :frontend {:SANCHORIS_FRONTEND_DIR "/var/task/apps/frontend/dist"}
     :github-api {:GITHUB_URL "https://github.com"
                  :GITHUB_API_URL "https://api.github.com"}
-    ;; SANCHORIS_CHANNEL_URL と ENDPOINT は API Gateway のチャネル、CONNECT_URL、NOTIFY_URL、ENV は Worker のチャネル。
-    ;; Worker の設定と鍵 (SANCHORIS_CHANNEL_KEY) がそろった関数だけが Worker を使う (sanchoris の docs/architecture.md「Live updates」)
-    :channel {:SANCHORIS_CHANNEL_ENDPOINT (channel-endpoint)
-              :SANCHORIS_CHANNEL_URL (channel-url)
-              :SANCHORIS_CHANNEL_CONNECT_URL (channel-worker-url "wss" "/v1/connect")
-              :SANCHORIS_CHANNEL_NOTIFY_URL (channel-worker-url "https" "/v1/notify")
+    ;; Worker channel の URL と環境名。URL と鍵 (SANCHORIS_CHANNEL_KEY) がそろった関数だけが Worker を使う
+    ;; (sanchoris の docs/architecture.md「Live updates」)
+    :channel {:SANCHORIS_CHANNEL_CONNECT_URL (channel-url "wss" "/v1/connect")
+              :SANCHORIS_CHANNEL_NOTIFY_URL (channel-url "https" "/v1/notify")
               :SANCHORIS_CHANNEL_ENV {:Ref :Env}}
     :work-queue {:SANCHORIS_WORK_QUEUE_URL {:Ref :WorkQueue}
                  :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)}
@@ -574,10 +553,6 @@
     :delete-store-objects [{:Effect "Allow"
                             :Action "s3:DeleteObject"
                             :Resource [(sub "${DocsBucket.Arn}/clj-store/*") (sub "${RecordsBucket.Arn}/attachments/*")]}]
-    :connections [{:Effect "Allow"
-                   :Action "execute-api:ManageConnections"
-                   :Resource [(sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/" channel-stage-name "/POST/@connections/*"))
-                              (sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/" channel-stage-name "/DELETE/@connections/*"))]}]
     :work-consume [{:Effect "Allow"
                     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes" "sqs:ChangeMessageVisibility"]
                     :Resource (get-att :WorkQueue :Arn)}]
@@ -761,80 +736,6 @@
     :Principal "apigateway.amazonaws.com"
     :SourceArn (sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${" (name api) "}/" source-path))}})
 
-;; --- API Gateway: WebSocket API (Thread channel) ---
-;; 全ルートを api の Lambda に統合する。$connect は ticket クエリの短命チケットを api が検証し、無効なら 401 で接続を拒否する
-
-(defn- lambda-invocation-uri [function-id]
-  (sub (str "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${"
-            function-id "Function.Arn}/invocations")))
-
-(defn resource-channel-api []
-  {:Type "AWS::ApiGatewayV2::Api"
-   :Properties
-   {:Name (prefix-name "channel")
-    :ProtocolType "WEBSOCKET"
-    :RouteSelectionExpression "$request.body.action"
-    :DisableExecuteApiEndpoint {"Fn::If" ["UseApiDomains" true false]}}})
-
-(defn resource-channel-integration []
-  {:Type "AWS::ApiGatewayV2::Integration"
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :IntegrationType "AWS_PROXY"
-    :IntegrationUri (lambda-invocation-uri api-function)}})
-
-(defn resource-channel-keepalive-integration []
-  {:Type "AWS::ApiGatewayV2::Integration"
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :IntegrationType "MOCK"
-    :TemplateSelectionExpression "200"
-    :RequestTemplates {"200" "{\"statusCode\": 200}"}}})
-
-(defn resource-channel-keepalive-route []
-  {:Type "AWS::ApiGatewayV2::Route"
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :RouteKey channel-keepalive-route
-    :AuthorizationType "NONE"
-    :Target (sub "integrations/${ChannelKeepaliveIntegration}")}})
-
-(defn resource-channel-route [route-key]
-  {:Type "AWS::ApiGatewayV2::Route"
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :RouteKey route-key
-    :AuthorizationType "NONE"
-    :Target (sub "integrations/${ChannelIntegration}")}})
-
-(defn resource-channel-stage
-  "アクセスログは API Gateway のアカウント設定のロール (sanrecap スタックが設定する) で書く。
-   スロットルは全 agent、Host、ブラウザーで共有する (WebSocket API に接続ごとの上限はない)。
-   prd の 2 週間の受信フレームは最大 16 件/秒なので、Workspace が増えても余るよう 100 件/秒 (バースト 200)。
-   $connect は毎回 api の Lambda を呼ぶので、再接続の嵐でも api を埋めないよう 10 件/秒 (バースト 20) に絞る。"
-  []
-  {:Type "AWS::ApiGatewayV2::Stage"
-   :DependsOn ["ChannelConnectRoute"]
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :StageName channel-stage-name
-    :AutoDeploy true
-    :DefaultRouteSettings {:ThrottlingRateLimit 100
-                           :ThrottlingBurstLimit 200}
-    :RouteSettings {"$connect" {:ThrottlingRateLimit 10
-                                :ThrottlingBurstLimit 20}}
-    :AccessLogSettings
-    {:DestinationArn (get-att :ChannelAccessLogGroup :Arn)
-     :Format (access-log-format
-              {:requestId "$context.requestId"
-               :requestTime "$context.requestTime"
-               :ip "$context.identity.sourceIp"
-               :routeKey "$context.routeKey"
-               :eventType "$context.eventType"
-               :connectionId "$context.connectionId"
-               :status "$context.status"
-               :integrationError "$context.integrationErrorMessage"})}}})
-
 ;; --- カスタムドメイン (Cloudflare の背後) ---
 
 (defn resource-domain-name [domain-param]
@@ -872,9 +773,6 @@
                      [(function-id f) (resource-function f table-spec code-zip)]]))
                 functions)))
 
-(defn- route-id [prefix route-key]
-  (keyword (str prefix (str/join (map str/capitalize (re-seq #"[A-Za-z]+" route-key))) "Route")))
-
 (defn cfn
   "stripe? で Stripe の秘密と ID を api に渡し、apple? で api に Sign in with Apple の鍵を渡す。
    ssm-versions は SSM パラメータの名前からバージョンへの写像 (nil ならバージョンを付けない)。"
@@ -896,8 +794,8 @@
     :Conditions
     {:DevWorkspaceImages {"Fn::Equals" [{:Ref :Env} "dev"]}
      :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
-                                {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}
-                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
+                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}
+     :HasChannelDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}}
 
     :Resources
     (merge
@@ -952,20 +850,8 @@
       :HttpInvokePermission (resource-invoke-permission api-function :HttpApi "*")
       :HttpDefaultRoute (resource-http-route "$default")}
 
-     {:ChannelAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanchoris-channel-access"))
-      :ChannelApi (resource-channel-api)
-      :ChannelIntegration (resource-channel-integration)
-      :ChannelKeepaliveIntegration (resource-channel-keepalive-integration)
-      :ChannelKeepaliveRoute (resource-channel-keepalive-route)
-      :ChannelStage (resource-channel-stage)
-      :ChannelInvokePermission (resource-invoke-permission api-function :ChannelApi "*")}
-     (into {} (for [route-key channel-routes]
-                [(route-id "Channel" route-key) (resource-channel-route route-key)]))
-
      {:HttpDomain (resource-domain-name :ApiDomainName)
-      :HttpApiMapping (assoc (resource-api-mapping :HttpDomain :HttpApi "$default") :DependsOn ["HttpStage"])
-      :ChannelDomain (resource-domain-name :ChannelDomainName)
-      :ChannelApiMapping (resource-api-mapping :ChannelDomain :ChannelApi {:Ref :ChannelStage})})
+      :HttpApiMapping (assoc (resource-api-mapping :HttpDomain :HttpApi "$default") :DependsOn ["HttpStage"])})
 
     :Outputs
     (merge
@@ -974,10 +860,8 @@
        (into {} (for [table (:tables table-spec)]
                   [(keyword (str "Sanchoris" (:logicalId table))) {:Ref (table-id table)}]))
        {:SanchorisPublicUrl (public-url)
-        :SanchorisChannelUrl (channel-url)
         :SanchorisDocsBucket {:Ref :DocsBucket}
         :SanchorisRecordsBucket {:Ref :RecordsBucket}
-        :SanchorisChannelEndpoint (channel-endpoint)
         :SanchorisWorkQueueUrl {:Ref :WorkQueue}
         :SanchorisWorkDlqUrl {:Ref :WorkDlq}
         :SanchorisDispatcherDlqUrl {:Ref :DispatcherDlq}
@@ -987,12 +871,10 @@
         :SanchorisPublicSubnets {"Fn::Join" ["," (mapv (fn [[id]] {:Ref id}) public-subnets)]}}))
      ;; Cloudflare の CNAME の向け先 (カスタムドメインを作ったときだけ)
      {:SanchorisApiDomainTarget {:Condition "UseApiDomains"
-                                 :Value (get-att :HttpDomain :RegionalDomainName)}
-      :SanchorisChannelDomainTarget {:Condition "UseApiDomains"
-                                     :Value (get-att :ChannelDomain :RegionalDomainName)}})}))
+                                 :Value (get-att :HttpDomain :RegionalDomainName)}})}))
 
 (defn- certificate-arn
-  "`deploy sanchoris-certificate` が ap-northeast-1 に作った証明書の ARN。まだ無ければ nil (カスタムドメインを作らない)。"
+  "`deploy sanchoris-certificate` が ap-northeast-1 に作った証明書の ARN。まだ無ければ nil (HTTP API のカスタムドメインを作らない)。"
   [prefix]
   (let [out (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
                                  "--query" (format "Exports[?Name=='%s-SanchorisCertificateArn'].Value | [0]" prefix)
@@ -1069,12 +951,12 @@
   (let [cert (or (System/getenv "SANCHORIS_CERTIFICATE_ARN") (certificate-arn (-> param :prefix)))]
     (cond-> {:Env (-> param :env)
              :Prefix (-> param :prefix)
+             :ChannelDomainName (:sanchoris-channel-domain-name param)
              :WorkspaceImageTag (or (System/getenv "SANCHORIS_WORKSPACE_IMAGE_TAG") "latest")
              :RuntimeImageTag (or (System/getenv "SANCHORIS_RUNTIME_IMAGE_TAG") "runtime-latest")
              :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")}
       cert
       (assoc :ApiDomainName (:sanchoris-domain-name param)
-             :ChannelDomainName (:sanchoris-channel-domain-name param)
              :CertificateArn cert))))
 
 (defn- write-template

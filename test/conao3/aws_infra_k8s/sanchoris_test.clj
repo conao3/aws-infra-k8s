@@ -93,43 +93,39 @@
            (reserved :WorkerFunction)
            (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
 
-(deftest the-channel-throttles-connects-below-frames
-  (let [stage (get-in (template) [:Resources :ChannelStage])]
-    (is (= {:ThrottlingRateLimit 100 :ThrottlingBurstLimit 200} (get-in stage [:Properties :DefaultRouteSettings])))
-    (is (= {:ThrottlingRateLimit 10 :ThrottlingBurstLimit 20} (get-in stage [:Properties :RouteSettings "$connect"])))
-    (is (contains? (:Resources (template)) (keyword (first (:DependsOn stage)))))))
-
-(deftest the-channel-authenticates-in-the-connect-integration
-  (let [resources (:Resources (template))]
-    (is (not-any? #(= "AWS::ApiGatewayV2::Authorizer" (:Type %)) (vals resources)))
-    (is (= #{"NONE"} (set (for [[_ r] resources :when (= "AWS::ApiGatewayV2::Route" (:Type r))
-                                :when (= {:Ref :ChannelApi} (get-in r [:Properties :ApiId]))]
-                            (get-in r [:Properties :AuthorizationType])))))))
-
-(deftest the-channel-answers-keepalives-without-the-lambda
-  (let [resources (:Resources (template))
-        route (:ChannelKeepaliveRoute resources)
-        target (get-in route [:Properties :Target])]
-    (is (= "keepalive" (get-in route [:Properties :RouteKey])))
-    (is (= "MOCK" (get-in resources [:ChannelKeepaliveIntegration :Properties :IntegrationType])))
-    (is (str/includes? (pr-str target) "ChannelKeepaliveIntegration"))
-    (is (not-any? #(= "AWS::ApiGatewayV2::RouteResponse" (:Type %)) (vals resources)))))
-
 (deftest api-and-dispatcher-reach-the-worker-channel
   (let [t (template)
         env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
-        worker-url (fn [scheme path] {"Fn::If" ["UseApiDomains" {"Fn::Sub" (str scheme "://${ChannelDomainName}" path)} ""]})]
+        worker-url (fn [scheme path] {"Fn::If" ["HasChannelDomain" {"Fn::Sub" (str scheme "://${ChannelDomainName}" path)} ""]})]
     (doseq [function [:ApiFunction :DispatcherFunction :WorkerFunction]]
       (is (= (worker-url "wss" "/v1/connect") (:SANCHORIS_CHANNEL_CONNECT_URL (env function))))
       (is (= (worker-url "https" "/v1/notify") (:SANCHORIS_CHANNEL_NOTIFY_URL (env function))))
       (is (= {:Ref :Env} (:SANCHORIS_CHANNEL_ENV (env function))))
-      (is (some? (:SANCHORIS_CHANNEL_URL (env function))) "the API Gateway channel stays"))
+      (is (= #{:SANCHORIS_CHANNEL_CONNECT_URL :SANCHORIS_CHANNEL_NOTIFY_URL :SANCHORIS_CHANNEL_ENV}
+             (set (filter #(str/starts-with? (name %) "SANCHORIS_CHANNEL_") (keys (dissoc (env function) :SANCHORIS_CHANNEL_KEY_SSM_PARAM)))))
+          function))
     (doseq [function [:ApiFunction :DispatcherFunction]]
       (is (= "/${Prefix}/sanchoris/channel-key"
              (get-in (env function) [:SANCHORIS_CHANNEL_KEY_SSM_PARAM "Fn::Sub"]))
           "the key is read at cold start, never put in the template"))
     (is (nil? (:SANCHORIS_CHANNEL_KEY_SSM_PARAM (env :WorkerFunction))))
     (is (nil? (:SANCHORIS_CHANNEL_KEY (env :ApiFunction))))))
+
+(deftest the-stack-has-no-websocket-channel
+  (let [t (template)
+        resources (:Resources t)]
+    (is (not-any? #(= "WEBSOCKET" (get-in % [:Properties :ProtocolType])) (vals resources)))
+    (is (= [:HttpDomain] (for [[id r] resources :when (= "AWS::ApiGatewayV2::DomainName" (:Type r))] id)))
+    (is (= [{:Ref :HttpApi}] (for [[_ r] resources :when (= "AWS::ApiGatewayV2::ApiMapping" (:Type r))]
+                               (get-in r [:Properties :ApiId]))))
+    (doseq [role [:ApiFunctionRole :WorkerFunctionRole :DispatcherFunctionRole]]
+      (is (not-any? #(str/starts-with? % "execute-api:") (map first (role-actions t role))) role))
+    (is (not-any? #(str/starts-with? (name %) "SanchorisChannel") (keys (:Outputs t))))
+    (is (not (str/includes? (pr-str (get-in t [:Conditions :UseApiDomains])) "ChannelDomainName")))))
+
+(deftest state-row-deletions-reach-the-dispatcher
+  (is (= {:eventName ["INSERT" "MODIFY" "REMOVE"]}
+         (json/parse-string (get-in (template) [:Resources :MainTableStreamEventSource :Properties :FilterCriteria :Filters 0 :Pattern]) true))))
 
 (deftest no-monitoring-resources
   (let [types (set (map :Type (vals (:Resources (template)))))]
