@@ -1,6 +1,6 @@
 # 014: sanchoris
 
-The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/sancode-org/sanchoris): a serverless control plane (API Gateway, Lambda, DynamoDB, S3, SQS, EventBridge Scheduler) and ECS Fargate for Workspaces. It does not run on k8s and is not part of `deploy all`. The contract with the application is sanchoris `docs/architecture.md` ("Deployed control plane"); the DynamoDB tables come from sanchoris `infra/tables.json`, so the table definitions are never retyped here.
+The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/sancode-org/sanchoris): a serverless control plane (API Gateway, Lambda, DynamoDB, S3, SQS, EventBridge Scheduler) and ECS Fargate for Workspaces. The live channel is the Cloudflare Worker `sanchoris-channel` (see [Worker channel](#worker-channel)), which is managed outside this repository. It does not run on k8s and is not part of `deploy all`. The contract with the application is sanchoris `docs/architecture.md` ("Deployed control plane"); the DynamoDB tables come from sanchoris `infra/tables.json`, so the table definitions are never retyped here.
 
 ## Resources
 
@@ -10,11 +10,10 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Objects | Two S3 buckets with SSE-S3 (`AES256`) as the default encryption, public access blocked, TLS only, versioning off, incomplete multipart uploads aborted after 1 day, noncurrent versions (none while versioning stays off) expired after 30 days: `docs` (kept) and `records` (thread records, logs and attachments, expire after 90 days, the longest `retentionDays` in `infra/plans.json`; uploads under `staging/`, which the control plane checks and copies to the attachments of a thread, expire after 1 day, so the functions leave them to the lifecycle; CORS allows `POST` from the app's origin (`SANCHORIS_PUBLIC_URL`), so the browser posts attachments to S3 with the presigned POST of `prepareAttachments`) |
 | Work queue | SQS FIFO `<prefix>-sanchoris-work.fifo` (content-based deduplication for the schedules, visibility timeout 720 s = 6 x the worker timeout, `maxReceiveCount` 5) and DLQ `-work-dlq.fifo`; standard queue `-dispatcher-dlq` for stream records the dispatcher gave up on |
 | Timers | EventBridge Scheduler group `<prefix>-sanchoris` and the role that lets schedules send to the work queue. The stack has no recurring schedule. The dispatcher keeps at most one one-time schedule per owner in the group, named by the owner hash, at the owner's next deadline (sanchoris `docs/architecture.md`「Owner timers」); it alone has `scheduler:CreateSchedule`, `UpdateSchedule` and `DeleteSchedule` on the group's schedules, `iam:PassRole` of the scheduler role to `scheduler.amazonaws.com` (grant `schedules`), and `SANCHORIS_SCHEDULE_GROUP` and `SANCHORIS_SCHEDULER_ROLE_ARN` (environment group `scheduler`). One-time schedules delete themselves after they run |
-| HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures and the OAuth states itself |
-| Thread channel | The channel of connections opened before the Worker channel (see [Worker channel](#worker-channel)), reached through the Worker's pass-through: API Gateway WebSocket API (stage `prod`, `$connect` / `$disconnect` / `$default` to the api Lambda, and `keepalive` (route selection `$request.body.action`) to a MOCK integration with no route response, so the `{"action":"keepalive"}` that every client sends each minute, because Cloudflare closes a WebSocket after about 100 seconds without traffic, runs no Lambda and reads nothing; JSON access logs; 100 messages/s with a burst of 200, and `$connect` 10/s with a burst of 20, shared by every agent, Host and browser, since a WebSocket API has no limit per connection; prd peaked at 16 incoming messages/s and 4 connects a minute over two weeks of December 2026, and the account allows 10,000 requests/s across all its APIs ([quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/limits.html)) and 500 new WebSocket connections/s ([WebSocket quotas](https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-execution-service-websocket-limits-table.html))). No route has an authorizer: a client connects with the one-minute ticket that sanchoris issues (`GET /events` for browsers and apps, `POST /host` for Hosts) in the `ticket` query parameter, since browsers cannot set headers on a WebSocket, and the api Lambda redeems it on `$connect` and refuses the connection with 401 when it is invalid or expired |
-| Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
+| HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures, the OAuth states and the signatures of the Worker channel's presence reports itself |
+| Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens and the deletion of an owner's state row deletes the owner's one-time schedule; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and the latest `runtime-src-*-amd64` image and the two latest `src-*-amd64` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one x86_64 task definition (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
-| Logs | One log group per Lambda and the two access log groups, with 30 days retention. Workspaces write no CloudWatch logs: the agent's log reaches S3 over the Thread channel |
+| Logs | One log group per Lambda and the access log group of the HTTP API, with 30 days retention. Workspaces write no CloudWatch logs (their task definition has no log driver) |
 
 ## Lambda functions
 
@@ -22,12 +21,12 @@ The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.cl
 
 | Function | Artifact | Trigger | Timeout / memory | Reserved concurrency |
 |----------|----------|---------|------------------|----------------------|
-| `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API and the WebSocket API | 29 s / 512 MB | 50 |
+| `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API | 29 s / 512 MB | 50 |
 | `worker` | the same | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB | `WorkerMaxConcurrency` |
 | `dispatcher` | the same | The stream of `main` | 60 s / 512 MB | 10 |
 
 Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (65 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
-- `api`: the two stage throttles together (HTTP 50 and WebSocket 100 requests per second) times the p99 duration of the api in prd (about 0.2 s over two weeks of December 2026) is about 30; 50 leaves room for slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx (HTTP) or refuses the frame (WebSocket).
+- `api`: the HTTP API stage throttle (50 requests per second) at one second a request is 50; the p99 duration of the api in prd is about 0.2 s (two weeks of December 2026), so the margin covers slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx.
 - `worker`: equal to the `MaximumConcurrency` of the work queue's event source mapping, as [the Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html) asks (a lower reserve throttles messages). It also bounds the `ecs:RunTask` calls and the DynamoDB writes the worker makes at once.
 - `dispatcher`: one invocation per open shard of the stream of `main` (4 in dev and in prd in December 2026); 10 covers the shards that splits add. A throttled shard stops until it gets a slot, so keep this above the open shard count (`aws dynamodbstreams describe-stream`).
 
@@ -53,8 +52,7 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
    | `channel-key` | `SANCHORIS_CHANNEL_KEY` (api and dispatcher; 32 random bytes in unpadded base64url, also the secret `CHANNEL_KEY` of the Worker `sanchoris-channel`, see [Worker channel](#worker-channel)) | `SANCHORIS_CHANNEL_KEY_SSM_PARAM` |
 
 3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the one package of the three functions built there by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace).
-4. The API Gateway account setting has a CloudWatch Logs role (the WebSocket stage writes access logs through it). The `sanrecap` stack sets it in dev and prd.
-5. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
+4. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
 
 ## Custom Workspace images in dev
 
@@ -103,7 +101,8 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 
 | Parameter | Source |
 |-----------|--------|
-| `ApiDomainName`, `ChannelDomainName`, `CertificateArn` | `<env>-sanchoris.sancode.dev`, `<env>-sanchoris-channel.sancode.dev` (prd without the env) and export `<prefix>-SanchorisCertificateArn`, or `SANCHORIS_CERTIFICATE_ARN`. Without the certificate no custom domain is created |
+| `ApiDomainName`, `CertificateArn` | `<env>-sanchoris.sancode.dev` (prd without the env) and export `<prefix>-SanchorisCertificateArn`, or `SANCHORIS_CERTIFICATE_ARN`. Without the certificate the HTTP API has no custom domain |
+| `ChannelDomainName` | `<env>-sanchoris-channel.sancode.dev` (prd without the env), the host name of the Worker channel. It only forms `SANCHORIS_CHANNEL_CONNECT_URL` and `SANCHORIS_CHANNEL_NOTIFY_URL` (condition `HasChannelDomain`) |
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-amd64` |
 | `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
@@ -134,6 +133,7 @@ The stack has no CloudWatch alarms and no SNS topic: as for every san* product, 
 | Functions | `Errors` and `Throttles` (sum, last 24 hours) of `api`, `worker` and `dispatcher` in `AWS/Lambda` | any error or throttle; then the function's log |
 | Stream | `IteratorAge` (maximum, last 24 hours) of the dispatcher | more than a few minutes: the stream is behind, and records the dispatcher has not taken are lost 24 hours after they were written |
 | HTTP API | `5xx` of the HTTP API in `AWS/ApiGateway` | any 5xx; then the api's log |
+| Live channel | Errors and exceptions of the Worker `<env>-sanchoris-channel` in the Cloudflare dashboard (Workers observability) | any error; then the Worker's logs and the api's log of `POST /channel/presence` |
 | Logs | `/aws/lambda/<prefix>-sanchoris-{api,worker,dispatcher}` | `ERROR` lines and `"level":"error"` |
 
 A message in `dispatcher-dlq` has to be handled **within 24 hours** of its `approximateArrivalOfFirstRecord` (see below). A check once a day can find it after most of those 24 hours have passed, or after they are over: look at `dispatcher-dlq` first, and when the records are already gone, follow the last paragraph of [dispatcher-dlq](#dispatcher-dlq).
@@ -174,7 +174,7 @@ Without `--destination-arn` the messages go back to the queue they came from, wh
 
 4. Delete the message (`aws sqs delete-message` with its receipt handle).
 
-After the 24 hours the records are gone. The items of `main` still hold their current state, and point-in-time recovery (35 days) can restore the table as of a moment to a new table to see the items as they were; what the dispatcher should have done for them (a message to a connection, a one-time schedule, a job on the work queue) is then redone by hand or by the application. For the state items of owners, sanchoris `scripts/sweep-owners` brings every owner's one-time schedule back; the objects that those records' items replaced (`prev_blob`) stay in `docs`.
+After the 24 hours the records are gone. The items of `main` still hold their current state, and point-in-time recovery (35 days) can restore the table as of a moment to a new table to see the items as they were; what the dispatcher should have done for them (a notice to the Worker channel, a one-time schedule, a job on the work queue) is then redone by hand or by the application. For the state items of owners, sanchoris `scripts/sweep-owners` brings every owner's one-time schedule back; the objects that those records' items replaced (`prev_blob`) stay in `docs`.
 
 ## Stopping dev
 
@@ -186,8 +186,7 @@ To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris` (
 |---|---|---|
 | `DEPLOY_ENV`, prefix, AWS profile | `dev`, `dev-k8s`, `conao3.dev.k8s` | `prd`, `prd-k8s`, `conao3.prd.k8s` |
 | Screens, GraphQL, webhooks, OAuth (HTTP API) | `https://dev-sanchoris.sancode.dev` | `https://sanchoris.sancode.dev` |
-| Thread channel (WebSocket API) | `wss://dev-sanchoris-channel.sancode.dev` | `wss://sanchoris-channel.sancode.dev` |
-| Worker channel (Cloudflare) | Worker `dev-sanchoris-channel`, `wss://dev-sanchoris-channel.sancode.dev/v1/connect` | Worker `sanchoris-channel`, `wss://sanchoris-channel.sancode.dev/v1/connect` |
+| Live channel (Cloudflare Worker, Workers custom domain) | Worker `dev-sanchoris-channel` on `dev-sanchoris-channel.sancode.dev`, `wss://dev-sanchoris-channel.sancode.dev/v1/connect` | Worker `sanchoris-channel` on `sanchoris-channel.sancode.dev`, `wss://sanchoris-channel.sancode.dev/v1/connect` |
 | Cognito Hosted UI | `dev-auth-k8s.sancode.dev` | `auth-k8s.sancode.dev` |
 | SSM | `/dev-k8s/sanchoris/` | `/prd-k8s/sanchoris/` |
 | GitHub App | "Sanchoris (dev)" (`sanchoris-dev`) | "Sanchoris App" (`sanchoris-app`) |
@@ -198,17 +197,17 @@ The prd `cognito` stack also holds the sanplan and sanrecap clients. Before upda
 
 ## Worker channel
 
-The live channel of new connections is the Cloudflare Worker `<env>-sanchoris-channel` (`sanchoris-channel` in prd) in the Cloudflare account of the `sancode.dev` zone, built from sanchoris `infra/channel` (sanchoris `docs/architecture.md`「Live updates」, deploy steps in sanchoris `docs/operations.md`「Live channel Worker」). A Worker route `<channel domain>/*` sits on the proxied CNAME of the WebSocket API: the Worker serves `/v1/connect` and `/v1/notify` and passes every other request, the WebSocket API's connections and its Management API (`@connections`) included, to that origin, so connections opened on the WebSocket API keep their notices and pongs.
+The live channel is the Cloudflare Worker `<env>-sanchoris-channel` (`sanchoris-channel` in prd) in the Cloudflare account of the `sancode.dev` zone, built from sanchoris `infra/channel` (sanchoris `docs/architecture.md`「Live updates」, deploy steps in sanchoris `docs/operations.md`「Live channel Worker」). It is a Workers custom domain on `<env>-sanchoris-channel.sancode.dev` (prd `sanchoris-channel.sancode.dev`): Cloudflare holds its DNS record and its certificate, and the Worker serves `/v1/connect` and `/v1/notify`. This stack creates no resource for it.
 
-Every function gets the Worker's URLs in the environment group `channel` when the stack has custom domains (empty otherwise):
+Every function gets the Worker's URLs in the environment group `channel` when the stack parameter `ChannelDomainName` is set (empty otherwise):
 
 | Variable | Value |
 |----------|-------|
-| `SANCHORIS_CHANNEL_CONNECT_URL` | `wss://<channel domain>/v1/connect`, the URL in the descriptors of new connections |
+| `SANCHORIS_CHANNEL_CONNECT_URL` | `wss://<channel domain>/v1/connect`, the URL in the descriptors of connections |
 | `SANCHORIS_CHANNEL_NOTIFY_URL` | `https://<channel domain>/v1/notify`, where the dispatcher posts the owners of each stream batch |
 | `SANCHORIS_CHANNEL_ENV` | the stack parameter `Env` (`dev` or `prd`), part of every signed message |
 
-`api` and `dispatcher` also get `SANCHORIS_CHANNEL_KEY_SSM_PARAM`. A function uses the Worker only when it has all four values: `worker` has no key and never calls the Worker, and an api or dispatcher without them serves the WebSocket API alone. The Worker reports Host transitions to `POST /channel/presence` on the HTTP API; that request is signed with the channel key and comes from Cloudflare addresses, so it passes `SANCHORIS_ALLOWED_SOURCES`. In dev, the Cloudflare Access application of `dev-sanchoris.sancode.dev` needs a bypass for `/channel/presence`.
+`api` and `dispatcher` also get `SANCHORIS_CHANNEL_KEY_SSM_PARAM` and read the key at cold start. A function uses the Worker only when it has all four values: `worker` has no key and never calls the Worker. The Worker reports Host transitions to `POST /channel/presence` on the HTTP API; that request is signed with the channel key and comes from Cloudflare addresses, so it passes `SANCHORIS_ALLOWED_SOURCES`. In dev, the Cloudflare Access application of `dev-sanchoris.sancode.dev` needs a bypass for `/channel/presence`.
 
 Generate the key once per environment and put it in SSM before the first `deploy sanchoris` that lists it, then set the same value as the Worker secret:
 
@@ -220,15 +219,15 @@ printf '%s' "$KEY" | npx wrangler secret put CHANNEL_KEY --env dev   # in sancho
 
 ## Custom domains behind Cloudflare
 
-`deploy sanchoris-certificate` creates one ACM certificate in ap-northeast-1 for both host names (`DomainName` plus one subject alternative name), because an API Gateway custom domain maps either HTTP/REST APIs or WebSocket APIs, so the Thread channel has its own host name. Add both DNS validation records to the `sancode.dev` zone (DNS only), as in [013](013-sanrecap.md).
+`deploy sanchoris-certificate` creates one ACM certificate in ap-northeast-1 with `DomainName` `<env>-sanchoris.sancode.dev` and the subject alternative name `<env>-sanchoris-channel.sancode.dev`. The stack uses it only for the custom domain of the HTTP API; the channel host is the Worker's custom domain and does not use it. Both DNS validation records stay in the `sancode.dev` zone (DNS only), as in [013](013-sanrecap.md), because ACM renews the certificate only when it can validate every name on it. Changing the names of the certificate replaces it: the new certificate's ARN reaches the HTTP API custom domain only with the next `deploy sanchoris`, and the old certificate cannot be deleted while that custom domain uses it.
 
-After `deploy sanchoris`, add two **proxied** CNAMEs: `<env>-sanchoris` to `SanchorisApiDomainTarget` and `<env>-sanchoris-channel` to `SanchorisChannelDomainTarget`. With the custom domains the `execute-api` endpoints are disabled, and `SANCHORIS_CHANNEL_ENDPOINT` (output `SanchorisChannelEndpoint`) is `https://<channel domain>`, so the functions call the Management API through Cloudflare.
+After `deploy sanchoris`, add one **proxied** CNAME: `<env>-sanchoris` to `SanchorisApiDomainTarget`. With the custom domain the `execute-api` endpoint of the HTTP API is disabled.
 
-HTTP APIs take neither resource policies nor AWS WAF, so with custom domains the api answers 403 to a request, and denies a `$connect`, whose source address is outside the IPv4 ranges of Cloudflare (`SANCHORIS_ALLOWED_SOURCES`, from `resources/cloudflare-ips.edn`; the regional endpoints are IPv4 only).
+HTTP APIs take neither resource policies nor AWS WAF, so with the custom domain the api answers 403 to a request whose source address is outside the IPv4 ranges of Cloudflare (`SANCHORIS_ALLOWED_SOURCES`, from `resources/cloudflare-ips.edn`; the regional endpoints are IPv4 only).
 
 ## Cost estimate
 
-Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price List API for ap-northeast-1 (`aws pricing get-products`), except EventBridge Scheduler, which is from its pricing page. Free tiers are the always-free amounts on the pricing pages. SSE-S3 has no charge.
+Monthly USD of the AWS resources in ap-northeast-1, before tax; the Worker channel is billed by Cloudflare and is not in the table. Unit prices come from the AWS Price List API for ap-northeast-1 (`aws pricing get-products`), except EventBridge Scheduler, which is from its pricing page. Free tiers are the always-free amounts on the pricing pages. SSE-S3 has no charge.
 
 | Item | Unit price | Dev idle | Light use | Per thread |
 |------|------------|----------|-----------|----------|
@@ -237,13 +236,12 @@ Monthly USD in ap-northeast-1, before tax. Unit prices come from the AWS Price L
 | Lambda (x86_64) | $0.20 per million requests, $0.0000166667 per GB-s (1 million requests and 400,000 GB-s free) | 0 (only requests, stream records and deadlines invoke it) | 0 | 0 |
 | DynamoDB on-demand | $0.715 per million WRU, $0.1425 per million RRU, $0.285 per GB-month after 25 GB, PITR $0.228 per GB-month | 0.05 | 1.00 (1 million WRU, 2 million RRU) | 0 |
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.07 (50,000 requests) | 0 |
-| API Gateway WebSocket | $1.26 per million messages, $0.315 per million connection minutes | 0 | 0.25 (200,000 messages) | 0 |
 | S3 Standard | $0.025 per GB-month, $0.0047 per 1,000 PUT and COPY, $0.00037 per 1,000 GET and HEAD | 0 | 0.15 (5 GB) | 0 to 0.08 (attachments, at most 1 GiB a thread kept 90 days) |
 | CloudWatch Logs | $0.76 per GB ingested, $0.033 per GB-month (5 GB free) | 0 | 0 | 0 |
 | ECR | $0.10 per GB-month | 0.09 to 0.26 (about 0.9 GB per amd64 runtime and base image pair, with up to three pairs) | 0.26 | 0 |
 | Fargate Spot (Workspace, 1 vCPU / 4 GiB) | $0.01561189 per vCPU-hour, $0.00170755 per GB-hour ($0.02244 per hour) | 0 | 0.22 | 0.011 (30 min) |
 | Public IPv4 of a Workspace | $0.005 per hour | 0 | 0.05 | 0.0025 |
-| **Total** | | **about 0.1 to 0.8** | **about 2.5** | **about 0.014** |
+| **Total** | | **about 0.1 to 0.8** | **about 2.3** | **about 0.014** |
 
 Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's Spot size; replace that row with the one that applies):
 
