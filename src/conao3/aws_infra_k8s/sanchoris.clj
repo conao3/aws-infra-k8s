@@ -876,11 +876,7 @@
 (defn- certificate-arn
   "`deploy sanchoris-certificate` が ap-northeast-1 に作った証明書の ARN。まだ無ければ nil (HTTP API のカスタムドメインを作らない)。"
   [prefix]
-  (let [out (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                 "--query" (format "Exports[?Name=='%s-SanchorisCertificateArn'].Value | [0]" prefix)
-                                 "--output" "text"))
-        arn (str/trim out)]
-    (when (str/starts-with? arn "arn:") arn)))
+  (c.util/export-value "ap-northeast-1" (str prefix "-SanchorisCertificateArn")))
 
 (defn- secret-values
   "String の SSM パラメータ `/<prefix>/sanchoris/*` の値を読む。無いか SecureString なら名前を挙げて止める。"

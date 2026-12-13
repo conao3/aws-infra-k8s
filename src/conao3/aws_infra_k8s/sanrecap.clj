@@ -887,11 +887,7 @@
 (defn- api-certificate-arn
   "`deploy sanrecap-certificate` が ap-northeast-1 に作った証明書の ARN。まだ無ければ nil (カスタムドメインを作らない)。"
   [prefix]
-  (let [out (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                 "--query" (format "Exports[?Name=='%s-SanrecapCertificateArn'].Value | [0]" prefix)
-                                 "--output" "text"))
-        arn (str/trim out)]
-    (when (str/starts-with? arn "arn:") arn)))
+  (c.util/export-value "ap-northeast-1" (str prefix "-SanrecapCertificateArn")))
 
 (defn- stripe-event-source
   "SSM `/<prefix>/sanrecap/stripe-*` が全部あれば、パートナーイベントソース名を返す。1 つでも無ければ nil

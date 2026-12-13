@@ -543,14 +543,6 @@
 
 ;; --- デプロイ ---
 
-(defn- export-value
-  "ap-northeast-1 の CloudFormation の Export の値。無ければ nil。"
-  [export-name]
-  (let [out (str/trim (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                           "--query" (format "Exports[?Name=='%s'].Value | [0]" export-name)
-                                           "--output" "text")))]
-    (when-not (contains? #{"" "None"} out) out)))
-
 (defn- required-env [name]
   (let [value (System/getenv name)]
     (when (str/blank? value)
@@ -561,7 +553,7 @@
   "SANFRECEIPT_IMAGE_TAG のイメージが ECR にあることを確かめて、タグ付きの URI を返す。"
   [prefix]
   (let [tag (required-env "SANFRECEIPT_IMAGE_TAG")
-        repository (or (export-value (str prefix "-SanfreceiptRepositoryUri"))
+        repository (or (c.util/export-value "ap-northeast-1" (str prefix "-SanfreceiptRepositoryUri"))
                        (throw (ex-info "deploy sanfreceipt-repository first" {:prefix prefix})))]
     (c.util/eshell {:out :string} "aws" "ecr" "describe-images" "--region" "ap-northeast-1"
                    "--repository-name" (str prefix "-sanfreceipt") "--image-ids" (str "imageTag=" tag))
@@ -631,7 +623,7 @@
         image (image-uri prefix)
         values (ssm-values prefix)
         cert (or (System/getenv "SANFRECEIPT_CERTIFICATE_ARN")
-                 (export-value (str prefix "-SanfreceiptCertificateArn")))]
+                 (c.util/export-value "ap-northeast-1" (str prefix "-SanfreceiptCertificateArn")))]
     (c.util/ensure-trimmed-ssm-values (format "/%s/sanfreceipt/" prefix))
     (write-template file {:image-uri image
                           :ssm-versions (update-vals values :version)})

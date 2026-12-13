@@ -569,14 +569,6 @@
 
 ;; --- デプロイ ---
 
-(defn- export-value
-  "ap-northeast-1 の CloudFormation の Export の値。無ければ nil。"
-  [export-name]
-  (let [out (str/trim (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                           "--query" (format "Exports[?Name=='%s'].Value | [0]" export-name)
-                                           "--output" "text")))]
-    (when-not (contains? #{"" "None"} out) out)))
-
 (defn- ssm-values
   "parameters の SSM `/<prefix>/sanimmerse/<名前>` が全部あれば、名前から {:version :value} への写像を返す。1 つでも無ければ nil
    (その設定を使わない)。"
@@ -623,7 +615,7 @@
         stripe (ssm-values prefix stripe-parameters)
         apple (ssm-values prefix apple-parameters)
         cert (or (System/getenv "SANIMMERSE_CERTIFICATE_ARN")
-                 (export-value (str prefix "-SanimmerseCertificateArn")))]
+                 (c.util/export-value "ap-northeast-1" (str prefix "-SanimmerseCertificateArn")))]
     (write-template file {:code-uri dir
                           :stripe? (boolean stripe)
                           :apple? (boolean apple)

@@ -482,14 +482,6 @@
 
 ;; --- Deploy ---
 
-(defn- export-value
-  "CloudFormation export value in ap-northeast-1, or nil when absent."
-  [export-name]
-  (let [out (str/trim (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                           "--query" (format "Exports[?Name=='%s'].Value | [0]" export-name)
-                                           "--output" "text")))]
-    (when-not (contains? #{"" "None"} out) out)))
-
 (defn- ssm-values
   "Returns a map of param-name -> {:version :value} when all parameters under `/<prefix>/sanpdf/<name>` exist; otherwise nil."
   [prefix parameters]
@@ -557,7 +549,7 @@
         stripe (ssm-values prefix stripe-parameters)
         ssm-versions (merge (update-vals core :version) (update-vals stripe :version))
         cert (or (System/getenv "SANPDF_CERTIFICATE_ARN")
-                 (export-value (str prefix "-SanpdfCertificateArn")))]
+                 (c.util/export-value "ap-northeast-1" (str prefix "-SanpdfCertificateArn")))]
     (write-template file {:code-uri dir
                           :stripe? (boolean stripe)
                           :ssm-versions ssm-versions})

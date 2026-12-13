@@ -15,6 +15,21 @@
       (apply eprintln args)))
   (apply process/shell args))
 
+(defn find-export
+  "exports (`aws cloudformation list-exports` の `Exports`) から名前が export-name の値を返す。無ければ nil。"
+  [exports export-name]
+  (some #(when (= export-name (:Name %)) (:Value %)) exports))
+
+(defn export-value
+  "region の CloudFormation の Export の値。無ければ nil。
+   全ページを JSON で受けてから引く (text 出力の `--query` はページごとに効き、該当の無いページが `None` 行になる)。"
+  [region export-name]
+  (-> (eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" region "--output" "json")
+      :out
+      (json/parse-string true)
+      :Exports
+      (find-export export-name)))
+
 (defn ensure-no-secure-strings
   "parameters (`aws ssm get-parameters*` の `Parameters`) に SecureString があれば名前を挙げて止める
    (SecureString は読むたびに KMS の復号が課金される。パラメータはすべて Standard の `String`)。"

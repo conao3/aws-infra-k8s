@@ -543,14 +543,6 @@
 
 ;; --- Deploy ---
 
-(defn- export-value
-  "CloudFormation export value in ap-northeast-1, or nil when absent."
-  [export-name]
-  (let [out (str/trim (:out (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1"
-                                           "--query" (format "Exports[?Name=='%s'].Value | [0]" export-name)
-                                           "--output" "text")))]
-    (when-not (contains? #{"" "None"} out) out)))
-
 (defn- ssm-values
   "Returns a map of param-name -> {:version :value} when all parameters under `/<prefix>/sanlab/<name>` exist; otherwise nil."
   [prefix parameters]
@@ -593,7 +585,7 @@
             (fs/expand-home "~/ghq/github.com/sancode-org/sanlab/apps/web/dist")))))
 
 (defn- sync-large-assets [prefix]
-  (let [bucket (export-value (str prefix "-SanlabAssetsBucket"))
+  (let [bucket (c.util/export-value "ap-northeast-1" (str prefix "-SanlabAssetsBucket"))
         web-dir (web-dist-dir)
         assets-dir (str (fs/path web-dir "assets"))
         distros-dir (str (fs/path web-dir "distros"))]
@@ -615,9 +607,9 @@
         dir (code-uri)
         stripe (ssm-values prefix stripe-parameters)
         cert (or (System/getenv "SANLAB_CERTIFICATE_ARN")
-                 (export-value (str prefix "-SanlabCertificateArn")))
+                 (c.util/export-value "ap-northeast-1" (str prefix "-SanlabCertificateArn")))
         preview-cert (or (System/getenv "SANLAB_PREVIEW_CERTIFICATE_ARN")
-                         (export-value (str prefix "-SanlabPreviewCertificateArn")))]
+                         (c.util/export-value "ap-northeast-1" (str prefix "-SanlabPreviewCertificateArn")))]
     (write-template file {:code-uri dir
                           :stripe? (boolean stripe)
                           :ssm-versions (update-vals stripe :version)})
