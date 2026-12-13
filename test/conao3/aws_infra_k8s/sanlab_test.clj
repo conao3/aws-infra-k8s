@@ -31,6 +31,7 @@
         (is (not (contains? erasure :Events)))
         (is (not-any? #(contains? #{"AWS::Events::Rule" "AWS::Scheduler::Schedule"} (:Type (val %)))
                       (filter #(re-find #"Erasure" (name (key %))) (:Resources template)))))
+      (is (= "Terminate" (:RecursiveLoop erasure)))
       (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
              (:EventInvokeConfig erasure)))
       (is (= {:SANLAB_TABLE_NAME {:Ref :SanlabTable}} (get-in erasure [:Environment :Variables])))

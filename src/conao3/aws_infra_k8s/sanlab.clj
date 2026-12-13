@@ -361,6 +361,9 @@
     :MemorySize erasure-memory-mb
     :Role (get-att :ErasureFunctionRole :Arn)
     :Environment {:Variables {:SANLAB_TABLE_NAME {:Ref :SanlabTable}}}
+    ;; Lambda stops a chain of about 16 self-invocations and sends the next event to the DLQ,
+    ;; where the operator replays it; Terminate keeps that bound on a run-away chain.
+    :RecursiveLoop "Terminate"
     :EventInvokeConfig
     {:MaximumRetryAttempts erasure-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
