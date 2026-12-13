@@ -24,13 +24,24 @@
     (fs/delete-on-exit text)
     (t/is (nil? (sanpdf/elf-architecture text)))))
 
-(t/deftest erasure-runs-in-the-billing-function-test
-  (let [resources (:Resources (sanpdf/cfn {:code-uri "dist/lambda" :stripe? true :ssm-versions nil}))
-        statements (fn [role] (get-in resources [role :Properties :Policies 0 :PolicyDocument :Statement]))
-        invokes (fn [role] (filter #(= "lambda:InvokeFunction" (:Action %)) (statements role)))]
-    (t/is (= {:Ref :BillingFunction}
-             (get-in resources [:ApiFunction :Properties :Environment :Variables :SANPDF_ERASURE_FUNCTION])))
-    (t/is (= [{"Fn::GetAtt" [:BillingFunction :Arn]}] (map :Resource (invokes :ApiFunctionRole))))
-    (t/is (= [{"Fn::Sub" "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-billing"}]
-             (map :Resource (invokes :BillingFunctionRole))))
-    (t/is (nil? (get-in resources [:BillingFunction :Properties :Events])) "no schedule invokes it")))
+(t/deftest erasure-runs-in-its-own-function-test
+  (doseq [stripe? [true false]]
+    (let [resources (:Resources (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil}))
+          statements (fn [role] (get-in resources [role :Properties :Policies 0 :PolicyDocument :Statement]))
+          invokes (fn [role] (filter #(= "lambda:InvokeFunction" (:Action %)) (statements role)))
+          erasure-arn {"Fn::Sub" "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-erasure"}
+          erasure (get-in resources [:ErasureFunction :Properties])]
+      (t/is (= {:Ref :ErasureFunction}
+               (get-in resources [:ApiFunction :Properties :Environment :Variables :SANPDF_ERASURE_FUNCTION])))
+      (t/is (= [erasure-arn] (map :Resource (invokes :ApiFunctionRole))))
+      (t/is (= [erasure-arn] (map :Resource (invokes :ErasureFunctionRole))) "a run invokes its own function again")
+      (t/is (empty? (invokes :BillingFunctionRole)))
+      (t/is (= ["erasure.handler" 120 256 "Terminate" 2]
+               [(:Handler erasure) (:Timeout erasure) (:MemorySize erasure) (:RecursiveLoop erasure)
+                (get-in erasure [:EventInvokeConfig :MaximumRetryAttempts])]))
+      (t/is (= {"Fn::GetAtt" [:ErasureDlq :Arn]}
+               (get-in erasure [:EventInvokeConfig :DestinationConfig :OnFailure :Destination])))
+      (t/is (= {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}} (get-in erasure [:Environment :Variables]))
+            "the erasure reads no Stripe or other secret")
+      (t/is (not-any? #(re-find #"ssm:" (str (:Action %))) (statements :ErasureFunctionRole)))
+      (t/is (nil? (:Events erasure)) "no schedule invokes it"))))

@@ -6,10 +6,13 @@
    When all six Stripe SSM parameters under `/<prefix>/sanpdf/stripe-*` exist,
    the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda
    asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`),
-   and the `billing` Lambda. No Lambda runs on a schedule.
+   and the `billing` Lambda. The `erasure` Lambda erases a closed account: the API invokes it
+   asynchronously with `{\"userId\":…}` after an operator's erasure, and a run that nears its timeout
+   invokes its own function again for the rest (failures -> `erasure-dlq`). No Lambda runs on a schedule.
    Not deployed on k8s and excluded from `deploy all`.
    Code bundle: `apps/api/target/lambda` (`bootstrap`, the GraalVM native image of the Clojure API, and `web/`).
-   Both functions run the same `bootstrap`; the Lambda handler name (`index.handler` or `billing.handler`) selects the entry point."
+   Every function runs the same `bootstrap`; the Lambda handler name (`index.handler`, `billing.handler` or
+   `erasure.handler`) selects the entry point."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -27,6 +30,10 @@
 ;; Lambda retries for the asynchronous billing invocation, and how long the rule retries delivery.
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
+(def erasure-timeout-sec 120)
+(def erasure-memory-mb 256)
+;; Lambda retries for an asynchronous erasure run. A run is idempotent.
+(def erasure-max-retries 2)
 (def log-retention-days 30)
 (def runtime "provided.al2023")
 (def architecture "x86_64")
@@ -40,6 +47,11 @@
 (def billing-item-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
    "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
+
+;; The erasure reads the record and the owner index, deletes the own data, rewrites the audit entries,
+;; and writes the erased record in a transaction (PutItem and ConditionCheckItem inside it).
+(def erasure-item-actions
+  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
 
 ;; --- SSM parameters (`/<prefix>/sanpdf/<name>`) ---
 ;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<ENV>_SSM_PARAM`
@@ -184,23 +196,23 @@
    "sanpdf"
    (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters)) secret-parameters function)))
 
-(defn- billing-function-arn
-  "The billing function's ARN by name, so that its own role can name it without a cycle."
+(defn- erasure-function-arn
+  "The erasure function's ARN by name, so that its own role can name it without a cycle."
   []
-  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-billing"))
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpdf-erasure"))
 
 (defn resource-api-function-role [stripe?]
   (lambda-role
    "sanpdf-api"
    :ApiLogGroup
-   (cond-> (into [{:Effect "Allow"
-                   :Action item-actions
-                   :Resource (get-att :SanpdfTable :Arn)}]
-                 (secret-statements :api stripe?))
-     ;; The API starts an account erasure by invoking the billing function asynchronously.
-     stripe? (conj {:Effect "Allow"
-                    :Action "lambda:InvokeFunction"
-                    :Resource (get-att :BillingFunction :Arn)}))))
+   (into [{:Effect "Allow"
+           :Action item-actions
+           :Resource (get-att :SanpdfTable :Arn)}
+          ;; The API starts an account erasure by invoking the erasure function asynchronously.
+          {:Effect "Allow"
+           :Action "lambda:InvokeFunction"
+           :Resource (erasure-function-arn)}]
+         (secret-statements :api stripe?))))
 
 (defn resource-billing-function-role []
   (lambda-role
@@ -211,12 +223,23 @@
            :Resource (get-att :SanpdfTable :Arn)}
           {:Effect "Allow"
            :Action ["sqs:SendMessage"]
-           :Resource (get-att :BillingDlq :Arn)}
-          ;; An erasure run that nears its timeout continues in a new asynchronous invocation.
-          {:Effect "Allow"
-           :Action "lambda:InvokeFunction"
-           :Resource (billing-function-arn)}]
+           :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing true))))
+
+(defn resource-erasure-function-role []
+  (lambda-role
+   "sanpdf-erasure"
+   :ErasureLogGroup
+   [{:Effect "Allow"
+     :Action erasure-item-actions
+     :Resource (get-att :SanpdfTable :Arn)}
+    ;; A run that nears its timeout invokes its own function again for the rest.
+    {:Effect "Allow"
+     :Action "lambda:InvokeFunction"
+     :Resource (erasure-function-arn)}
+    {:Effect "Allow"
+     :Action ["sqs:SendMessage"]
+     :Resource (get-att :ErasureDlq :Arn)}]))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -248,11 +271,11 @@
        :SANPDF_PUBLIC_URL (public-url)
        :SANPDF_ADMIN_EMAILS "conao3@sancode.dev"
        ;; With a custom domain, reject requests outside Cloudflare's published IP ranges with 403.
-       :SANPDF_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
+       :SANPDF_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}
+       ;; The function that erases a closed account.
+       :SANPDF_ERASURE_FUNCTION {:Ref :ErasureFunction}}
       (ssm-env core-parameters versions :api)
-      (when stripe?
-        (merge (ssm-env stripe-parameters versions :api)
-               {:SANPDF_ERASURE_FUNCTION {:Ref :BillingFunction}})))}}})
+      (when stripe? (ssm-env stripe-parameters versions :api)))}}})
 
 (defn resource-billing-function [code-uri versions]
   {:Type "AWS::Serverless::Function"
@@ -277,6 +300,47 @@
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
                                      :Destination (get-att :BillingDlq :Arn)}}}}})
+
+;; --- Account erasure (asynchronous invocations only; failures -> DLQ) ---
+
+(defn resource-erasure-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "erasure-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-erasure-dlq-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :ErasureDlq}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "sqs:*" (get-att :ErasureDlq :Arn))]}}})
+
+(defn resource-erasure-function [code-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["ErasureLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "erasure")
+    :Runtime runtime
+    :Architectures [architecture]
+    :Handler "erasure.handler"
+    :CodeUri code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout erasure-timeout-sec
+    :MemorySize erasure-memory-mb
+    :Role (get-att :ErasureFunctionRole :Arn)
+    :Environment
+    {:Variables
+     {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}}}
+    ;; A run invokes its own function again. Lambda stops a chain of about 16 self-invocations and sends
+    ;; the next event to the DLQ, which the operator invokes again; Terminate puts that bound on a run-away chain.
+    :RecursiveLoop "Terminate"
+    :EventInvokeConfig
+    {:MaximumRetryAttempts erasure-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :ErasureDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` route, application-level auth) ---
 
@@ -379,6 +443,12 @@
       :ApiFunctionRole (resource-api-function-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
 
+      :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanpdf-erasure"))
+      :ErasureDlq (resource-erasure-dlq)
+      :ErasureDlqPolicy (resource-erasure-dlq-policy)
+      :ErasureFunctionRole (resource-erasure-function-role)
+      :ErasureFunction (resource-erasure-function code-uri)
+
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpDefaultRoute (resource-http-route)
@@ -401,7 +471,9 @@
      (a.cfn/list-outputs
       {:SanpdfPublicUrl (public-url)
        :SanpdfTable {:Ref :SanpdfTable}
-       :SanpdfApiFunction {:Ref :ApiFunction}})
+       :SanpdfApiFunction {:Ref :ApiFunction}
+       :SanpdfErasureFunction {:Ref :ErasureFunction}
+       :SanpdfErasureDlqUrl {:Ref :ErasureDlq}})
      (when stripe?
        {:SanpdfBillingFunction {:Value {:Ref :BillingFunction}}
         :SanpdfBillingDlqUrl {:Value {:Ref :BillingDlq}}})
