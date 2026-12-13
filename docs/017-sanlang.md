@@ -20,9 +20,11 @@ Web (Device by default; optional Server, Cognito ID token)
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
-  → SQS <prefix>-sanlang-billing (+ DLQ <prefix>-sanlang-billing-dlq)
-  → x86_64 zip Lambda billing, every 5 minutes (rule <prefix>-sanlang-billing-drain) → DynamoDB users
+  → x86_64 zip Lambda billing, invoked asynchronously once per Stripe event (reserved concurrency 1) → DynamoDB users
+  → on failure after 2 retries: SQS <prefix>-sanlang-billing-dlq
 ```
+
+No Lambda runs on a schedule.
 
 This is not a Kubernetes service. `sanlang`, `sanlang-repository` and
 `sanlang-certificate` are opt-in CLI targets, not part of `deploy all`. The shared
@@ -59,13 +61,13 @@ resources. No request/response body tracing is enabled.
 Both tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-users`) are on-demand,
 have PITR and deletion protection, and are retained on deletion/replacement.
 Each function can write only its own pre-created log group and has only these
-item actions on these exact tables and queue:
+item actions on these exact tables and DLQ:
 
 | Function | Permissions |
 |---|---|
 | `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
 | `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
-| `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes` on the billing queue; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:SendMessage` on the billing DLQ; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 
 No role has a `kms:` permission.
 
@@ -197,20 +199,19 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 | Resource | Contents |
 |----------|----------|
 | `StripeEventBus` | `AWS::Events::EventBus` whose name and event source are `StripeEventSourceName` |
-| `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com` and subscription `metadata.app` `sanlang`, so other products sharing the Stripe account stay out of the queue) to the billing queue |
-| `BillingQueue` | SQS `<prefix>-sanlang-billing`: visibility timeout 180 s (6 x the billing timeout), retention 4 days, `maxReceiveCount` 5 to the DLQ, no SSE. The queue policy allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule and denies requests without TLS |
-| `BillingDlq` | SQS `<prefix>-sanlang-billing-dlq`: retention 14 days, no SSE, TLS only; output `SanlangBillingDlqUrl` |
-| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, x86_64, 30 s, 256 MB; SAM `Schedule` event `rate(5 minutes)` (rule `<prefix>-sanlang-billing-drain`); output `SanlangBillingFunction` |
+| `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com` and subscription `metadata.app` `sanlang`, so other products sharing the Stripe account do not reach it) targeting `BillingFunction` with `RetryPolicy.MaximumEventAgeInSeconds` 86400 and `DeadLetterConfig` to the DLQ. `BillingInvokePermission` (`AWS::Lambda::Permission`) lets `events.amazonaws.com` invoke the function only from this rule |
+| `BillingDlq` | SQS `<prefix>-sanlang-billing-dlq`: retention 14 days, no SSE. The queue policy allows `sqs:SendMessage` from `events.amazonaws.com` only for the Stripe rule and denies requests without TLS; output `SanlangBillingDlqUrl` |
+| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, x86_64, 30 s, 256 MB, reserved concurrency 1, no event source; `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to the DLQ; output `SanlangBillingFunction` |
 | `BillingRole`, `BillingLogGroup` | The billing role (IAM table above) and `/aws/lambda/<prefix>-sanlang-billing` (30 days) |
 
-`billing.handler` runs on the schedule, receives from `BILLING_QUEUE_URL`, claims
+`billing.handler` is invoked asynchronously by the rule with one Stripe event, claims
 cross-account trial card fingerprints (SHA-256 of Stripe's card `fingerprint`,
 excluding wallet cards, stored under `STRIPE#TRIAL#<digest>` in `USERS_TABLE`),
-cancels duplicate or unsupported trial subscriptions in Stripe, applies each
-message and deletes it. A message body is the EventBridge envelope of one
-Stripe event (`detail` is the Stripe event object). A message it cannot apply
-(unknown price or payment method not yet attached) must not be deleted, so that it moves to the DLQ after 5 receives. Billing
-receives `USERS_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
+cancels duplicate or unsupported trial subscriptions in Stripe, and applies the
+event. The payload is the EventBridge event of one Stripe event (`detail` is the
+Stripe event object). An event it cannot apply (unknown price or payment method
+not yet attached) must throw, so that Lambda retries it twice and then sends it to the DLQ. Billing
+receives `USERS_TABLE`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
 On the Stripe side (test mode on dev, live mode on prd):
@@ -377,9 +378,12 @@ Gateway throttles should be reviewed before rollout; they are not changed here.
 Rollback by deploying a retained earlier immutable image tag and matching earlier
 zip key/version, or rebuilding the web with no API URL to hide Server. Keep
 browser inference available. Data restoration uses DynamoDB PITR to a new table
-and an explicitly reviewed migration. Billing events that failed 5 times are in
-`<prefix>-sanlang-billing-dlq` (output `SanlangBillingDlqUrl`); after fixing the
-cause, move them back with `aws sqs start-message-move-task --source-arn <dlq arn>`.
+and an explicitly reviewed migration. Billing events that failed three invocations
+(or that the rule could not deliver) are in `<prefix>-sanlang-billing-dlq` (output
+`SanlangBillingDlqUrl`). After fixing the cause, read them with `aws sqs receive-message`,
+invoke `<prefix>-sanlang-billing` again with the Stripe event (`requestPayload` of a
+Lambda failure record, or the message body of an undelivered event) using
+`aws lambda invoke --invocation-type Event`, and delete the message.
 Removing one of the Stripe SSM parameters and redeploying removes the billing
 resources and the Stripe variables. Removal order: backend → certificate and
 repository → shared Cognito client/exports once unused; remove Cloudflare records

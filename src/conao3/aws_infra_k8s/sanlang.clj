@@ -1,7 +1,8 @@
 (ns conao3.aws-infra-k8s.sanlang
   "Optional Sanlang server inference. Repository and regional certificate precede the backend; never part of deploy all.
-  Stripe billing (partner event bus → rule → SQS (+DLQ) → billing Lambda on a 5 minute schedule) exists only when
-  the SSM parameters /<prefix>/sanlang/stripe-* all exist."
+  Stripe billing (partner event bus → rule → billing Lambda, invoked asynchronously once per Stripe event with reserved
+  concurrency 1; failures → DLQ) exists only when the SSM parameters /<prefix>/sanlang/stripe-* all exist.
+  No Lambda runs on a schedule."
   (:refer-clojure :exclude [ref])
   (:require
    [babashka.fs :as fs]
@@ -216,34 +217,31 @@
    :BillingDlq {:Type "AWS::SQS::Queue"
                 :Properties {:QueueName (named "billing-dlq") :MessageRetentionPeriod 1209600
                              :SqsManagedSseEnabled false}}
-   :BillingQueue {:Type "AWS::SQS::Queue"
-                  :Properties {:QueueName (named "billing") :VisibilityTimeout 180
-                               :MessageRetentionPeriod 345600 :SqsManagedSseEnabled false
-                               :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn) :maxReceiveCount 5}}}
-   :BillingQueuePolicy {:Type "AWS::SQS::QueuePolicy"
-                        :Properties {:Queues [(ref :BillingQueue)]
-                                     :PolicyDocument
-                                     {:Version "2012-10-17"
-                                      :Statement [{:Sid "AllowStripeRule" :Effect "Allow"
-                                                   :Principal {:Service "events.amazonaws.com"}
-                                                   :Action "sqs:SendMessage" :Resource (get-att :BillingQueue :Arn)
-                                                   :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-                                                  (secure-transport-deny :BillingQueue)]}}}
    :BillingDlqPolicy {:Type "AWS::SQS::QueuePolicy"
                       :Properties {:Queues [(ref :BillingDlq)]
-                                   :PolicyDocument {:Version "2012-10-17"
-                                                    :Statement [(secure-transport-deny :BillingDlq)]}}}
+                                   :PolicyDocument
+                                   {:Version "2012-10-17"
+                                    :Statement [{:Sid "AllowStripeRuleDeadLetters" :Effect "Allow"
+                                                 :Principal {:Service "events.amazonaws.com"}
+                                                 :Action "sqs:SendMessage" :Resource (get-att :BillingDlq :Arn)
+                                                 :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+                                                (secure-transport-deny :BillingDlq)]}}}
    :StripeEventBus {:Type "AWS::Events::EventBus"
                     :Properties {:Name (ref :StripeEventSourceName) :EventSourceName (ref :StripeEventSourceName)}}
    :StripeRule {:Type "AWS::Events::Rule"
                 :Properties {:Name (named "stripe") :EventBusName (ref :StripeEventBus)
                              :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]
                                             :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
-                             :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}}
+                             :Targets [{:Id "BillingFunction" :Arn (get-att :BillingFunction :Arn)
+                                        :RetryPolicy {:MaximumEventAgeInSeconds 86400}
+                                        :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}}
+   :BillingInvokePermission {:Type "AWS::Lambda::Permission"
+                             :Properties {:Action "lambda:InvokeFunction" :FunctionName (ref :BillingFunction)
+                                          :Principal "events.amazonaws.com" :SourceArn (get-att :StripeRule :Arn)}}
    :BillingRole (role :BillingLogGroup
                       (into [(allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
                              (allow-index ["dynamodb:Query"] :UsersTable customers-index)
-                             (allow ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)]
+                             (allow ["sqs:SendMessage"] :BillingDlq)]
                             (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
                      :Properties {:FunctionName (named "billing") :Runtime "nodejs24.x" :Handler "billing.handler"
@@ -251,13 +249,12 @@
                                   :CodeUri {:Bucket (ref :ApiCodeBucket) :Key (ref :ApiCodeKey)
                                             :Version {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
                                   :Role (get-att :BillingRole :Arn) :MemorySize 256 :Timeout 30
-                                  :Environment {:Variables (merge {:USERS_TABLE (ref :UsersTable)
-                                                                   :BILLING_QUEUE_URL (ref :BillingQueue)}
+                                  :Environment {:Variables (merge {:USERS_TABLE (ref :UsersTable)}
                                                                   (ssm-env versions :billing))}
-                                  :Events {:Drain {:Type "Schedule"
-                                                   :Properties {:Schedule "rate(5 minutes)" :Name (named "billing-drain")
-                                                                :Description "Drains the billing queue on a timer instead of an SQS event source, which polls while the queue is empty."
-                                                                :Enabled true}}}}}})
+                                  :ReservedConcurrentExecutions 1
+                                  :EventInvokeConfig {:MaximumRetryAttempts 2
+                                                      :DestinationConfig {:OnFailure {:Type "SQS"
+                                                                                      :Destination (get-att :BillingDlq :Arn)}}}}}})
 
 (defn cfn
   "stripe? adds the Stripe billing resources and variables; ssm-versions maps each SSM name to the version its dynamic reference pins."

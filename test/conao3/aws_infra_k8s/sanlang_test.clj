@@ -105,7 +105,7 @@
              [:BillingRole :BillingLogGroup [(statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
                                              {:Effect "Allow" :Action ["dynamodb:Query"]
                                               :Resource {"Fn::Join" ["/" [{"Fn::GetAtt" [:UsersTable :Arn]} "index" "customers"]]}}
-                                             (statement ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"] :BillingQueue)
+                                             (statement ["sqs:SendMessage"] :BillingDlq)
                                              stripe-secret-key-statement]]]]
       (is (= (into [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] log)] statements)
              (get-in (properties template id) [:Policies 0 :PolicyDocument :Statement]))))
@@ -120,8 +120,9 @@
   (let [template (sanlang/cfn stripe-param)
         billing (properties template :BillingFunction)
         api-env (get-in (properties template :ApiFunction) [:Environment :Variables])
-        queue (properties template :BillingQueue)
-        dlq (properties template :BillingDlq)]
+        dlq (properties template :BillingDlq)
+        dlq-arn {"Fn::GetAtt" [:BillingDlq :Arn]}
+        rule-arn {"Fn::GetAtt" [:StripeRule :Arn]}]
     (is (= ["AWS::Serverless::Function" "nodejs24.x" "billing.handler" ["x86_64"] 30 256]
            (into [(get-in template [:Resources :BillingFunction :Type])]
                  ((juxt :Runtime :Handler :Architectures :Timeout :MemorySize) billing))))
@@ -129,22 +130,28 @@
             :Version {"Fn::If" ["HasCodeVersion" {:Ref :ApiCodeVersion} {:Ref "AWS::NoValue"}]}}
            (:CodeUri billing)))
     (is (= {:USERS_TABLE {:Ref :UsersTable}
-            :BILLING_QUEUE_URL {:Ref :BillingQueue}
             :STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICES_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}}
            (get-in billing [:Environment :Variables])))
-    (is (= {:Schedule "rate(5 minutes)" :Name {"Fn::Sub" "${Prefix}-sanlang-billing-drain"} :Enabled true}
-           (select-keys (get-in billing [:Events :Drain :Properties]) [:Schedule :Name :Enabled])))
-    (is (= "Schedule" (get-in billing [:Events :Drain :Type])))
+    (testing "the Stripe rule invokes billing directly; no Lambda runs on a schedule"
+      (is (not (contains? billing :Events)))
+      (is (= 1 (:ReservedConcurrentExecutions billing)))
+      (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
+             (:EventInvokeConfig billing)))
+      (is (= [{:Id "BillingFunction" :Arn {"Fn::GetAtt" [:BillingFunction :Arn]}
+               :RetryPolicy {:MaximumEventAgeInSeconds 86400}
+               :DeadLetterConfig {:Arn dlq-arn}}]
+             (:Targets (properties template :StripeRule))))
+      (is (= {:Action "lambda:InvokeFunction" :FunctionName {:Ref :BillingFunction}
+              :Principal "events.amazonaws.com" :SourceArn rule-arn}
+             (properties template :BillingInvokePermission)))
+      (is (= [:BillingDlq] (keys (of-type template "AWS::SQS::Queue")))))
     (is (= {:STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICES_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}
             :STRIPE_PORTAL_CONFIG {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-portal-config:2}}"}}
            (select-keys api-env [:STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICES_PRO :STRIPE_PORTAL_CONFIG])))
     (is (not (contains? api-env :STRIPE_SECRET_KEY)))
     (is (not-any? #(re-find #"^STRIPE_" (name %)) (keys (get-in (properties template :TranslateFunction) [:Environment :Variables]))))
-    (is (= [{"Fn::Sub" "${Prefix}-sanlang-billing"} 180 345600 5 {"Fn::GetAtt" [:BillingDlq :Arn]}]
-           [(:QueueName queue) (:VisibilityTimeout queue) (:MessageRetentionPeriod queue)
-            (get-in queue [:RedrivePolicy :maxReceiveCount]) (get-in queue [:RedrivePolicy :deadLetterTargetArn])]))
     (is (= [{"Fn::Sub" "${Prefix}-sanlang-billing-dlq"} 1209600] ((juxt :QueueName :MessageRetentionPeriod) dlq)))
     (is (= {:Name {:Ref :StripeEventSourceName} :EventSourceName {:Ref :StripeEventSourceName}}
            (properties template :StripeEventBus)))
@@ -153,11 +160,11 @@
     (is (= {:source [{:prefix "aws.partner/stripe.com"}]
             :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
            (:EventPattern (properties template :StripeRule))))
-    (let [[allow deny] (get-in (properties template :BillingQueuePolicy) [:PolicyDocument :Statement])]
+    (let [[allow deny] (get-in (properties template :BillingDlqPolicy) [:PolicyDocument :Statement])]
       (is (= {:Service "events.amazonaws.com"} (:Principal allow)))
-      (is (= {:ArnEquals {"aws:SourceArn" {"Fn::GetAtt" [:StripeRule :Arn]}}} (:Condition allow)))
-      (is (= {:Bool {"aws:SecureTransport" "false"}} (:Condition deny))))
-    (is (= "Deny" (get-in (properties template :BillingDlqPolicy) [:PolicyDocument :Statement 0 :Effect])))
+      (is (= ["sqs:SendMessage" dlq-arn] ((juxt :Action :Resource) allow)))
+      (is (= {:ArnEquals {"aws:SourceArn" rule-arn}} (:Condition allow)))
+      (is (= ["Deny" {:Bool {"aws:SecureTransport" "false"}}] ((juxt :Effect :Condition) deny))))
     (testing "the billing log group is deleted with the billing resources"
       (is (= {"Fn::Sub" "/aws/lambda/${Prefix}-sanlang-billing"} (:LogGroupName (properties template :BillingLogGroup))))
       (is (not (contains? (get-in template [:Resources :BillingLogGroup]) :DeletionPolicy))))
@@ -174,8 +181,8 @@
   (let [template (sanlang/cfn param)
         resources (set (keys (:Resources template)))]
     (is (contains? resources :UsersTable))
-    (is (not-any? resources [:BillingFunction :BillingRole :BillingLogGroup :BillingQueue :BillingDlq
-                             :BillingQueuePolicy :BillingDlqPolicy :StripeEventBus :StripeRule]))
+    (is (not-any? resources [:BillingFunction :BillingRole :BillingLogGroup :BillingDlq :BillingDlqPolicy
+                             :BillingInvokePermission :StripeEventBus :StripeRule]))
     (is (empty? (of-type template "AWS::SQS::Queue")))
     (is (not (contains? (:Parameters template) :StripeEventSourceName)))
     (is (not-any? #(re-find #"^STRIPE_" (name %)) (keys (get-in (properties template :ApiFunction) [:Environment :Variables]))))
