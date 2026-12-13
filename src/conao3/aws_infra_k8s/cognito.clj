@@ -322,6 +322,37 @@
     :AccessTokenValidity 60
     :RefreshTokenValidity 30}})
 
+(defn- sanpitch-urls
+  "Sanpitch web origins (prd sanpitch.sancode.dev, non-prd <env>-sanpitch.sancode.dev plus the localhost dev server) with path appended."
+  [path]
+  {"Fn::If" ["IsPrd"
+             [(str "https://sanpitch.sancode.dev" path)]
+             [{"Fn::Sub" (str "https://${Env}-sanpitch.sancode.dev" path)}
+              (str "http://localhost:4173" path)]]})
+
+(defn resource-user-pool-client-sanpitch
+  "sanpitch web client (Authorization Code + PKCE, Google IdP only)."
+  []
+  {:Type "AWS::Cognito::UserPoolClient"
+   :DependsOn ["UserPoolIdentityProviderGoogle"]
+   :Properties
+   {:ClientName (a.cfn/prefix "user-pool-client-sanpitch")
+    :UserPoolId {:Ref :UserPool}
+    :GenerateSecret false
+    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :PreventUserExistenceErrors "ENABLED"
+    :EnableTokenRevocation true
+    :CallbackURLs (sanpitch-urls "/auth/callback")
+    :LogoutURLs (sanpitch-urls "/login")
+    :AllowedOAuthFlows ["code"]
+    :AllowedOAuthScopes ["email" "openid" "profile"]
+    :AllowedOAuthFlowsUserPoolClient true
+    :SupportedIdentityProviders ["Google"]
+    :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
+    :IdTokenValidity 60
+    :AccessTokenValidity 60
+    :RefreshTokenValidity 30}})
+
 (defn resource-identity-pool-role-authenticated []
   {:Type "AWS::IAM::Role"
    :Properties
@@ -389,6 +420,7 @@
      :UserPoolClientSanmemory (resource-user-pool-client-sanmemory)
      :UserPoolClientSanlab (resource-user-pool-client-sanlab)
      :UserPoolClientSanpdf (resource-user-pool-client-sanpdf)
+     :UserPoolClientSanpitch (resource-user-pool-client-sanpitch)
      :IdentityPool (resource-identity-pool)
      :IdentityPoolRoleAuthenticated (resource-identity-pool-role-authenticated)
      :IdentityPoolRoleUnauthenticated (resource-identity-pool-role-unauthenticated)
@@ -408,6 +440,7 @@
       :SanmemoryUserPoolClient {:Ref :UserPoolClientSanmemory}
       :SanlabUserPoolClient {:Ref :UserPoolClientSanlab}
       :SanpdfUserPoolClient {:Ref :UserPoolClientSanpdf}
+      :SanpitchUserPoolClient {:Ref :UserPoolClientSanpitch}
       :IdentityPool {:Ref :IdentityPool}})}))
 
 (defn- certificate-arn [param]
