@@ -1,6 +1,6 @@
 # 020: sanpdf
 
-The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Lambda (`api`, the GraalVM native image of the Clojure API) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ, and the `billing` Lambda draining the queue every 5 minutes.
+The `sanpdf` module provisions the serverless AWS infrastructure for [sancode-org/sanpdf](https://github.com/sancode-org/sanpdf) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Lambda (`api`, the GraalVM native image of the Clojure API) that serves the web SPA, GraphQL API, and stateless non-kintone SaaS connector fetch proxy, backed by one DynamoDB single-table (`<prefix>-sanpdf`) and the shared Cognito User Pool. All PDF inspection, redaction, pseudonymization, and template rendering run inside the user's browser, so no S3 document storage bucket is provisioned. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event (reserved concurrency 1, two Lambda retries, `RetryPolicy.MaximumEventAgeInSeconds` 86400 on the rule), and the DLQ `<prefix>-sanpdf-billing-dlq` that receives failed invocations and undeliverable events (its queue policy allows `sqs:SendMessage` only from the rule and denies non-TLS requests). No Lambda runs on a schedule.
 
 ## Architecture Diagram
 
@@ -13,9 +13,8 @@ flowchart LR
   ApiFn <--> Table["DynamoDB: <prefix>-sanpdf (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   ApiFn -. stateless fetch .-> SaaS["External SaaS (Notion, Airtable, Sheets, HubSpot, Salesforce, Stripe, REST; kintone excluded)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanpdf-stripe)"]
-  Bus --> BillingQ["SQS: <prefix>-sanpdf-billing (180 s visibility, maxReceiveCount 5) + DLQ (14 d)"]
-  Timer["EventBridge Schedule (rate 5 minutes)"] --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, x86_64, 256 MB, 30 s)"]
-  BillingQ --> BillingFn
+  Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanpdf-billing (provided.al2023, x86_64, 256 MB, 30 s, reserved concurrency 1)"]
+  BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanpdf-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
 ```
 
@@ -25,7 +24,7 @@ flowchart LR
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with app client `<prefix>-user-pool-client-sanpdf` (export `<prefix>-SanpdfUserPoolClient`) |
 | `<prefix>-sanpdf-certificate` | `deploy sanpdf-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanpdf.sancode.dev` / `sanpdf.sancode.dev`, export `<prefix>-SanpdfCertificateArn` |
-| `<prefix>-sanpdf` | `deploy sanpdf` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanpdf`, CloudWatch LogGroups, and (when all 6 Stripe SSM parameters exist) EventBridge bus/rule, SQS queue/DLQ, and `billing` Lambda |
+| `<prefix>-sanpdf` | `deploy sanpdf` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanpdf`, CloudWatch LogGroups, and (when all 6 Stripe SSM parameters exist) EventBridge bus/rule invoking the `billing` Lambda, and the billing DLQ |
 
 ## SSM Parameters and Secrets Manager Inventory
 

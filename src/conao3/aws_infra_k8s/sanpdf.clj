@@ -4,8 +4,9 @@
    (SPA, GraphQL API, and stateless non-kintone SaaS connector proxy), backed by a
    single DynamoDB table `<prefix>-sanpdf` and the shared Cognito User Pool (`cognito` stack).
    When all six Stripe SSM parameters under `/<prefix>/sanpdf/stripe-*` exist,
-   the stack also provisions a Stripe EventBridge partner bus, rule, SQS queue + DLQ,
-   and the `billing` Lambda draining the queue on a 5-minute schedule.
+   the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda
+   asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`),
+   and the `billing` Lambda. No Lambda runs on a schedule.
    Not deployed on k8s and excluded from `deploy all`.
    Code bundle: `apps/api/target/lambda` (`bootstrap`, the GraalVM native image of the Clojure API, and `web/`).
    Both functions run the same `bootstrap`; the Lambda handler name (`index.handler` or `billing.handler`) selects the entry point."
@@ -23,8 +24,9 @@
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
 (def billing-memory-mb 256)
-;; SQS visibility timeout is 6x the billing Lambda timeout.
-(def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+;; Lambda retries for the asynchronous billing invocation, and how long the rule retries delivery.
+(def billing-max-retries 2)
+(def billing-rule-max-event-age-sec 86400)
 (def log-retention-days 30)
 (def runtime "provided.al2023")
 (def architecture "x86_64")
@@ -106,7 +108,7 @@
     :TimeToLiveSpecification {:AttributeName "ttl"
                               :Enabled true}}})
 
-;; --- Stripe billing events (Partner Event Source -> EventBridge Bus -> Rule -> SQS -> billing) ---
+;; --- Stripe billing events (Partner Event Source -> EventBridge Bus -> Rule -> billing, failures -> DLQ) ---
 
 (defn resource-billing-dlq []
   {:Type "AWS::SQS::Queue"
@@ -114,16 +116,6 @@
    {:QueueName (prefix-name "billing-dlq")
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
-
-(defn resource-billing-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "billing")
-    :VisibilityTimeout billing-visibility-timeout-sec
-    :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
-                    :maxReceiveCount 5}}})
 
 (defn resource-stripe-event-bus []
   {:Type "AWS::Events::EventBus"
@@ -137,22 +129,18 @@
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
-    :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}})
+    :Targets [{:Id "BillingFunction"
+               :Arn (get-att :BillingFunction :Arn)
+               :RetryPolicy {:MaximumEventAgeInSeconds billing-rule-max-event-age-sec}
+               :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}})
 
-(defn resource-billing-queue-policy []
-  {:Type "AWS::SQS::QueuePolicy"
+(defn resource-billing-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
    :Properties
-   {:Queues [{:Ref :BillingQueue}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement
-     [{:Sid "AllowStripeRule"
-       :Effect "Allow"
-       :Principal {:Service "events.amazonaws.com"}
-       :Action "sqs:SendMessage"
-       :Resource (get-att :BillingQueue :Arn)
-       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-      (secure-transport-deny "sqs:*" (get-att :BillingQueue :Arn))]}}})
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :BillingFunction}
+    :Principal "events.amazonaws.com"
+    :SourceArn (get-att :StripeRule :Arn)}})
 
 (defn resource-billing-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
@@ -160,7 +148,14 @@
    {:Queues [{:Ref :BillingDlq}]
     :PolicyDocument
     {:Version "2012-10-17"
-     :Statement [(secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
+     :Statement
+     [{:Sid "AllowStripeRuleDeadLetters"
+       :Effect "Allow"
+       :Principal {:Service "events.amazonaws.com"}
+       :Action "sqs:SendMessage"
+       :Resource (get-att :BillingDlq :Arn)
+       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+      (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
 ;; --- IAM (least privilege per function) ---
 
@@ -206,8 +201,8 @@
            :Action billing-item-actions
            :Resource (get-att :SanpdfTable :Arn)}
           {:Effect "Allow"
-           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-           :Resource (get-att :BillingQueue :Arn)}]
+           :Action ["sqs:SendMessage"]
+           :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing true))))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
@@ -260,15 +255,13 @@
     :Environment
     {:Variables
      (merge
-      {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}
-       :BILLING_QUEUE_URL {:Ref :BillingQueue}}
+      {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}}
       (ssm-env stripe-parameters versions :billing))}
-    :Events
-    {:Drain {:Type "Schedule"
-             :Properties {:Schedule "rate(5 minutes)"
-                          :Name (prefix-name "billing-drain")
-                          :Description "Drains the billing queue on a 5-minute schedule."
-                          :Enabled true}}}}})
+    :ReservedConcurrentExecutions 1
+    :EventInvokeConfig
+    {:MaximumRetryAttempts billing-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :BillingDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` route, application-level auth) ---
 
@@ -347,7 +340,7 @@
 ;; --- Template ---
 
 (defn cfn
-  "code-uri is the Lambda bundle directory. stripe? enables the Stripe EventBridge/SQS/billing resources and API env vars."
+  "code-uri is the Lambda bundle directory. stripe? enables the Stripe EventBridge/billing resources and API env vars."
   [{:keys [code-uri stripe? ssm-versions]}]
   (a.cfn/template
    {:Parameters
@@ -381,11 +374,10 @@
      (when stripe?
        {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanpdf-billing"))
         :BillingDlq (resource-billing-dlq)
-        :BillingQueue (resource-billing-queue)
-        :BillingQueuePolicy (resource-billing-queue-policy)
         :BillingDlqPolicy (resource-billing-dlq-policy)
         :StripeEventBus (resource-stripe-event-bus)
         :StripeRule (resource-stripe-rule)
+        :BillingInvokePermission (resource-billing-invoke-permission)
         :BillingFunctionRole (resource-billing-function-role)
         :BillingFunction (resource-billing-function code-uri ssm-versions)}))
 
