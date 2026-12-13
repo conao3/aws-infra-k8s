@@ -3,8 +3,10 @@
   ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda、
   重い処理を SNS → SQS → コンシューマの Lambda で非同期に処理し、結果を DynamoDB (TTL) に置く。
   字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の users 表。
+  アカウントの消去は erasure Lambda (API と運営の erase-account コマンドが非同期で起動する。期限が近い実行は自分を起動し直す。失敗は erasure-dlq)。
+  監査の記録は DynamoDB の audit 表。スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
-  コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の index.mjs と worker.mjs)。"
+  コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の dist-entries)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -19,6 +21,12 @@
 (def api-timeout-sec 29)
 ;; コンシューマは LLM を 2 回以上呼ぶ
 (def worker-timeout-sec 120)
+(def erasure-timeout-sec 120)
+(def erasure-memory-mb 256)
+;; 消去の非同期実行の再試行の回数
+(def erasure-max-retries 2)
+;; Lambda のバンドルに要るファイル (deploy が確かめる)
+(def dist-entries ["index.mjs" "worker.mjs" "billing.mjs" "erasure.mjs"])
 (def stage-name "prod")
 ;; 面接の読み上げ (POST /v1/speech) に使う AI Gateway の音声モデル。SANRECAP_SPEECH_MODEL / SANRECAP_SPEECH_VOICE で上書きできる
 (def default-speech-model "microsoft/mai-voice-2.1-flash")
@@ -114,6 +122,27 @@
                 {:AttributeName "sk" :KeyType "RANGE"}]
     :TimeToLiveSpecification {:AttributeName "expiresAt" :Enabled true}}})
 
+;; 監査の記録。キーは (ownerId, sk)。GSI `all` (coll, sk) で全利用者の記録を時刻順に読む。環境変数 AUDIT_TABLE で渡す
+(defn resource-audit-table []
+  {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
+   :Properties
+   {:TableName (prefix-name "audit")
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
+    :BillingMode "PAY_PER_REQUEST"
+    :AttributeDefinitions [{:AttributeName "ownerId" :AttributeType "S"}
+                           {:AttributeName "sk" :AttributeType "S"}
+                           {:AttributeName "coll" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "ownerId" :KeyType "HASH"}
+                {:AttributeName "sk" :KeyType "RANGE"}]
+    :GlobalSecondaryIndexes
+    [{:IndexName "all"
+      :KeySchema [{:AttributeName "coll" :KeyType "HASH"}
+                  {:AttributeName "sk" :KeyType "RANGE"}]
+      :Projection {:ProjectionType "ALL"}}]}})
+
 ;; --- クリップ (運営のバッチ `vp run admin:clips` が管理者の認証情報で書き、GET /v1/clips が読む) ---
 
 ;; 主キーは clipId (`<videoId>-<startSec>`)。属性は区間とメタデータ (題名・チャンネル・ジャンル・難しさ・一言) だけで、字幕・論点は持たない
@@ -201,6 +230,28 @@
     {:Version "2012-10-17"
      :Statement [(secure-transport-deny (get-att :JobsDlq :Arn))]}}})
 
+;; --- アカウントの消去 (非同期の起動だけ。失敗は DLQ) ---
+
+(defn resource-erasure-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "erasure-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-erasure-dlq-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :ErasureDlq}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny (get-att :ErasureDlq :Arn))]}}})
+
+;; 名前から組み立てた関数の名前と ARN (ロールと自分の環境変数が関数を参照すると循環する)
+(def erasure-function-name (prefix-name "erasure"))
+(def erasure-function-arn
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanrecap-erasure"))
+
 ;; --- IAM (最小権限。ロググループは自分のものだけ) ---
 
 (defn- lambda-role [log-group statements]
@@ -258,9 +309,9 @@
       :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"]
       :Resource (get-att :JobsTable :Arn)}
      ;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem はジョブと利用量の書き込みで
-     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除
+     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除、Scan は運営の利用者一覧 (ページ送り)
      {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem" "dynamodb:Scan"]
       :Resource (get-att :AccountsTable :Arn)}
      ;; Query と DeleteItem はアカウントの削除 (利用者の利用量を全部消す)
      {:Effect "Allow"
@@ -273,6 +324,14 @@
      {:Effect "Allow"
       :Action "sns:Publish"
       :Resource {:Ref :JobsTopic}}
+     ;; 監査の記録の書き込みと、利用者ごと (表) と全体 (GSI all) の読み出し
+     {:Effect "Allow"
+      :Action ["dynamodb:PutItem" "dynamodb:Query"]
+      :Resource [(get-att :AuditTable :Arn) (sub "${AuditTable.Arn}/index/*")]}
+     ;; 運営の消去とアプリ内の削除で erasure を非同期で起動する
+     {:Effect "Allow"
+      :Action "lambda:InvokeFunction"
+      :Resource erasure-function-arn}
      ;; PutObject は署名付き POST の署名者として要る
      {:Effect "Allow"
       :Action ["s3:PutObject" "s3:GetObject" "s3:DeleteObject"]
@@ -370,6 +429,10 @@
     {:Effect "Allow"
      :Action ["sqs:SendMessage"]
      :Resource (get-att :StripeDlq :Arn)}
+    ;; 契約の変化の監査の記録
+    {:Effect "Allow"
+     :Action ["dynamodb:PutItem"]
+     :Resource (get-att :AuditTable :Arn)}
     (secret-statements :billing true))))
 
 (defn resource-billing-function [code-uri]
@@ -390,6 +453,7 @@
      (merge
       {:USERS_TABLE {:Ref :AccountsTable}
        :CUSTOMER_INDEX customer-index
+       :AUDIT_TABLE {:Ref :AuditTable}
        :STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
        :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
        :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")}
@@ -399,6 +463,61 @@
     :EventInvokeConfig
     {:MaximumRetryAttempts 2
      :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :StripeDlq :Arn)}}}}})
+
+(defn resource-erasure-function-role []
+  (lambda-role
+   :ErasureLogGroup
+   [;; アカウントの読み出しと、消去の状態の書き換え
+    {:Effect "Allow"
+     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
+     :Resource (get-att :AccountsTable :Arn)}
+    ;; 利用者の利用量とジョブを Query して 1 件ずつ DeleteItem で消す
+    {:Effect "Allow"
+     :Action ["dynamodb:Query" "dynamodb:DeleteItem"]
+     :Resource (get-att :UsageTable :Arn)}
+    {:Effect "Allow"
+     :Action ["dynamodb:Query" "dynamodb:DeleteItem"]
+     :Resource (get-att :JobsTable :Arn)}
+    (uploads-list-statement)
+    {:Effect "Allow"
+     :Action "s3:DeleteObject"
+     :Resource (uploads-objects-arn)}
+    ;; 期限が近い実行は自分を起動し直す
+    {:Effect "Allow"
+     :Action "lambda:InvokeFunction"
+     :Resource erasure-function-arn}
+    {:Effect "Allow"
+     :Action ["sqs:SendMessage"]
+     :Resource (get-att :ErasureDlq :Arn)}]))
+
+(defn resource-erasure-function [code-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["ErasureLogGroup"]
+   :Properties
+   {:FunctionName erasure-function-name
+    :LoggingConfig {:LogFormat "JSON"}
+    :Runtime "nodejs24.x"
+    :Architectures ["x86_64"]
+    :Handler "erasure.handler"
+    :CodeUri code-uri
+    :Timeout erasure-timeout-sec
+    :MemorySize erasure-memory-mb
+    :Role (get-att :ErasureFunctionRole :Arn)
+    :Environment
+    {:Variables
+     {:USERS_TABLE {:Ref :AccountsTable}
+      :CUSTOMER_INDEX customer-index
+      :USAGE_TABLE {:Ref :UsageTable}
+      :JOBS_TABLE {:Ref :JobsTable}
+      :UPLOADS_BUCKET {:Ref :UploadsBucket}
+      :AUDIT_TABLE {:Ref :AuditTable}
+      :ERASURE_FUNCTION erasure-function-name}}
+    ;; Lambda は約 16 回続いた自己起動の連鎖を止めて次のイベントを DLQ に送る (運営が再実行する)。
+    ;; Terminate で暴走した連鎖に上限を置く
+    :RecursiveLoop "Terminate"
+    :EventInvokeConfig
+    {:MaximumRetryAttempts erasure-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :ErasureDlq :Arn)}}}}})
 
 ;; --- Lambda ---
 
@@ -443,18 +562,24 @@
       :CLIPS_TABLE {:Ref :ClipsTable}
       :JOBS_TABLE {:Ref :JobsTable}
       :JOBS_TOPIC_ARN {:Ref :JobsTopic}
-      :UPLOADS_BUCKET {:Ref :UploadsBucket}}
+      :UPLOADS_BUCKET {:Ref :UploadsBucket}
+      :AUDIT_TABLE {:Ref :AuditTable}
+      :ERASURE_FUNCTION {:Ref :ErasureFunction}}
       (role-model-env :TurnModel)
       (secret-env :api stripe?)
       (when stripe? (stripe-api-env)))}
     :Events
-    {;; /healthz と /account (アカウントページの HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。それ以外のパスは既定のオーソライザー (Cognito) で守る
+    {;; /healthz と /account (アカウントページの HTML) と /operator/users (運営の利用者一覧の HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。
+     ;; それ以外のパス (/v1/... の JSON) は /{proxy+} の既定のオーソライザー (Cognito) で守る
      :Health {:Type "Api"
               :Properties {:RestApiId {:Ref :Api} :Path "/healthz" :Method "GET"
                            :Auth {:Authorizer "NONE"}}}
      :Account {:Type "Api"
                :Properties {:RestApiId {:Ref :Api} :Path "/account" :Method "GET"
                             :Auth {:Authorizer "NONE"}}}
+     :OperatorUsers {:Type "Api"
+                     :Properties {:RestApiId {:Ref :Api} :Path "/operator/users" :Method "GET"
+                                  :Auth {:Authorizer "NONE"}}}
      :Root {:Type "Api"
             :Properties {:RestApiId {:Ref :Api} :Path "/" :Method "GET"
                          :Auth {:Authorizer "NONE"}}}
@@ -677,6 +802,7 @@
      :AccountsTable (resource-accounts-table)
      :UsageTable (resource-usage-table)
      :ClipsTable (resource-clips-table)
+     :AuditTable (resource-audit-table)
      :UploadsBucket (resource-uploads-bucket)
      :UploadsBucketPolicy (resource-uploads-bucket-policy)
 
@@ -689,6 +815,12 @@
      :WorkerFunctionRole (resource-worker-function-role)
      :ApiFunction (resource-api-function (:code-uri param) (:stripe? param))
      :WorkerFunction (resource-worker-function (:code-uri param))
+
+     :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-erasure"))
+     :ErasureDlq (resource-erasure-dlq)
+     :ErasureDlqPolicy (resource-erasure-dlq-policy)
+     :ErasureFunctionRole (resource-erasure-function-role)
+     :ErasureFunction (resource-erasure-function (:code-uri param))
 
      :ApiGatewayAccountRole (resource-api-gateway-account-role)
      :ApiGatewayAccount (resource-api-gateway-account)
@@ -719,6 +851,9 @@
       :SanrecapAccountsTable {:Ref :AccountsTable}
       :SanrecapUsageTable {:Ref :UsageTable}
       :SanrecapClipsTable {:Ref :ClipsTable}
+      :SanrecapAuditTable {:Ref :AuditTable}
+      :SanrecapErasureFunction {:Ref :ErasureFunction}
+      :SanrecapErasureDlqUrl {:Ref :ErasureDlq}
       :SanrecapUploadsBucket {:Ref :UploadsBucket}
       :SanrecapJobsTable {:Ref :JobsTable}
       :SanrecapJobsDlqUrl {:Ref :JobsDlq}})
@@ -774,7 +909,7 @@
         code-uri (str (fs/absolutize
                        (or (System/getenv "SANRECAP_DIST")
                            (fs/expand-home "~/ghq/github.com/sancode-org/sanrecap/apps/api/dist/lambda"))))]
-    (doseq [entry ["index.mjs" "worker.mjs" "billing.mjs"]]
+    (doseq [entry dist-entries]
       (when-not (fs/exists? (fs/path code-uri entry))
         (throw (ex-info (format "build first: vp run build-api (%s/%s)" code-uri entry)
                         {:code-uri code-uri :entry entry}))))
