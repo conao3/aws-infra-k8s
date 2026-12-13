@@ -8,7 +8,8 @@
      (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
    - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store is deleted or a closed account's
      data is erased; it deletes the store partitions, S3 prefixes and the account's rows in pages, rewrites the
-     account record without its personal attributes, and re-invokes itself until done (failures -> `purge-dlq`)
+     account record without its personal attributes, scrubs its audit entries, and re-invokes itself until done
+     (failures and run-away chains -> `purge-dlq`)
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
    Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
   (:require
@@ -293,8 +294,10 @@
         {:Effect "Allow"
          :Action ["dynamodb:Query"]
          :Resource (sub "${MainTable.Arn}/index/*")}
+        ;; The erasure scrubs the closed account's audit entries: it pages them with Query and
+        ;; overwrites each with PutItem, without the item paths and the detail.
         {:Effect "Allow"
-         :Action ["dynamodb:PutItem"]
+         :Action ["dynamodb:Query" "dynamodb:PutItem"]
          :Resource (get-att :AuditTable :Arn)}
         {:Effect "Deny"
          :Action audit-denied-actions
@@ -424,6 +427,9 @@
      {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
       :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
       :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}}}
+    ;; Lambda stops a chain of about 16 self-invocations and sends the next event to the DLQ,
+    ;; where the operator replays it; Terminate keeps that bound on a run-away chain.
+    :RecursiveLoop "Terminate"
     :EventInvokeConfig
     {:MaximumRetryAttempts purge-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
