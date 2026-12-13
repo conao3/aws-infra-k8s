@@ -46,7 +46,8 @@
         (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :USERS_TABLE
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
                  :TRIAL_MONTHLY_CHARACTER_LIMIT :PRO_MONTHLY_CHARACTER_LIMIT}
-               (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL} (keys env)))))
+               (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL :AUDIT_TABLE :ERASURE_FUNCTION}
+                            (keys env)))))
         (is (= {:Ref :UsersTable} (:USERS_TABLE env)))
         (is (= {:Ref :TrialMonthlyCharacterLimit} (:TRIAL_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
@@ -55,7 +56,9 @@
     (is (= {"Fn::Join" ["," [{:Ref :WebOrigin} "chrome-extension://gdjafpocijdmcebaadglhmefbmnpfggh"]]}
            (get-in api [:Environment :Variables :ALLOWED_ORIGINS])))
     (is (= {:Ref :WebOrigin} (get-in api [:Environment :Variables :PUBLIC_URL])))
-    (is (not (contains? (get-in translate [:Environment :Variables]) :PUBLIC_URL)))
+    (is (not-any? (set (keys (get-in translate [:Environment :Variables]))) [:PUBLIC_URL :AUDIT_TABLE :ERASURE_FUNCTION]))
+    (is (= {:AUDIT_TABLE {:Ref :AuditTable} :ERASURE_FUNCTION {:Ref :ErasureFunction}}
+           (select-keys (get-in api [:Environment :Variables]) [:AUDIT_TABLE :ERASURE_FUNCTION])))
     (is (= {:LLAMA_SERVER "/opt/bin/llama-server" :LLAMA_PORT "8081"
             :MODEL_PATH "/opt/models/model.gguf" :ADAPTER_PATH "/opt/models/adapter.gguf"}
            (select-keys (get-in translate [:Environment :Variables]) [:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH])))
@@ -69,6 +72,20 @@
     (is (= 30 (:RetentionInDays (properties template :ApiLogGroup))))))
 
 (defn- statement [actions resource] {:Effect "Allow" :Action actions :Resource {"Fn::GetAtt" [resource :Arn]}})
+(defn- index-statement [actions resource index]
+  {:Effect "Allow" :Action actions :Resource {"Fn::Join" ["/" [{"Fn::GetAtt" [resource :Arn]} "index" index]]}})
+
+(def erasure-invoke-statement
+  {:Effect "Allow" :Action "lambda:InvokeFunction"
+   :Resource {"Fn::Sub" "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanlang-erasure"}})
+
+(def api-statements
+  [(statement ["dynamodb:GetItem"] :UsageTable)
+   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
+   (index-statement ["dynamodb:Query"] :UsersTable "users")
+   (statement ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
+   (index-statement ["dynamodb:Query"] :AuditTable "all")
+   erasure-invoke-statement])
 
 (def stripe-secret-key-statement
   {:Effect "Allow" :Action "ssm:GetParameters"
@@ -79,29 +96,49 @@
 (deftest least-privilege-and-tables
   (let [template (sanlang/cfn stripe-param)
         usage (properties template :UsageTable)
-        users (properties template :UsersTable)]
+        users (properties template :UsersTable)
+        audit (properties template :AuditTable)]
     (is (= {"Fn::Sub" "${Prefix}-sanlang-users"} (:TableName users)))
     (is (= [{:AttributeName "userId" :KeyType "HASH"} {:AttributeName "period" :KeyType "RANGE"}] (:KeySchema usage)))
     (is (= [{:AttributeName "userId" :KeyType "HASH"}] (:KeySchema users)))
     (is (= [{:AttributeName "userId" :AttributeType "S"}
             {:AttributeName "customerIndex" :AttributeType "S"}
-            {:AttributeName "stripeCustomerId" :AttributeType "S"}]
+            {:AttributeName "stripeCustomerId" :AttributeType "S"}
+            {:AttributeName "userIndex" :AttributeType "S"}
+            {:AttributeName "createdAt" :AttributeType "S"}]
            (:AttributeDefinitions users)))
     (is (= [{:IndexName "customers"
              :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"} {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
-             :Projection {:ProjectionType "KEYS_ONLY"}}]
+             :Projection {:ProjectionType "KEYS_ONLY"}}
+            {:IndexName "users"
+             :KeySchema [{:AttributeName "userIndex" :KeyType "HASH"} {:AttributeName "createdAt" :KeyType "RANGE"}]
+             :Projection {:ProjectionType "ALL"}}]
            (:GlobalSecondaryIndexes users)))
     (is (nil? (:GlobalSecondaryIndexes usage)))
-    (doseq [[id table] [[:UsageTable usage] [:UsersTable users]]]
+    (testing "the audit table"
+      (is (= {"Fn::Sub" "${Prefix}-sanlang-audit"} (:TableName audit)))
+      (is (= [{:AttributeName "ownerId" :KeyType "HASH"} {:AttributeName "entryId" :KeyType "RANGE"}] (:KeySchema audit)))
+      (is (= [{:AttributeName "ownerId" :AttributeType "S"}
+              {:AttributeName "entryId" :AttributeType "S"}
+              {:AttributeName "auditIndex" :AttributeType "S"}]
+             (:AttributeDefinitions audit)))
+      (is (= [{:IndexName "all"
+               :KeySchema [{:AttributeName "auditIndex" :KeyType "HASH"} {:AttributeName "entryId" :KeyType "RANGE"}]
+               :Projection {:ProjectionType "ALL"}}]
+             (:GlobalSecondaryIndexes audit))))
+    (doseq [[id table] [[:UsageTable usage] [:UsersTable users] [:AuditTable audit]]]
+      (is (not (contains? table :SSESpecification)))
       (is (= "PAY_PER_REQUEST" (:BillingMode table)))
       (is (= true (:DeletionProtectionEnabled table) (get-in table [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
       (is (= ["Retain" "Retain"] ((juxt :DeletionPolicy :UpdateReplacePolicy) (get-in template [:Resources id])))))
     (doseq [[id log statements]
             [[:TranslateRole :TranslateLogGroup [(statement ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
                                                  (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)]]
-             [:ApiRole :ApiLogGroup [(statement ["dynamodb:GetItem"] :UsageTable)
-                                     (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
-                                     stripe-secret-key-statement]]
+             [:ApiRole :ApiLogGroup (conj api-statements stripe-secret-key-statement)]
+             [:ErasureRole :ErasureLogGroup [(statement ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
+                                             (statement ["dynamodb:Query" "dynamodb:DeleteItem"] :UsageTable)
+                                             erasure-invoke-statement
+                                             (statement ["sqs:SendMessage"] :ErasureDlq)]]
              [:BillingRole :BillingLogGroup [(statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
                                              {:Effect "Allow" :Action ["dynamodb:Query"]
                                               :Resource {"Fn::Join" ["/" [{"Fn::GetAtt" [:UsersTable :Arn]} "index" "customers"]]}}
@@ -110,9 +147,7 @@
       (is (= (into [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] log)] statements)
              (get-in (properties template id) [:Policies 0 :PolicyDocument :Statement]))))
     (testing "without Stripe the api role reads no SSM parameter"
-      (is (= [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] :ApiLogGroup)
-              (statement ["dynamodb:GetItem"] :UsageTable)
-              (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)]
+      (is (= (into [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] :ApiLogGroup)] api-statements)
              (get-in (properties (sanlang/cfn param) :ApiRole) [:Policies 0 :PolicyDocument :Statement]))))
     (is (empty? (of-type template "AWS::Lambda::Url")))))
 
@@ -145,7 +180,7 @@
       (is (= {:Action "lambda:InvokeFunction" :FunctionName {:Ref :BillingFunction}
               :Principal "events.amazonaws.com" :SourceArn rule-arn}
              (properties template :BillingInvokePermission)))
-      (is (= [:BillingDlq] (keys (of-type template "AWS::SQS::Queue")))))
+      (is (= #{:BillingDlq :ErasureDlq} (set (keys (of-type template "AWS::SQS::Queue"))))))
     (is (= {:STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICES_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}
             :STRIPE_PORTAL_CONFIG {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-portal-config:2}}"}}
@@ -183,7 +218,8 @@
     (is (contains? resources :UsersTable))
     (is (not-any? resources [:BillingFunction :BillingRole :BillingLogGroup :BillingDlq :BillingDlqPolicy
                              :BillingInvokePermission :StripeEventBus :StripeRule]))
-    (is (empty? (of-type template "AWS::SQS::Queue")))
+    (is (= [:ErasureDlq] (keys (of-type template "AWS::SQS::Queue"))))
+    (is (every? resources [:AuditTable :ErasureFunction :ErasureRole :ErasureLogGroup :ErasureDlq :ErasureDlqPolicy]))
     (is (not (contains? (:Parameters template) :StripeEventSourceName)))
     (is (not-any? #(re-find #"^STRIPE_" (name %)) (keys (get-in (properties template :ApiFunction) [:Environment :Variables]))))
     (is (not-any? #(re-find #"Billing(Function|DlqUrl)" (name %)) (keys (:Outputs template))))))
@@ -193,7 +229,7 @@
         methods (of-type template "AWS::ApiGateway::Method")
         streaming (get-in methods [:TranslatePost :Properties :Integration])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 10 (count methods)))
+    (is (= 20 (count methods)))
     (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
     (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
     (is (= "STREAM" (:ResponseTransferMode streaming)))
@@ -208,7 +244,23 @@
         (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
         (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
         (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
-    (is (= 10 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (= 20 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (= #{["GET" "/v1/audit-events"] ["OPTIONS" "/v1/audit-events"]
+             ["GET" "/v1/operator/users"] ["OPTIONS" "/v1/operator/users"]
+             ["POST" "/v1/operator/set-user-suspended"] ["OPTIONS" "/v1/operator/set-user-suspended"]
+             ["POST" "/v1/operator/delete-user-account"] ["OPTIONS" "/v1/operator/delete-user-account"]
+             ["POST" "/v1/operator/erase-user-account"] ["OPTIONS" "/v1/operator/erase-user-account"]}
+           (set (for [[id resource method function] sanlang/routes
+                      :when (re-find #"^(AuditEvents|Operator)" (name id))]
+                  (do (is (= :ApiFunction function) (name id))
+                      [method (sanlang/resource-path resource)])))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/operator/erase-user-account"}
+           (:SourceArn (properties template :OperatorEraseUserAccountPostPermission))))
+    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :OperatorResource} :PathPart "set-user-suspended"}
+           (properties template :OperatorSetUserSuspendedResource)))
+    (is (empty? (for [[_ {:keys [Properties]}] (of-type template "AWS::Lambda::Permission")
+                      :when (= {:Ref :ErasureFunction} (:FunctionName Properties))]
+                  Properties)))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/billing/checkout"}
            (:SourceArn (properties template :BillingCheckoutPostPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/billing/portal"}
@@ -229,6 +281,40 @@
     (testing "changes to routes force a new API deployment snapshot"
       (is (not= (sanlang/deployment-id methods)
                 (sanlang/deployment-id (assoc-in methods [:TranslatePost :Properties :Integration :TimeoutInMillis] 200000)))))))
+
+(deftest erasure-contract
+  (let [template (sanlang/cfn param)
+        erasure (properties template :ErasureFunction)
+        dlq-arn {"Fn::GetAtt" [:ErasureDlq :Arn]}]
+    (is (= ["AWS::Serverless::Function" {"Fn::Sub" "${Prefix}-sanlang-erasure"} "nodejs24.x" "erasure.handler" ["x86_64"] 120 256]
+           (into [(get-in template [:Resources :ErasureFunction :Type])]
+                 ((juxt :FunctionName :Runtime :Handler :Architectures :Timeout :MemorySize) erasure))))
+    (is (= {:Bucket {:Ref :ApiCodeBucket} :Key {:Ref :ApiCodeKey}
+            :Version {"Fn::If" ["HasCodeVersion" {:Ref :ApiCodeVersion} {:Ref "AWS::NoValue"}]}}
+           (:CodeUri erasure)))
+    (is (= {:USERS_TABLE {:Ref :UsersTable} :USAGE_TABLE {:Ref :UsageTable}
+            :ERASURE_FUNCTION {"Fn::Sub" "${Prefix}-sanlang-erasure"}}
+           (get-in erasure [:Environment :Variables])))
+    (is (= "Terminate" (:RecursiveLoop erasure)))
+    (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
+           (:EventInvokeConfig erasure)))
+    (testing "no event source, schedule or reserved concurrency"
+      (is (not-any? (set (keys erasure)) [:Events :ReservedConcurrentExecutions])))
+    (is (= {"Fn::GetAtt" [:ErasureRole :Arn]} (:Role erasure)))
+    (is (= [{"Fn::Sub" "${Prefix}-sanlang-erasure-dlq"} 1209600 false]
+           ((juxt :QueueName :MessageRetentionPeriod :SqsManagedSseEnabled) (properties template :ErasureDlq))))
+    (is (= [{:Sid "DenyInsecureTransport" :Effect "Deny" :Principal "*" :Action "sqs:*" :Resource dlq-arn
+             :Condition {:Bool {"aws:SecureTransport" "false"}}}]
+           (get-in (properties template :ErasureDlqPolicy) [:PolicyDocument :Statement])))
+    (is (= {"Fn::Sub" "/aws/lambda/${Prefix}-sanlang-erasure"} (:LogGroupName (properties template :ErasureLogGroup))))
+    (is (= [30 "Retain"] [(:RetentionInDays (properties template :ErasureLogGroup))
+                          (get-in template [:Resources :ErasureLogGroup :DeletionPolicy])]))
+    (is (= {{"Fn::Sub" "${Prefix}-SanlangErasureFunction"} {:Ref :ErasureFunction}
+            {"Fn::Sub" "${Prefix}-SanlangErasureDlqUrl"} {:Ref :ErasureDlq}
+            {"Fn::Sub" "${Prefix}-SanlangAuditTable"} {:Ref :AuditTable}}
+           (into {} (for [k [:SanlangErasureFunction :SanlangErasureDlqUrl :SanlangAuditTable]
+                          :let [{:keys [Value Export]} (get-in template [:Outputs k])]]
+                      [(:Name Export) Value]))))))
 
 (deftest repository-contract
   (let [template (sanlang/repository-cfn param)

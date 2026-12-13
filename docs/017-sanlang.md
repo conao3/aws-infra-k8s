@@ -14,9 +14,17 @@ Web (Device by default; optional Server, Cognito ID token)
   → regional API Gateway REST API, root base-path mapping → stage api
       POST /v1/translate → x86_64 container Lambda translate → local llama-server
       GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal,
-      OPTIONS on all five routes → x86_64 zip Lambda api
+      GET /v1/audit-events, GET /v1/operator/users, POST /v1/operator/set-user-suspended,
+      POST /v1/operator/delete-user-account, POST /v1/operator/erase-user-account,
+      OPTIONS on every route → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
-  → DynamoDB users: userId (S), sparse GSI customers: customerIndex (S) + stripeCustomerId (S), KEYS_ONLY
+  → DynamoDB users: userId (S), sparse GSI customers: customerIndex (S) + stripeCustomerId (S), KEYS_ONLY;
+    sparse GSI users: userIndex (S) + createdAt (S), ALL
+  → DynamoDB audit: ownerId (S) + entryId (S), GSI all: auditIndex (S) + entryId (S), ALL
+
+api (operator erasure request), asynchronously → x86_64 zip Lambda erasure → DynamoDB users, usage
+  → a run near its deadline invokes erasure again (RecursiveLoop Terminate)
+  → on failure after 2 retries: SQS <prefix>-sanlang-erasure-dlq
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
@@ -48,26 +56,28 @@ processes one invocation per execution environment; llama-server has one slot.
 No global reserved concurrency of 1 or provisioned concurrency is imposed. The
 zip API is Node.js 24, x86_64, 256 MB, 29 s (`api.mjs`, handler `api.handler`).
 The billing Lambda is Node.js 24, x86_64, 256 MB, 30 s (`billing.mjs`, handler
-`billing.handler`) from the same zip.
+`billing.handler`) from the same zip. The erasure Lambda is Node.js 24, x86_64,
+256 MB, 120 s (`erasure.mjs`, handler `erasure.handler`) from the same zip.
 The translate container keeps its Node.js 26 base image.
 The dev account currently caps Lambda memory at 3008 MB; deploy there with
 `SANLANG_TRANSLATE_MEMORY_SIZE=3008`. A quota increase requires Papa's approval.
 llama-server uses Node's `availableParallelism()` for its thread count, rather
 than assuming the six CPUs of a 10,240 MB Lambda; verify CPU availability when
 measuring a smaller configuration (expected two CPUs at 3008 MB).
-The translate and api log groups retain 30 days and are retained on stack
+The translate, api and erasure log groups retain 30 days and are retained on stack
 deletion; the billing log group retains 30 days and is deleted with the billing
 resources. No request/response body tracing is enabled.
-Both tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-users`) are on-demand,
-have PITR and deletion protection, and are retained on deletion/replacement.
-Each function can write only its own pre-created log group and has only these
-item actions on these exact tables and DLQ:
+The three tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-users`, `<prefix>-sanlang-audit`) are
+on-demand, have PITR and deletion protection, use the default AWS owned key, and are retained on
+deletion/replacement. Each function can write only its own pre-created log group and has only these
+actions on these exact tables, indexes, functions and DLQs:
 
 | Function | Permissions |
 |---|---|
 | `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
-| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 | `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:SendMessage` on the billing DLQ; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `erasure` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query`, `dynamodb:DeleteItem` on usage; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure` (itself); `sqs:SendMessage` on the erasure DLQ |
 
 No role has a `kms:` permission.
 
@@ -85,7 +95,7 @@ The exact CloudFormation settings are:
 - URI:
   `arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${TranslateFunction.Arn}/response-streaming-invocations`.
   The streaming API version is **2021-11-15**, not the buffered 2015-03-31 path.
-- The buffered integrations of api (GET, POST on `/v1/billing/*`, OPTIONS) use
+- The buffered integrations of api (GET, POST on `/v1/billing/*` and `/v1/operator/*`, OPTIONS) use
   2015-03-31 `/invocations`, 29000 ms.
   All route permissions are scoped to this API, HTTP verb and path. The API
   snapshot logical ID changes when the generated route/integration definitions
@@ -122,7 +132,7 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 | Backend parameter | CLI flag or source | Purpose |
 |---|---|---|
 | `ImageTag` | `--image-tag` or `SANLANG_IMAGE_TAG`, required | Immutable tag in the repository exported by `sanlang-repository`; URI is composed from that export, not an arbitrary registry |
-| `ApiCodeBucket`, `ApiCodeKey` | `--api-code-bucket`, `--api-code-key` or `SANLANG_API_CODE_BUCKET`, `SANLANG_API_CODE_KEY`, required | Existing same-region S3 artifact bucket/key containing `api.mjs` and `billing.mjs` at zip root (api and billing use the same zip) |
+| `ApiCodeBucket`, `ApiCodeKey` | `--api-code-bucket`, `--api-code-key` or `SANLANG_API_CODE_BUCKET`, `SANLANG_API_CODE_KEY`, required | Existing same-region S3 artifact bucket/key containing `api.mjs`, `billing.mjs` and `erasure.mjs` at zip root (api, billing and erasure use the same zip) |
 | `ApiCodeVersion` | `--api-code-version`, optional | S3 object version; otherwise use a unique key per release so CloudFormation detects new code |
 | `CertificateArn` | `--certificate-arn` or `SANLANG_CERTIFICATE_ARN`, required | ARN from the separate certificate stack's `SanlangCertificateArn` export |
 | `WebOrigin` | `SANLANG_WEB_ORIGIN` | Exact HTTPS web origin, no trailing slash; defaults to `https://dev-sanlang.sancode.dev` / `https://sanlang.sancode.dev` (prd). `http://localhost:<port>` is allowed for development |
@@ -141,7 +151,7 @@ full-page redirect, not `/auth/callback`. Public client, no secret, code flow +
 PKCE, `openid email profile`, Cognito/Google identity providers, token revocation,
 60-minute ID/access tokens, 30-day refresh token. The server verifies the ID
 token; the gateway deliberately has `AuthorizationType: NONE`, so config and
-preflight are public while me/translate/billing enforce auth and quota in application code.
+preflight are public while me/translate/billing/audit-events/operator enforce auth and quota in application code.
 
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
 from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
@@ -149,7 +159,8 @@ from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
 `chrome-extension://<id>` origins of `sanlang_extension.clj`), `MAX_INPUT_CHARACTERS`,
 `TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
-prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,
+prd `https://sanlang.sancode.dev`), `AUDIT_TABLE` (the audit table name),
+`ERASURE_FUNCTION` (the erasure function name) and, with the Stripe SSM parameters,
 `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
 `STRIPE_SECRET_KEY_SSM_PARAM` is unset and the app disables billing.
 Translate additionally receives the production container paths:
@@ -162,10 +173,31 @@ The custom API domain is always **`<env>-sanlang-api.sancode.dev`**, including
 `prd-sanlang-api.sancode.dev`. `SanlangApiUrl` has no stage suffix; its root
 mapping preserves `/v1/...` in REST proxy events. The default execute-api endpoint
 is disabled. Source-IP validation uses `requestContext.identity.sourceIp`, not
-spoofable forwarded headers. CORS/OPTIONS is handled by api for all five routes;
+spoofable forwarded headers. CORS/OPTIONS is handled by api for every route;
 do not add a gateway Cognito authorizer to OPTIONS/config. The web build must set
 `VITE_SANLANG_API_URL` to `SanlangApiUrl`; without it the switch remains hidden.
 Keep web COOP `same-origin` and COEP `require-corp` unchanged.
+
+## Account erasure and audit
+
+These resources exist with and without the Stripe SSM parameters.
+
+| Resource | Contents |
+|----------|----------|
+| `UsersTable` GSI `users` | Hash `userIndex` (S), range `createdAt` (S), projection ALL. Sparse: every user record that is not erased carries `userIndex` = `U`; erased records drop it. The operator user list reads it newest first |
+| `AuditTable` | DynamoDB `<prefix>-sanlang-audit`: hash `ownerId` (S), range `entryId` (S, `<createdAt ISO>#<uuid>`); GSI `all` (hash `auditIndex` (S) = `A`, range `entryId` (S), projection ALL). On-demand, PITR, deletion protection, retained; output `SanlangAuditTable` |
+| `ErasureDlq`, `ErasureDlqPolicy` | SQS `<prefix>-sanlang-erasure-dlq`: retention 14 days, no SSE; the queue policy denies requests without TLS. Output `SanlangErasureDlqUrl` |
+| `ErasureFunction` | Lambda `<prefix>-sanlang-erasure` (`AWS::Serverless::Function`): `erasure.handler` from the api zip (same bucket, key and version), `nodejs24.x`, x86_64, 120 s, 256 MB, no event source and no schedule; `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to the erasure DLQ; `RecursiveLoop` `Terminate`. Output `SanlangErasureFunction` |
+| `ErasureRole`, `ErasureLogGroup` | The erasure role (IAM table above) and `/aws/lambda/<prefix>-sanlang-erasure` (30 days, retained) |
+
+Erasure receives `USERS_TABLE`, `USAGE_TABLE` and `ERASURE_FUNCTION` (its own name). The api
+invokes it asynchronously (`InvocationType: Event`) for `POST /v1/operator/erase-user-account`;
+a run that nears its deadline invokes the function again with the same payload. The run is
+idempotent. Lambda stops a chain of about 16 self-invocations and sends the next event to the DLQ.
+Both IAM grants name the function by its constructed ARN
+(`arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanlang-erasure`),
+so the erasure role does not depend on the function. No resource-based permission is added: only
+the two roles invoke it.
 
 ## Stripe billing
 
@@ -337,8 +369,8 @@ docker buildx build --platform linux/amd64 --target production \
   --provenance=false --sbom=false --push -t "$ECR_URI:$RELEASE" \
   -f apps/server/Dockerfile .
 nix develop --command vp run build
-# Zip the buffered API and billing bundles; keep both handlers at the archive root.
-(cd apps/server/dist/lambda && zip -j api.zip api.mjs billing.mjs)
+# Zip the buffered API, billing and erasure bundles; keep the handlers at the archive root.
+(cd apps/server/dist/lambda && zip -j api.zip api.mjs billing.mjs erasure.mjs)
 export SANLANG_API_CODE_BUCKET=<existing-private-artifact-bucket-in-ap-northeast-1>
 export SANLANG_API_CODE_KEY="sanlang/$RELEASE/api.zip"
 aws s3 cp apps/server/dist/lambda/api.zip \
@@ -368,8 +400,8 @@ leveled check/fallback and NDJSON flushing before enabling Server for users.
 ## Operations and rollback
 
 Watch Lambda Errors, Throttles, duration/memory, REST API 5xx/latency, DynamoDB
-throttles and, with Stripe, the depth of `<prefix>-sanlang-billing-dlq` and the
-billing function's Errors. Streaming, 10 GB Lambda duration, ECR storage/scanning,
+throttles, the depth of `<prefix>-sanlang-erasure-dlq` and the erasure function's Errors and,
+with Stripe, the depth of `<prefix>-sanlang-billing-dlq` and the billing function's Errors. Streaming, 10 GB Lambda duration, ECR storage/scanning,
 PITR and logs cost money. The Pro entitlement and its limit come from the users
 table, which the billing function updates from the Stripe subscription events.
 No source/translated text should appear in logs or gateway tracing. Account-wide concurrency and
@@ -383,6 +415,10 @@ and an explicitly reviewed migration. Billing events that failed three invocatio
 `SanlangBillingDlqUrl`). After fixing the cause, read them with `aws sqs receive-message`,
 invoke `<prefix>-sanlang-billing` again with the Stripe event (`requestPayload` of a
 Lambda failure record, or the message body of an undelivered event) using
+`aws lambda invoke --invocation-type Event`, and delete the message.
+Erasure runs that failed three invocations or hit the recursion stop are in
+`<prefix>-sanlang-erasure-dlq` (output `SanlangErasureDlqUrl`). After fixing the cause, invoke
+`<prefix>-sanlang-erasure` again with the message's `requestPayload` using
 `aws lambda invoke --invocation-type Event`, and delete the message.
 Removing one of the Stripe SSM parameters and redeploying removes the billing
 resources and the Stripe variables. Removal order: backend → certificate and
