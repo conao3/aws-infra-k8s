@@ -146,6 +146,10 @@
 
 ;; --- クリップ (運営のバッチ `vp run admin:clips` が管理者の認証情報で書き、GET /v1/clips が読む) ---
 
+;; GET /v1/clips が Scan でなく Query で読むクリップの一覧の索引。全項目が区画 coll = "clip" に入り、createdAt の順に並ぶ。
+;; 環境変数 CLIPS_INDEX で渡す
+(def clips-index "newest")
+
 ;; 主キーは clipId (`<videoId>-<startSec>`)。属性は区間とメタデータ (題名・チャンネル・ジャンル・難しさ・一言) だけで、字幕・論点は持たない
 (defn resource-clips-table []
   {:Type "AWS::DynamoDB::Table"
@@ -156,8 +160,17 @@
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
-    :AttributeDefinitions [{:AttributeName "clipId" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "clipId" :KeyType "HASH"}]}})
+    :AttributeDefinitions [{:AttributeName "clipId" :AttributeType "S"}
+                           {:AttributeName "coll" :AttributeType "S"}
+                           {:AttributeName "createdAt" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "clipId" :KeyType "HASH"}]
+    :GlobalSecondaryIndexes
+    [{:IndexName clips-index
+      :KeySchema [{:AttributeName "coll" :KeyType "HASH"}
+                  {:AttributeName "createdAt" :KeyType "RANGE"}]
+      :Projection {:ProjectionType "ALL"}}]}})
+
+(defn- clips-index-arn [] (sub (str "${ClipsTable.Arn}/index/" clips-index)))
 
 ;; --- 字幕の置き場 (署名付き POST で直接置かせ、API とワーカーが読んで消す) ---
 
@@ -322,10 +335,14 @@
      {:Effect "Allow"
       :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"]
       :Resource (get-att :UsageTable :Arn)}
-     ;; クリップの一覧は表全体を Scan で読む (小さい表)
+     ;; クリップの一覧は表全体を Scan で読む (小さい表)。索引への切り替えの間だけ Scan を残す
      {:Effect "Allow"
       :Action ["dynamodb:Scan" "dynamodb:GetItem"]
       :Resource (get-att :ClipsTable :Arn)}
+     ;; クリップの一覧は索引 (coll = "clip") を Query で読む
+     {:Effect "Allow"
+      :Action ["dynamodb:Query"]
+      :Resource (clips-index-arn)}
      {:Effect "Allow"
       :Action "sns:Publish"
       :Resource {:Ref :JobsTopic}}
@@ -565,6 +582,7 @@
       :CUSTOMER_INDEX customer-index
       :USAGE_TABLE {:Ref :UsageTable}
       :CLIPS_TABLE {:Ref :ClipsTable}
+      :CLIPS_INDEX clips-index
       :JOBS_TABLE {:Ref :JobsTable}
       :JOBS_TOPIC_ARN {:Ref :JobsTopic}
       :UPLOADS_BUCKET {:Ref :UploadsBucket}

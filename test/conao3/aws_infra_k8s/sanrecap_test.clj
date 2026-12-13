@@ -75,6 +75,18 @@
     (is (= #{"dynamodb:Query"} (actions-on template :BillingFunctionRole index-arn)))
     (is (= #{"dynamodb:Query"} (actions-on template :ApiFunctionRole index-arn)))))
 
+(deftest clips-index
+  (let [template (template true)
+        table (properties template :ClipsTable)
+        index-arn {"Fn::Sub" "${ClipsTable.Arn}/index/newest"}]
+    (is (= [{:IndexName "newest"
+             :KeySchema [{:AttributeName "coll" :KeyType "HASH"} {:AttributeName "createdAt" :KeyType "RANGE"}]
+             :Projection {:ProjectionType "ALL"}}]
+           (:GlobalSecondaryIndexes table)))
+    (is (= [{:AttributeName "clipId" :KeyType "HASH"}] (:KeySchema table)))
+    (is (= "newest" (:CLIPS_INDEX (env template :ApiFunction))))
+    (is (= #{"dynamodb:Query"} (actions-on template :ApiFunctionRole index-arn)))))
+
 (deftest account-store-permissions
   (let [template (template true)
         arn (fn [table] {"Fn::GetAtt" [table :Arn]})]
