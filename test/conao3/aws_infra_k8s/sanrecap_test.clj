@@ -87,6 +87,16 @@
     (is (= "newest" (:CLIPS_INDEX (env template :ApiFunction))))
     (is (= #{"dynamodb:Query"} (actions-on template :ApiFunctionRole index-arn)))))
 
+(deftest no-role-scans
+  (doseq [stripe? [true false]
+          :let [template (template stripe?)]
+          [id resource] (:Resources template)
+          :when (= "AWS::IAM::Role" (:Type resource))]
+    (testing (str (name id) " stripe? " stripe?)
+      (is (not-any? #(re-find #"(?i)scan" %)
+                    (mapcat (fn [{:keys [Action]}] (if (string? Action) [Action] Action))
+                            (mapcat #(get-in % [:PolicyDocument :Statement]) (get-in resource [:Properties :Policies]))))))))
+
 (deftest account-store-permissions
   (let [template (template true)
         arn (fn [table] {"Fn::GetAtt" [table :Arn]})]

@@ -335,11 +335,7 @@
      {:Effect "Allow"
       :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"]
       :Resource (get-att :UsageTable :Arn)}
-     ;; クリップの一覧は表全体を Scan で読む (小さい表)。索引への切り替えの間だけ Scan を残す
-     {:Effect "Allow"
-      :Action ["dynamodb:Scan" "dynamodb:GetItem"]
-      :Resource (get-att :ClipsTable :Arn)}
-     ;; クリップの一覧は索引 (coll = "clip") を Query で読む
+     ;; クリップの一覧は索引 (coll = "clip") を Query で読む (どの表も Scan しない)
      {:Effect "Allow"
       :Action ["dynamodb:Query"]
       :Resource (clips-index-arn)}
