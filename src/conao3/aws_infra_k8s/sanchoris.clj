@@ -443,8 +443,8 @@
   "Workspace のタスク定義 (アーキテクチャごとに 1 つ、大きさは同じ)。
    runtime-init が共有ボリュームに最新の sanchoris-agent ランタイム一式を配置して終了し、
    workspace コンテナが注入された entrypoint で起動する。
-   タスクロールとログのドライバーは持たない (agent は制御側と Thread channel でだけ話す)。
-   スレッドごとの値 (スレッドの ID、Thread channel の URL、bootstrap のトークン) は worker が RunTask の overrides で渡す。"
+   タスクロールとログのドライバーは持たない (agent は制御側と channel でだけ話す)。
+   スレッドごとの値 (スレッドの ID、channel の URL、bootstrap のトークン) は worker が RunTask の overrides で渡す。"
   [{:keys [family cpu-architecture image-suffix]}]
   {:Type "AWS::ECS::TaskDefinition"
    :Properties
