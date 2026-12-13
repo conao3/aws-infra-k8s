@@ -28,15 +28,17 @@
         action (let [a (:Action statement)] (if (string? a) [a] a))]
     [action (:Resource statement)]))
 
-(deftest only-the-worker-deletes-objects
+(deftest api-and-dispatcher-delete-only-store-and-attachment-objects
   (let [t (template)
         deletes (fn [role] (set (for [[action resource] (role-actions t role)
                                       :when (#{"s3:DeleteObject" "s3:*"} action)]
-                                  [action resource])))]
+                                  [action resource])))
+        scoped #{["s3:DeleteObject" [{"Fn::Sub" "${DocsBucket.Arn}/clj-store/*"}
+                                     {"Fn::Sub" "${RecordsBucket.Arn}/attachments/*"}]]}]
     (is (= #{["s3:DeleteObject" [{"Fn::Sub" "${DocsBucket.Arn}/*"} {"Fn::Sub" "${RecordsBucket.Arn}/*"}]]}
            (deletes :WorkerFunctionRole)))
-    (is (empty? (deletes :ApiFunctionRole)))
-    (is (empty? (deletes :DispatcherFunctionRole)))
+    (is (= scoped (deletes :ApiFunctionRole)))
+    (is (= scoped (deletes :DispatcherFunctionRole)))
     (is (some #{"s3:PutObject"} (map first (role-actions t :ApiFunctionRole))))))
 
 (deftest no-function-scans-a-table
@@ -120,16 +122,10 @@
     (is (not (contains? types "AWS::Budgets::Budget")))
     (is (not-any? (set (keys (:Parameters (template)))) [:AlarmEmail :MonthlyBudgetUsd]))))
 
-(deftest the-rate-schedules-run-daily
+(deftest no-schedule-runs-on-a-timer
   (let [t (template)]
-    (doseq [[id job] [[:GithubPollSchedule "github.poll"]
-                      [:WorkspaceSweepSchedule "workspace.sweep"]
-                      [:BlobGcSchedule "blob.gc"]]]
-      (let [schedule (get-in t [:Resources id :Properties])]
-        (is (= "rate(1 day)" (:ScheduleExpression schedule)) job)
-        (is (= job (get (json/parse-string (get-in schedule [:Target :Input])) "type")))
-        (is (= {:MessageGroupId job} (get-in schedule [:Target :SqsParameters])))))
-    (is (= 3 (count (for [[_ r] (:Resources t) :when (= "AWS::Scheduler::Schedule" (:Type r))] r))))))
+    (is (contains? (:Resources t) :ScheduleGroup) "the dispatcher keeps one-time schedules in the group")
+    (is (empty? (for [[_ r] (:Resources t) :when (= "AWS::Scheduler::Schedule" (:Type r))] r)))))
 
 (deftest only-the-dispatcher-keeps-owner-schedules
   (let [t (template)

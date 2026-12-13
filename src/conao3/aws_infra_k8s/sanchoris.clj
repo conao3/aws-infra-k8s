@@ -63,7 +63,7 @@
   [{:id "Api" :name "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
-    :grants [:tables :docs :records :connections]
+    :grants [:tables :docs :records :delete-store-objects :connections]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
@@ -73,7 +73,7 @@
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
     :env (into common-env [:scheduler])
     :secrets common-secrets
-    :grants [:tables :docs :records :connections :stream :work-send :schedules]
+    :grants [:tables :docs :records :delete-store-objects :connections :stream :work-send :schedules]
     :reserved 10}])
 
 (def api-function "Api")
@@ -132,13 +132,6 @@
 
 (defn- stack-parameter-secrets [stripe?]
   (remove (comp ssm-cold-start-secrets first) (deployment-secrets stripe?)))
-
-;; EventBridge Scheduler の定期実行。期限は dispatcher が owner ごとに置く 1 回限りのスケジュールで動き、
-;; 3 つの日次実行はその取りこぼしを拾う (sanchoris の docs/architecture.md「Storage and scheduling」「Owner timers」)
-(def rate-schedules
-  [["GithubPoll" "github.poll" "rate(1 day)"]
-   ["WorkspaceSweep" "workspace.sweep" "rate(1 day)"]
-   ["BlobGc" "blob.gc" "rate(1 day)"]])
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
@@ -334,20 +327,6 @@
        :Statement [{:Effect "Allow"
                     :Action "sqs:SendMessage"
                     :Resource (get-att :WorkQueue :Arn)}]}}]}})
-
-(defn resource-rate-schedule [job rate]
-  {:Type "AWS::Scheduler::Schedule"
-   :Properties
-   {:Name (prefix-name (str/replace job "." "-"))
-    :GroupName {:Ref :ScheduleGroup}
-    :ScheduleExpression rate
-    :FlexibleTimeWindow {:Mode "OFF"}
-    :State "ENABLED"
-    :Target
-    {:Arn (get-att :WorkQueue :Arn)
-     :RoleArn (get-att :SchedulerRole :Arn)
-     :Input (json/generate-string {:type job :scheduledTime "<aws.scheduler.scheduled-time>"})
-     :SqsParameters {:MessageGroupId job}}}})
 
 ;; --- ネットワークと ECS (Workspace) ---
 ;; Workspace は公開サブネットで公開 IP を持つ。セキュリティグループは受信の規則を持たず、送信を自由にする
@@ -570,10 +549,15 @@
     :tables (table-statements table-spec)
     :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
-    ;; どの item も指さないストアのオブジェクトを消す (worker だけ。api と dispatcher は消さない)
+    ;; worker は両バケットのオブジェクトを消せる (ストアのオブジェクト、添付、Cloud Workspace の受け渡し)
     :delete-objects [{:Effect "Allow"
                       :Action "s3:DeleteObject"
                       :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
+    ;; api と dispatcher は、item が指さなくなったストアのオブジェクト (置き換えた状態、確定しなかった書き込み) と
+    ;; 状態から外れたファイルの添付オブジェクトだけを消す (sanchoris の docs/architecture.md「Objects that no item names」)
+    :delete-store-objects [{:Effect "Allow"
+                            :Action "s3:DeleteObject"
+                            :Resource [(sub "${DocsBucket.Arn}/clj-store/*") (sub "${RecordsBucket.Arn}/attachments/*")]}]
     :connections [{:Effect "Allow"
                    :Action "execute-api:ManageConnections"
                    :Resource [(sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${ChannelApi}/" channel-stage-name "/POST/@connections/*"))
@@ -919,8 +903,6 @@
       :DispatcherDlqPolicy (resource-queue-policy :DispatcherDlq)
       :ScheduleGroup (resource-schedule-group)
       :SchedulerRole (resource-scheduler-role)}
-     (into {} (for [[id job rate] rate-schedules]
-                [(keyword (str id "Schedule")) (resource-rate-schedule job rate)]))
 
      {:Vpc (resource-vpc)
       :InternetGateway (resource-internet-gateway)
