@@ -280,7 +280,8 @@
      (uploads-list-statement)]
    (secret-statements :worker false))))
 
-;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → SQS → billing Lambda → users 表) ---
+;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → ルール → billing Lambda → users 表) ---
+;; ルールが billing をイベントごとに非同期で起動する (同時実行 1、失敗は 2 回再試行して billing-dlq)。スケジュールで起動する Lambda は無い。
 ;; SSM パラメータ `/<prefix>/sanrecap/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` が
 ;; 全部あるときだけ作る (`deploy` が確かめる)。portal-config は契約の管理画面の設定 ID (`bpc_...`)。イベントソース名は Stripe の「イベント送信先」(Amazon EventBridge) が作る
 
@@ -297,16 +298,6 @@
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
 
-(defn resource-stripe-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "billing")
-    :VisibilityTimeout 180
-    :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :StripeDlq :Arn)
-                    :maxReceiveCount 5}}})
-
 (defn resource-stripe-event-bus []
   {:Type "AWS::Events::EventBus"
    :Properties
@@ -319,22 +310,19 @@
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
-    :Targets [{:Id "StripeBillingQueue" :Arn (get-att :StripeQueue :Arn)}]}})
+    :Targets [{:Id "BillingFunction"
+               :Arn (get-att :BillingFunction :Arn)
+               ;; 配送できないあいだは 24 時間まで再試行し、諦めたイベントは DLQ に置く
+               :RetryPolicy {:MaximumEventAgeInSeconds 86400}
+               :DeadLetterConfig {:Arn (get-att :StripeDlq :Arn)}}]}})
 
-(defn resource-stripe-queue-policy []
-  {:Type "AWS::SQS::QueuePolicy"
+(defn resource-billing-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
    :Properties
-   {:Queues [{:Ref :StripeQueue}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement
-     [{:Sid "AllowStripeRule"
-       :Effect "Allow"
-       :Principal {:Service "events.amazonaws.com"}
-       :Action "sqs:SendMessage"
-       :Resource (get-att :StripeQueue :Arn)
-       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-      (secure-transport-deny (get-att :StripeQueue :Arn))]}}})
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :BillingFunction}
+    :Principal "events.amazonaws.com"
+    :SourceArn (get-att :StripeRule :Arn)}})
 
 (defn resource-stripe-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
@@ -342,7 +330,14 @@
    {:Queues [{:Ref :StripeDlq}]
     :PolicyDocument
     {:Version "2012-10-17"
-     :Statement [(secure-transport-deny (get-att :StripeDlq :Arn))]}}})
+     :Statement
+     [{:Sid "AllowStripeRuleDeadLetters"
+       :Effect "Allow"
+       :Principal {:Service "events.amazonaws.com"}
+       :Action "sqs:SendMessage"
+       :Resource (get-att :StripeDlq :Arn)
+       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+      (secure-transport-deny (get-att :StripeDlq :Arn))]}}})
 
 (defn resource-billing-function-role []
   (lambda-role
@@ -353,8 +348,8 @@
      :Action ["dynamodb:GetItem" "dynamodb:UpdateItem" "dynamodb:PutItem"]
      :Resource (get-att :AccountsTable :Arn)}
     {:Effect "Allow"
-     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-     :Resource (get-att :StripeQueue :Arn)}
+     :Action ["sqs:SendMessage"]
+     :Resource (get-att :StripeDlq :Arn)}
     (secret-statements :billing true))))
 
 (defn resource-billing-function [code-uri]
@@ -374,26 +369,24 @@
     {:Variables
      (merge
       {:USERS_TABLE {:Ref :AccountsTable}
-       :BILLING_QUEUE_URL {:Ref :StripeQueue}
-       :STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
-       :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
-       :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")}
+       :STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
+       :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
+       :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")}
       (secret-env :billing true))}
-    :Events
-    {:Drain {:Type "Schedule"
-             :Properties {:Schedule "rate(5 minutes)"
-                          :Name (prefix-name "billing-drain")
-                          :Description "Drains the billing queue. An SQS event source polls even while the queue is empty, so the function reads the queue itself on a timer instead."
-                          :Enabled true}}}}})
+    ;; Stripe のイベントを 1 件ずつ順に適用する
+    :ReservedConcurrentExecutions 1
+    :EventInvokeConfig
+    {:MaximumRetryAttempts 2
+     :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :StripeDlq :Arn)}}}}})
 
 ;; --- Lambda ---
 
 (defn- stripe-api-env
-  "Checkout と契約の管理に使う Stripe の価格 ID (SSM の動的参照)。秘密鍵は secret-env が渡す。"
+  "Checkout と契約の管理に使う Stripe の価格 ID (SSM の動的参照。アプリはカンマ区切りの一覧として読む)。秘密鍵は secret-env が渡す。"
   []
-  {:STRIPE_PRICE_PRO (stripe-ref "stripe-price-pro")
-   :STRIPE_PRICE_MAX (stripe-ref "stripe-price-max")
-   :STRIPE_PRICE_ULTRA (stripe-ref "stripe-price-ultra")
+  {:STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
+   :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
+   :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")
    ;; 契約の管理画面の設定 (Stripe のアカウントは sanplan と共用なので、sanrecap 用の設定を明示する)
    :STRIPE_PORTAL_CONFIG (stripe-ref "stripe-portal-config")})
 
@@ -688,11 +681,10 @@
     (when (:stripe? param)
       {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-billing"))
        :StripeDlq (resource-stripe-dlq)
-       :StripeQueue (resource-stripe-queue)
        :StripeEventBus (resource-stripe-event-bus)
        :StripeRule (resource-stripe-rule)
-       :StripeQueuePolicy (resource-stripe-queue-policy)
        :StripeDlqPolicy (resource-stripe-dlq-policy)
+       :BillingInvokePermission (resource-billing-invoke-permission)
        :BillingFunctionRole (resource-billing-function-role)
        :BillingFunction (resource-billing-function (:code-uri param))}))
 
