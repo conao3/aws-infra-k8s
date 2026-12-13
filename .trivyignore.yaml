@@ -26,14 +26,9 @@ misconfigurations:
   - id: AWS-0031
     paths: ["target/cfn-check/sanchoris*.json"]
     statement: >-
-      The deploy flow of the sanchoris Workspace repository pushes new images under the moving tags latest-<arch> and
-      runtime-latest-<arch>, which RunTask resolves at each Workspace start (docs/014-sanchoris.md). The check also
-      fails IMMUTABLE_WITH_EXCLUSION.
-  - id: AWS-0035
-    paths: ["target/cfn-check/sanchoris*.json"]
-    statement: >-
-      False positive: the Workspace task definitions' volumes carry only a name (task storage), not an
-      EFSVolumeConfiguration, so there is no transit encryption to set.
+      The deploy flow of the sanchoris Workspace repository pushes new images under the moving tag latest-<arch>,
+      which RunTask resolves at each Workspace start (docs/014-sanchoris.md). The check also fails
+      IMMUTABLE_WITH_EXCLUSION.
   - id: AWS-0112
     paths: ["target/cfn-check/sanrecap*.json"]
     statement: >-

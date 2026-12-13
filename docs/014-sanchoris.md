@@ -12,8 +12,10 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Timers | EventBridge Scheduler group `<prefix>-sanchoris` and the role that lets schedules send to the work queue. The stack has no recurring schedule. The dispatcher keeps at most one one-time schedule per owner in the group, named by the owner hash, at the owner's next deadline (sanchoris `docs/architecture.md`「Owner timers」); it alone has `scheduler:CreateSchedule`, `UpdateSchedule` and `DeleteSchedule` on the group's schedules, `iam:PassRole` of the scheduler role to `scheduler.amazonaws.com` (grant `schedules`), and `SANCHORIS_SCHEDULE_GROUP` and `SANCHORIS_SCHEDULER_ROLE_ARN` (environment group `scheduler`). One-time schedules delete themselves after they run |
 | HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures, the OAuth states and the signatures of the Worker channel's presence reports itself |
 | Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens and the deletion of an owner's state row deletes the owner's one-time schedule; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
-| Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` and `runtime-latest*` are kept, untagged ones expire after 1 day, and the latest `runtime-src-*-amd64` image and the two latest `src-*-amd64` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one x86_64 task definition (1 vCPU / 4 GiB / 30 GiB, `runtime-init` init container injecting `/sanchoris-runtime` and preparing writable `/workspace`, `/skills`, `/sanchoris-state` volumes, `workspace` container running as `1000:1000` with `/sanchoris-runtime/bin/entrypoint`, all Linux capabilities dropped, no task role, no log driver), whose size the worker overrides with the one of the Plan |
+| Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; images tagged `latest*` are kept, untagged ones expire after 1 day, and the two latest `src-*-amd64` images are kept); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one x86_64 task definition `<prefix>-sanchoris-workspace-x86_64` (1 vCPU / 4 GiB / 30 GiB) with one essential container `workspace` running the image of sanchoris `infra/clojure/Dockerfile` as user `0`, so that the supervisor prepares file ownership and starts the agent as UID 10001 without capabilities; no task role, no log driver, no volumes, no environment and no secrets (sanchoris `cloud/transport` refuses any other task definition) |
 | Logs | One log group per Lambda and the access log group of the HTTP API, with 30 days retention. Workspaces write no CloudWatch logs (their task definition has no log driver) |
+
+The `worker` function has the Fargate target in its environment (group `ecs`): `SANCHORIS_ECS_CLUSTER`, `SANCHORIS_ECS_TASK_DEFINITION_X86_64`, `SANCHORIS_ECS_CONTAINER`, `SANCHORIS_ECS_SUBNETS`, `SANCHORIS_ECS_SECURITY_GROUPS` and `SANCHORIS_ECS_BUCKET` (the `records` bucket). sanchoris `infra/lambda` turns them into the `:cloud` settings of `sanchoris.cloud/transport`. Grant `ecs` gives the worker exactly the calls of that transport: `ecs:RunTask` of the Workspace task definition in the cluster, `ecs:DescribeTaskDefinition`, `ecs:ListTasks` in the cluster, `ecs:StopTask` and `ecs:DescribeTasks` of the cluster's tasks, and `iam:PassRole` of the execution role to `ecs-tasks.amazonaws.com`. The transport keeps the objects of each attempt (bootstrap, control frames, result) and the thread checkpoints under `clojure-cloud/v1/` in `records`, and presigns the Workspace's `GET` and `PUT` with the worker's role, so the worker's `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `records` (grants `records` and `delete-objects`) cover the Workspace's transfers. Those objects expire with the rest of `records` after 90 days.
 
 ## Lambda functions
 
@@ -53,10 +55,6 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
 
 3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the one package of the three functions built there by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace).
 4. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
-
-## Custom Workspace images in dev
-
-Fargate registers and reuses a derived task definition per base revision and image. The Worker can register these definitions from the dev x86_64 Workspace task definition and run them in the dev cluster. The Workspace has no task role. For a private image, push it to the existing dev Workspace ECR repository so its execution role can pull it. Use a distinct tag for each build, or use an image digest. See the application's `infra/workspace/Dockerfile.dev` for a development image.
 
 ## Stripe
 
@@ -104,18 +102,15 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `ApiDomainName`, `CertificateArn` | `<env>-sanchoris.sancode.dev` (prd without the env) and export `<prefix>-SanchorisCertificateArn`, or `SANCHORIS_CERTIFICATE_ARN`. Without the certificate the HTTP API has no custom domain |
 | `ChannelDomainName` | `<env>-sanchoris-channel.sancode.dev` (prd without the env), the host name of the Worker channel. It only forms `SANCHORIS_CHANNEL_CONNECT_URL` and `SANCHORIS_CHANNEL_NOTIFY_URL` (condition `HasChannelDomain`) |
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-amd64` |
-| `RuntimeImageTag` | `SANCHORIS_RUNTIME_IMAGE_TAG`; default `runtime-latest`. The `runtime-init` container uses `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
-Build the cloud Workspace runtime and base images on an x86_64 host from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
+Build the cloud Workspace image (`make cloud-image`: the Nix runtime and the Clojure supervisor of `infra/clojure/Dockerfile`) on an x86_64 host from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
 
 ```bash
 R=<account>.dkr.ecr.ap-northeast-1.amazonaws.com
 aws ecr get-login-password | docker login --username AWS --password-stdin $R
-docker build --platform linux/amd64 -f infra/workspace/Dockerfile.runtime -t $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64 .
-docker build --platform linux/amd64 -f infra/workspace/Dockerfile -t $R/dev-k8s-sanchoris-workspace:latest-amd64 .
-docker push $R/dev-k8s-sanchoris-workspace:runtime-latest-amd64
+nix develop --command make cloud-image WORKSPACE_IMAGE=$R/dev-k8s-sanchoris-workspace:latest-amd64
 docker push $R/dev-k8s-sanchoris-workspace:latest-amd64
 ```
 

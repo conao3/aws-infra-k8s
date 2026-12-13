@@ -78,10 +78,41 @@
         tagged (for [{:keys [selection]} rules :when (= "tagged" (:tagStatus selection))]
                  [(:tagPatternList selection) (:countNumber selection)])]
     (is (= [[["latest*"] 1000]
-            [["runtime-latest*"] 1000]
-            [["runtime-src-*-amd64"] 1]
             [["src-*-amd64"] 2]]
            tagged))))
+
+(deftest the-workspace-runs-one-clojure-container-as-root-without-a-task-role
+  (let [{:keys [Properties]} (get-in (template) [:Resources :WorkspaceTaskDefinitionX8664])]
+    (is (= ["FARGATE"] (:RequiresCompatibilities Properties)))
+    (is (= "awsvpc" (:NetworkMode Properties)))
+    (is (not-any? #(contains? Properties %) [:TaskRoleArn :Volumes]))
+    (is (= [{:Name "workspace"
+             :Image {"Fn::Sub" "${WorkspaceRepository.RepositoryUri}:${WorkspaceImageTag}-amd64"}
+             :Essential true
+             :User "0"
+             :StopTimeout 120}]
+           (:ContainerDefinitions Properties)))))
+
+(deftest only-the-worker-reaches-the-workspace-cluster
+  (let [t (template)
+        env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
+        ecs-env #(set (filter (fn [k] (str/starts-with? (name k) "SANCHORIS_ECS_")) (keys (env %))))
+        ecs-actions #(set (for [[action] (role-actions t %)
+                                :when (or (str/starts-with? action "ecs:") (= "iam:PassRole" action))]
+                            action))]
+    (is (= #{:SANCHORIS_ECS_CLUSTER :SANCHORIS_ECS_TASK_DEFINITION_X86_64 :SANCHORIS_ECS_CONTAINER
+             :SANCHORIS_ECS_SUBNETS :SANCHORIS_ECS_SECURITY_GROUPS :SANCHORIS_ECS_BUCKET}
+           (ecs-env :WorkerFunction)))
+    (is (= {:Ref :RecordsBucket} (:SANCHORIS_ECS_BUCKET (env :WorkerFunction))))
+    (is (= "workspace" (:SANCHORIS_ECS_CONTAINER (env :WorkerFunction))))
+    (is (= #{"ecs:RunTask" "ecs:DescribeTaskDefinition" "ecs:ListTasks" "ecs:StopTask" "ecs:DescribeTasks"
+             "iam:PassRole"}
+           (ecs-actions :WorkerFunctionRole)))
+    (doseq [function [:ApiFunction :DispatcherFunction]]
+      (is (empty? (ecs-env function)) function))
+    (is (empty? (ecs-actions :ApiFunctionRole)))
+    (is (= #{"iam:PassRole"} (ecs-actions :DispatcherFunctionRole)) "the scheduler role only")
+    (is (not-any? #(contains? (:Parameters t) %) [:RuntimeImageTag]))))
 
 (deftest functions-reserve-their-concurrency
   (let [resources (:Resources (template))
