@@ -2,6 +2,8 @@
   "sanfreceipt (sancode-org/sanfreceipt) のバックエンド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
   コンテナイメージ (x86_64、ECR) の Lambda `api` (Hono。API と SPA の静的ファイルを両方返す) を呼ぶ。
   Stripe の契約イベントは、Stripe のイベント送信先 (EventBridge のパートナーイベントソース) → SQS (+DLQ) → 同じイメージの別ハンドラの Lambda `billing`。
+  同じイメージの Lambda `erasure` が閉じたアカウントのデータを消す。オペレーターの消去の依頼で `api` が非同期 (Event) で呼び、
+  期限が近づいた実行は残りのために自分を呼び直す (失敗は `erasure-dlq`)。スケジュールで動く Lambda はない。
   データは単一の DynamoDB 表 (PITR、TTL。暗号化は DynamoDB 既定の保存時暗号化だけで、KMS の鍵を持たない)。
   設定と秘密は SSM パラメータ (String) `/<prefix>/sanfreceipt/*` をバージョン付きの動的参照で Lambda の環境変数に渡す。
   監視は運用者の毎日の確認 (DLQ の深さ、Lambda の Errors・Throttles、HTTP API の 5xx、エラーのログ) で行う。k8s には載せない。
@@ -23,6 +25,11 @@
 (def billing-memory-mb 256)
 ;; SQS の可視性タイムアウトは関数のタイムアウトの 6 倍
 (def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+;; erasure は 1 ページずつ消し、残り 20 秒を切ると自分を呼び直す (sanfreceipt の README「Deployment (AWS Lambda)」)
+(def erasure-timeout-sec 120)
+(def erasure-memory-mb 256)
+;; 非同期の呼び出しの再試行の回数。消去は何度実行しても同じ結果になる
+(def erasure-max-retries 2)
 (def log-retention-days 30)
 (def default-ai-gateway-model "anthropic/claude-opus-5.5")
 (def freee-accounts-base "https://accounts.secure.freee.co.jp")
@@ -36,9 +43,16 @@
 ;; イメージの CMD を関数ごとに上書きするハンドラ (AWS の Lambda のベースイメージの形式 `<ファイル>.<関数>`、/var/task から)
 (def api-handler "lambda/index.handler")
 (def billing-handler "lambda/billing.handler")
+(def erasure-handler "lambda/erasure.handler")
 ;; 両方の関数が表に使う操作。TransactWriteItems は中の項目ごとの操作 (PutItem・UpdateItem・DeleteItem・ConditionCheckItem) で許可される
 (def table-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"])
+;; erasure は項目を読み、1 件ずつ (セッションなどの対の項目はトランザクションで) 消し、閉じた記録に erasedAt を書く
+(def erasure-table-actions
+  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query"])
+;; 顧客 ID の疎な GSI の名前。アプリは SANFRECEIPT_CUSTOMER_INDEX が無いと起動しない。
+;; 表にはまだこの GSI が無く、api と billing にもこの環境変数が無い (未デプロイのスタックの既知の差)
+(def customer-index-name "customer")
 
 ;; --- SSM パラメータ (`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
@@ -202,6 +216,27 @@
     {:Version "2012-10-17"
      :Statement [(secure-transport-deny (get-att :BillingDlq :Arn))]}}})
 
+;; --- アカウントの消去 (非同期の呼び出しだけ。失敗は DLQ) ---
+
+(defn resource-erasure-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "erasure-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-erasure-dlq-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :ErasureDlq}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny (get-att :ErasureDlq :Arn))]}}})
+
+;; 関数の名前から作る ARN。ロールが依存の循環なしに関数を指せる
+(def erasure-function-arn
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanfreceipt-erasure"))
+
 ;; --- IAM (関数ごと。ロググループと表は自分のものだけ) ---
 
 (defn- lambda-role [policy-name log-group statements]
@@ -228,7 +263,10 @@
    :ApiLogGroup
    (into [{:Effect "Allow"
            :Action table-actions
-           :Resource (get-att :Table :Arn)}]
+           :Resource (get-att :Table :Arn)}
+          {:Effect "Allow"
+           :Action "lambda:InvokeFunction"
+           :Resource erasure-function-arn}]
          (secret-statements :api))))
 
 (defn resource-billing-function-role []
@@ -242,6 +280,20 @@
            :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
            :Resource (get-att :BillingQueue :Arn)}]
          (secret-statements :billing))))
+
+(defn resource-erasure-function-role []
+  (lambda-role
+   "sanfreceipt-erasure"
+   :ErasureLogGroup
+   [{:Effect "Allow"
+     :Action erasure-table-actions
+     :Resource (get-att :Table :Arn)}
+    {:Effect "Allow"
+     :Action "lambda:InvokeFunction"
+     :Resource erasure-function-arn}
+    {:Effect "Allow"
+     :Action ["sqs:SendMessage"]
+     :Resource (get-att :ErasureDlq :Arn)}]))
 
 ;; --- Lambda (同じイメージ、ハンドラだけ違う) ---
 
@@ -268,6 +320,7 @@
      (merge
       {:SANFRECEIPT_APP_ORIGIN (app-origin)
        :SANFRECEIPT_TABLE {:Ref :Table}
+       :SANFRECEIPT_ERASURE_FUNCTION {:Ref :ErasureFunction}
        ;; カスタムドメインがあるとき、Cloudflare の IP 範囲の外からの要求をアプリが 403 で拒む
        :SANFRECEIPT_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}
        :FREEE_ACCOUNTS_BASE freee-accounts-base
@@ -302,6 +355,33 @@
               :Properties {:Queue (get-att :BillingQueue :Arn)
                            :BatchSize 1
                            :FunctionResponseTypes ["ReportBatchItemFailures"]}}}}})
+
+;; オペレーターの消去の依頼で api が非同期で呼ぶ。イベントもスケジュールも持たない
+(defn resource-erasure-function [image-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["ErasureLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "erasure")
+    :PackageType "Image"
+    :ImageUri image-uri
+    :ImageConfig {:Command [erasure-handler]}
+    :Architectures ["x86_64"]
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout erasure-timeout-sec
+    :MemorySize erasure-memory-mb
+    :Role (get-att :ErasureFunctionRole :Arn)
+    :Environment
+    {:Variables
+     {:SANFRECEIPT_TABLE {:Ref :Table}
+      :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
+      ;; 自分の名前 (自分を Ref すると循環する)。残りを消すために自分を呼び直す
+      :SANFRECEIPT_ERASURE_FUNCTION (prefix-name "erasure")}}
+    ;; Lambda は約 16 回続いた自己呼び出しを止めて次のイベントを DLQ に送る。運用者がそこから再実行する
+    :RecursiveLoop "Terminate"
+    :EventInvokeConfig
+    {:MaximumRetryAttempts erasure-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :ErasureDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` の 1 ルート。認証はアプリのセッション Cookie) ---
 
@@ -401,6 +481,7 @@
     :Resources
     {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanfreceipt-api"))
      :BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanfreceipt-billing"))
+     :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanfreceipt-erasure"))
      :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanfreceipt-http-access"))
 
      :Table (resource-table)
@@ -411,11 +492,15 @@
      :BillingDlqPolicy (resource-billing-dlq-policy)
      :StripeEventBus (resource-stripe-event-bus)
      :StripeRule (resource-stripe-rule)
+     :ErasureDlq (resource-erasure-dlq)
+     :ErasureDlqPolicy (resource-erasure-dlq-policy)
 
      :ApiFunctionRole (resource-api-function-role)
      :BillingFunctionRole (resource-billing-function-role)
      :ApiFunction (resource-api-function image-uri ssm-versions)
      :BillingFunction (resource-billing-function image-uri ssm-versions)
+     :ErasureFunctionRole (resource-erasure-function-role)
+     :ErasureFunction (resource-erasure-function image-uri)
 
      :HttpApi (resource-http-api)
      :HttpIntegration (resource-http-integration)
@@ -432,7 +517,9 @@
        :SanfreceiptTable {:Ref :Table}
        :SanfreceiptApiFunction {:Ref :ApiFunction}
        :SanfreceiptBillingFunction {:Ref :BillingFunction}
-       :SanfreceiptBillingDlqUrl {:Ref :BillingDlq}})
+       :SanfreceiptBillingDlqUrl {:Ref :BillingDlq}
+       :SanfreceiptErasureFunction {:Ref :ErasureFunction}
+       :SanfreceiptErasureDlqUrl {:Ref :ErasureDlq}})
      ;; Cloudflare の CNAME の向け先 (カスタムドメインを作ったときだけ)
      {:SanfreceiptApiDomainTarget {:Condition "UseApiDomain"
                                    :Value (get-att :HttpDomain :RegionalDomainName)}})}))
