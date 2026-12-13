@@ -50,6 +50,43 @@
     (is (= #{:JobsDlq :StripeDlq}
            (set (keep (fn [[id r]] (when (= "AWS::SQS::Queue" (:Type r)) id)) (:Resources template)))))))
 
+(defn- statements [template role]
+  (get-in (properties template role) [:Policies 0 :PolicyDocument :Statement]))
+
+(defn- actions-on [template role resource]
+  (set (mapcat (fn [{:keys [Action Resource]}]
+                 (when (= resource Resource) (if (string? Action) [Action] Action)))
+               (statements template role))))
+
+(deftest customer-index
+  (let [without-stripe (template false)
+        template (template true)
+        table (properties template :AccountsTable)
+        index-arn {"Fn::Sub" "${AccountsTable.Arn}/index/customers"}]
+    (is (= [{:IndexName "customers"
+             :KeySchema [{:AttributeName "hasCustomer" :KeyType "HASH"}]
+             :Projection {:ProjectionType "INCLUDE" :NonKeyAttributes ["userSub" "userId" "customerId"]}}]
+           (:GlobalSecondaryIndexes table)))
+    (is (= [{:AttributeName "sub" :KeyType "HASH"}] (:KeySchema table)))
+    (is (some #{{:AttributeName "hasCustomer" :AttributeType "S"}} (:AttributeDefinitions table)))
+    (doseq [function [:ApiFunction :BillingFunction]]
+      (is (= "customers" (:CUSTOMER_INDEX (env template function))) (name function)))
+    (is (= "customers" (:CUSTOMER_INDEX (env without-stripe :ApiFunction))))
+    (is (= #{"dynamodb:Query"} (actions-on template :BillingFunctionRole index-arn)))
+    (is (empty? (actions-on template :ApiFunctionRole index-arn)))))
+
+(deftest account-store-permissions
+  (let [template (template true)
+        arn (fn [table] {"Fn::GetAtt" [table :Arn]})]
+    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"}
+           (actions-on template :ApiFunctionRole (arn :AccountsTable))))
+    (is (= #{"dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"}
+           (actions-on template :ApiFunctionRole (arn :JobsTable))))
+    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"}
+           (actions-on template :ApiFunctionRole (arn :UsageTable))))
+    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem"}
+           (actions-on template :BillingFunctionRole (arn :AccountsTable))))))
+
 (deftest without-stripe
   (let [resources (set (keys (:Resources (template false))))]
     (is (not-any? resources [:BillingFunction :BillingFunctionRole :BillingLogGroup :StripeDlq :StripeDlqPolicy

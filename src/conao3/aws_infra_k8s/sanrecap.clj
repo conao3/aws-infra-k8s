@@ -74,8 +74,12 @@
 
 ;; --- アカウント ---
 
-;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・plan・Stripe の契約。
-;; 無料体験のカードの登録 (trial#<sha256>) も同じ表に置く。環境変数 USERS_TABLE で渡す
+;; Stripe の顧客の索引 (GSI)。顧客を持つアカウントごとの `customer#<顧客 ID>` の項目だけが hasCustomer を持つ (疎な索引)。
+;; 全顧客の同期 (billing の `sync-all-users` と `vp run admin:billing-sync`) が Scan でなく Query で読む。環境変数 CUSTOMER_INDEX で渡す
+(def customer-index "customers")
+
+;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・admin・version・Stripe の契約。
+;; 無料体験のカードの登録 (trial#<sha256>) と Stripe の顧客からアカウントへの参照 (customer#<顧客 ID>) も同じ表に置く。環境変数 USERS_TABLE で渡す
 (defn resource-accounts-table []
   {:Type "AWS::DynamoDB::Table"
    :DeletionPolicy "Retain"
@@ -85,8 +89,17 @@
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
-    :AttributeDefinitions [{:AttributeName "sub" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "sub" :KeyType "HASH"}]}})
+    :AttributeDefinitions [{:AttributeName "sub" :AttributeType "S"}
+                           {:AttributeName "hasCustomer" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "sub" :KeyType "HASH"}]
+    :GlobalSecondaryIndexes
+    [{:IndexName customer-index
+      :KeySchema [{:AttributeName "hasCustomer" :KeyType "HASH"}]
+      ;; 同期が読む属性だけを写す
+      :Projection {:ProjectionType "INCLUDE"
+                   :NonKeyAttributes ["userSub" "userId" "customerId"]}}]}})
+
+(defn- customer-index-arn [] (sub (str "${AccountsTable.Arn}/index/" customer-index)))
 
 ;; 利用量。キーは (userId, sk)。sk は `videos#<期間>` (動画の本数) と `session#<ジョブ ID>` (面接ごとのターン数)。
 ;; 面接の項目だけ expiresAt (epoch 秒) で TTL 削除する。本文は持たない
@@ -240,15 +253,18 @@
   (lambda-role
    :ApiLogGroup
    (concat
-    [{:Effect "Allow"
-      :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem"]
+    [;; Query と DeleteItem はアカウントの削除 (利用者のジョブを全部消す)
+     {:Effect "Allow"
+      :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"]
       :Resource (get-att :JobsTable :Arn)}
-     ;; PutItem は初回のログインでの自動登録 (条件式で既存の行を上書きしない)、UpdateItem はプランの付け替え (管理人・無効化)
+     ;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem はジョブと利用量の書き込みで
+     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除
      {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"]
       :Resource (get-att :AccountsTable :Arn)}
+     ;; Query と DeleteItem はアカウントの削除 (利用者の利用量を全部消す)
      {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"]
       :Resource (get-att :UsageTable :Arn)}
      ;; クリップの一覧は表全体を Scan で読む (小さい表)
      {:Effect "Allow"
@@ -344,9 +360,13 @@
    :BillingLogGroup
    (list*
     {:Effect "Allow"
-     ;; 既存の契約の読み出し、契約状態の更新 (attribute_exists) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
-     :Action ["dynamodb:GetItem" "dynamodb:UpdateItem" "dynamodb:PutItem"]
+     ;; アカウントと顧客の参照の読み出し、契約状態の書き換え (版の条件付き PutItem) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
+     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
      :Resource (get-att :AccountsTable :Arn)}
+    ;; 全顧客の同期 (`{"command":"sync-all-users"}`) が顧客の索引を読む
+    {:Effect "Allow"
+     :Action ["dynamodb:Query"]
+     :Resource (customer-index-arn)}
     {:Effect "Allow"
      :Action ["sqs:SendMessage"]
      :Resource (get-att :StripeDlq :Arn)}
@@ -369,6 +389,7 @@
     {:Variables
      (merge
       {:USERS_TABLE {:Ref :AccountsTable}
+       :CUSTOMER_INDEX customer-index
        :STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
        :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
        :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")}
@@ -417,6 +438,7 @@
       ;; ID トークンの aud がこのクライアントのものか、API で確かめる
       :COGNITO_CLIENT_ID (import-value "SanrecapUserPoolClient")
       :USERS_TABLE {:Ref :AccountsTable}
+      :CUSTOMER_INDEX customer-index
       :USAGE_TABLE {:Ref :UsageTable}
       :CLIPS_TABLE {:Ref :ClipsTable}
       :JOBS_TABLE {:Ref :JobsTable}
