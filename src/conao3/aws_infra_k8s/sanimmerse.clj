@@ -5,9 +5,11 @@
   データは DynamoDB の accounts・data・tokens の 3 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
   パートナーイベントソースのバス → ルール → 同じ成果物の Lambda `billing` (イベントごとに非同期で起動。
-  同時実行 1、失敗は `billing-dlq`)。スケジュールで起動する Lambda は無い。
+  同時実行 1、失敗は `billing-dlq`)。閉じたアカウントの消去は Lambda `erasure` が担う: 運用者の消去と
+  iPhone アプリからの削除のあと api が `{\"erase\":{\"userId\":…}}` で非同期に起動し、期限が近づいた実行は
+  残りのために自分を非同期に起動し直す (失敗は `erasure-dlq`)。スケジュールで起動する Lambda は無い。
   Sign in with Apple の REST API の鍵は、SSM `/<prefix>/sanimmerse/apple-*` がそろっているときだけ api に渡す。k8s には載せない。
-  コードは sanimmerse の apps/api/dist/lambda (index.mjs・billing.mjs・web/)。"
+  コードは sanimmerse の apps/api/dist/lambda (index.mjs・billing.mjs・erasure.mjs・web/)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -24,13 +26,17 @@
 (def billing-memory-mb 256)
 ;; 非同期起動の再試行回数と、ルールが配送を諦めるまでのイベントの経過時間
 (def billing-max-retries 2)
+(def erasure-timeout-sec 120)
+(def erasure-memory-mb 256)
+;; 消去の非同期の実行を Lambda がやり直す回数。実行は冪等
+(def erasure-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
 (def log-retention-days 30)
 (def runtime "nodejs24.x")
 ;; Sign in with Apple の identity トークンの aud (iOS アプリの bundle ID)
 (def apple-audience "dev.sancode.sanimmerse")
 ;; 成果物のディレクトリに要るもの
-(def dist-entries ["index.mjs" "billing.mjs" "web"])
+(def dist-entries ["index.mjs" "billing.mjs" "erasure.mjs" "web"])
 
 ;; 表の項目の操作。TransactWriteItems は中の項目ごとの操作 (PutItem・UpdateItem・DeleteItem・ConditionCheckItem) で許可される
 (def item-actions
@@ -225,6 +231,11 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
+
+(def erasure-function-arn
+  "erasure の ARN。erasure の役割から自分を指すので、関数の属性でなく名前から組み立てる (循環を避ける)。"
+  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanimmerse-erasure"))
+
 (defn- secret-statements
   "function が読む秘密のパラメータだけを読める権限 (`ssm:GetParameters`)。"
   [function parameters]
@@ -246,7 +257,12 @@
           {:Effect "Allow"
            :Action "s3:ListBucket"
            :Resource (get-att :DownloadsBucket :Arn)}]
-         (secret-statements :api (concat (when stripe? stripe-parameters) (when apple? apple-parameters))))))
+         (concat
+          ;; 運用者の消去と iPhone アプリからの削除のあと、消去を erasure に非同期で任せる
+          [{:Effect "Allow"
+            :Action "lambda:InvokeFunction"
+            :Resource erasure-function-arn}]
+          (secret-statements :api (concat (when stripe? stripe-parameters) (when apple? apple-parameters)))))))
 
 (defn resource-billing-function-role []
   (lambda-role
@@ -259,12 +275,38 @@
            :Action ["dynamodb:Query"]
            :Resource {"Fn::Join" ["/" [(get-att :AccountsTable :Arn) "index" customers-index]]}}
           {:Effect "Allow"
-           :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+           ;; BatchWriteItem は監査ログの項目 (全体と本人の 2 件) を書く
+           :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
+                    "dynamodb:BatchWriteItem"]
            :Resource (get-att :DataTable :Arn)}
           {:Effect "Allow"
            :Action ["sqs:SendMessage"]
            :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing stripe-parameters))))
+
+(defn resource-erasure-function-role []
+  (lambda-role
+   "sanimmerse-erasure"
+   :ErasureLogGroup
+   [{:Effect "Allow"
+     ;; PutItem は消去したユーザー記録を書く
+     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
+     :Resource (get-att :AccountsTable :Arn)}
+    {:Effect "Allow"
+     ;; 本人の項目のキーを読み、25 件ずつ削除する
+     :Action ["dynamodb:Query" "dynamodb:BatchWriteItem"]
+     :Resource (get-att :DataTable :Arn)}
+    {:Effect "Allow"
+     ;; 消去するアカウントの端末トークンを削除する
+     :Action ["dynamodb:BatchWriteItem"]
+     :Resource (get-att :TokensTable :Arn)}
+    {:Effect "Allow"
+     ;; 期限が近い実行が、残りのために自分を非同期に起動し直す
+     :Action "lambda:InvokeFunction"
+     :Resource erasure-function-arn}
+    {:Effect "Allow"
+     :Action ["sqs:SendMessage"]
+     :Resource (get-att :ErasureDlq :Arn)}]))
 
 ;; --- Lambda (同じ成果物、ハンドラだけ違う) ---
 
@@ -301,6 +343,8 @@
        :PUBLIC_URL (public-url)
        ;; カスタムドメインがあるとき、Cloudflare の IP 範囲の外からの要求をアプリが 403 で拒む
        :ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}}
+      ;; アカウントの消去を任せる関数
+      {:ERASURE_FUNCTION {:Ref :ErasureFunction}}
       (when stripe? (ssm-env stripe-parameters versions :api))
       (when apple? (ssm-env apple-parameters versions :api)))}}})
 
@@ -328,6 +372,49 @@
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
                                      :Destination (get-att :BillingDlq :Arn)}}}}})
+
+;; --- アカウントの消去 (非同期の起動だけ。失敗は DLQ) ---
+
+(defn resource-erasure-dlq []
+  {:Type "AWS::SQS::Queue"
+   :Properties
+   {:QueueName (prefix-name "erasure-dlq")
+    :MessageRetentionPeriod 1209600
+    :SqsManagedSseEnabled false}})
+
+(defn resource-erasure-dlq-policy []
+  {:Type "AWS::SQS::QueuePolicy"
+   :Properties
+   {:Queues [{:Ref :ErasureDlq}]
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "sqs:*" (get-att :ErasureDlq :Arn))]}}})
+
+(defn resource-erasure-function [code-uri]
+  {:Type "AWS::Serverless::Function"
+   :DependsOn ["ErasureLogGroup"]
+   :Properties
+   {:FunctionName (prefix-name "erasure")
+    :Runtime runtime
+    :Architectures ["x86_64"]
+    :Handler "erasure.handler"
+    :CodeUri code-uri
+    :LoggingConfig {:LogFormat "JSON"}
+    :Timeout erasure-timeout-sec
+    :MemorySize erasure-memory-mb
+    :Role (get-att :ErasureFunctionRole :Arn)
+    :Environment
+    {:Variables
+     {:USERS_TABLE {:Ref :AccountsTable}
+      :DATA_TABLE {:Ref :DataTable}
+      :TOKENS_TABLE {:Ref :TokensTable}}}
+    ;; 実行は自分を起動し直す。Lambda は 16 回ほど続いた自己起動の連鎖を止めて次のイベントを DLQ に送る。
+    ;; 運用者はそれを起動し直す。Terminate は暴走した連鎖にその上限をかける
+    :RecursiveLoop "Terminate"
+    :EventInvokeConfig
+    {:MaximumRetryAttempts erasure-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :ErasureDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` の 1 ルート。認証はアプリ) ---
 
@@ -438,6 +525,12 @@
       :ApiFunctionRole (resource-api-function-role stripe? apple?)
       :ApiFunction (resource-api-function code-uri stripe? apple? ssm-versions)
 
+      :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanimmerse-erasure"))
+      :ErasureDlq (resource-erasure-dlq)
+      :ErasureDlqPolicy (resource-erasure-dlq-policy)
+      :ErasureFunctionRole (resource-erasure-function-role)
+      :ErasureFunction (resource-erasure-function code-uri)
+
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpDefaultRoute (resource-http-route)
@@ -464,7 +557,9 @@
        :SanimmerseDataTable {:Ref :DataTable}
        :SanimmerseTokensTable {:Ref :TokensTable}
        :SanimmerseDownloadsBucket {:Ref :DownloadsBucket}
-       :SanimmerseApiFunction {:Ref :ApiFunction}})
+       :SanimmerseApiFunction {:Ref :ApiFunction}
+       :SanimmerseErasureFunction {:Ref :ErasureFunction}
+       :SanimmerseErasureDlqUrl {:Ref :ErasureDlq}})
      (when stripe?
        {:SanimmerseBillingFunction {:Value {:Ref :BillingFunction}}
         :SanimmerseBillingDlqUrl {:Value {:Ref :BillingDlq}}})
