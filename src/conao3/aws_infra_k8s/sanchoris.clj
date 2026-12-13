@@ -71,9 +71,9 @@
     :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
-    :env common-env
+    :env (into common-env [:scheduler])
     :secrets common-secrets
-    :grants [:tables :docs :records :connections :stream :work-send]
+    :grants [:tables :docs :records :connections :stream :work-send :schedules]
     :reserved 10}])
 
 (def api-function "Api")
@@ -130,10 +130,11 @@
 (defn- stack-parameter-secrets [stripe?]
   (remove (comp ssm-cold-start-secrets first) (deployment-secrets stripe?)))
 
-;; EventBridge Scheduler の定期実行 (sanchoris の docs/architecture.md「GitHub」)
+;; EventBridge Scheduler の定期実行。期限は dispatcher が owner ごとに置く 1 回限りのスケジュールで動き、
+;; 3 つの日次実行はその取りこぼしを拾う (sanchoris の docs/architecture.md「Storage and scheduling」「Owner timers」)
 (def rate-schedules
-  [["GithubPoll" "github.poll" "rate(5 minutes)"]
-   ["WorkspaceSweep" "workspace.sweep" "rate(1 minute)"]
+  [["GithubPoll" "github.poll" "rate(1 day)"]
+   ["WorkspaceSweep" "workspace.sweep" "rate(1 day)"]
    ["BlobGc" "blob.gc" "rate(1 day)"]])
 
 (defn- sub [s] {"Fn::Sub" s})
@@ -549,6 +550,9 @@
               :SANCHORIS_CHANNEL_URL (channel-url)}
     :work-queue {:SANCHORIS_WORK_QUEUE_URL {:Ref :WorkQueue}
                  :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)}
+    ;; owner ごとの 1 回限りのスケジュールの置き場所と、それが作業キューへ送るときのロール (dispatcher だけ)
+    :scheduler {:SANCHORIS_SCHEDULE_GROUP {:Ref :ScheduleGroup}
+                :SANCHORIS_SCHEDULER_ROLE_ARN (get-att :SchedulerRole :Arn)}
     :ecs {:SANCHORIS_ECS_CLUSTER {:Ref :Cluster}
           :SANCHORIS_ECS_TASK_DEFINITION_X86_64 (prefix-name "workspace-x86_64")
           :SANCHORIS_ECS_CONTAINER workspace-container
@@ -577,6 +581,14 @@
     :work-send [{:Effect "Allow"
                  :Action "sqs:SendMessage"
                  :Resource (get-att :WorkQueue :Arn)}]
+    ;; owner ごとの 1 回限りのスケジュールを作り、時刻を変え、消す (dispatcher だけ)
+    :schedules [{:Effect "Allow"
+                 :Action ["scheduler:CreateSchedule" "scheduler:UpdateSchedule" "scheduler:DeleteSchedule"]
+                 :Resource (sub "arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ScheduleGroup}/*")}
+                {:Effect "Allow"
+                 :Action "iam:PassRole"
+                 :Resource (get-att :SchedulerRole :Arn)
+                 :Condition {:StringEquals {"iam:PassedToService" "scheduler.amazonaws.com"}}}]
     :stream (into [{:Effect "Allow"
                     :Action "sqs:SendMessage"
                     :Resource (get-att :DispatcherDlq :Arn)}]

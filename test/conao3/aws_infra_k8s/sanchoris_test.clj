@@ -111,8 +111,36 @@
     (is (not (contains? types "AWS::Budgets::Budget")))
     (is (not-any? (set (keys (:Parameters (template)))) [:AlarmEmail :MonthlyBudgetUsd]))))
 
-(deftest blob-gc-runs-daily
-  (let [schedule (get-in (template) [:Resources :BlobGcSchedule :Properties])]
-    (is (= "rate(1 day)" (:ScheduleExpression schedule)))
-    (is (= "blob.gc" (get (json/parse-string (get-in schedule [:Target :Input])) "type")))
-    (is (= {:MessageGroupId "blob.gc"} (get-in schedule [:Target :SqsParameters])))))
+(deftest the-rate-schedules-run-daily
+  (let [t (template)]
+    (doseq [[id job] [[:GithubPollSchedule "github.poll"]
+                      [:WorkspaceSweepSchedule "workspace.sweep"]
+                      [:BlobGcSchedule "blob.gc"]]]
+      (let [schedule (get-in t [:Resources id :Properties])]
+        (is (= "rate(1 day)" (:ScheduleExpression schedule)) job)
+        (is (= job (get (json/parse-string (get-in schedule [:Target :Input])) "type")))
+        (is (= {:MessageGroupId job} (get-in schedule [:Target :SqsParameters])))))
+    (is (= 3 (count (for [[_ r] (:Resources t) :when (= "AWS::Scheduler::Schedule" (:Type r))] r))))))
+
+(deftest only-the-dispatcher-keeps-owner-schedules
+  (let [t (template)
+        scheduler (fn [role] (set (for [[action resource] (role-actions t role)
+                                        :when (or (str/starts-with? action "scheduler:")
+                                                  (and (= "iam:PassRole" action)
+                                                       (= {"Fn::GetAtt" [:SchedulerRole :Arn]} resource)))]
+                                    action)))
+        env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
+        pass-role (some #(when (= {"Fn::GetAtt" [:SchedulerRole :Arn]} (:Resource %)) %)
+                        (get-in t [:Resources :DispatcherFunctionRole :Properties :Policies 0 :PolicyDocument :Statement]))]
+    (is (= #{"scheduler:CreateSchedule" "scheduler:UpdateSchedule" "scheduler:DeleteSchedule" "iam:PassRole"}
+           (scheduler :DispatcherFunctionRole)))
+    (is (= {:StringEquals {"iam:PassedToService" "scheduler.amazonaws.com"}} (:Condition pass-role)))
+    (is (= {"Fn::Sub" "arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/${ScheduleGroup}/*"}
+           (some (fn [[action resource]] (when (= "scheduler:CreateSchedule" action) resource))
+                 (role-actions t :DispatcherFunctionRole))))
+    (is (= {:Ref :ScheduleGroup} (:SANCHORIS_SCHEDULE_GROUP (env :DispatcherFunction))))
+    (is (= {"Fn::GetAtt" [:SchedulerRole :Arn]} (:SANCHORIS_SCHEDULER_ROLE_ARN (env :DispatcherFunction))))
+    (is (some? (:SANCHORIS_WORK_QUEUE_ARN (env :DispatcherFunction))))
+    (doseq [function [:ApiFunction :WorkerFunction]]
+      (is (empty? (scheduler (keyword (str (name function) "Role")))) function)
+      (is (not-any? (set (keys (env function))) [:SANCHORIS_SCHEDULE_GROUP :SANCHORIS_SCHEDULER_ROLE_ARN]) function))))
