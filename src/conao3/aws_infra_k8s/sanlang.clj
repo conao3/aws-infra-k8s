@@ -171,6 +171,8 @@
    [:AuditEventsOptions :AuditEventsResource "OPTIONS" :ApiFunction false]
    [:OperatorUsersGet :OperatorUsersResource "GET" :ApiFunction false]
    [:OperatorUsersOptions :OperatorUsersResource "OPTIONS" :ApiFunction false]
+   [:OperatorUserUsageGet :OperatorUserUsageResource "GET" :ApiFunction false]
+   [:OperatorUserUsageOptions :OperatorUserUsageResource "OPTIONS" :ApiFunction false]
    [:OperatorSetUserSuspendedPost :OperatorSetUserSuspendedResource "POST" :ApiFunction false]
    [:OperatorSetUserSuspendedOptions :OperatorSetUserSuspendedResource "OPTIONS" :ApiFunction false]
    [:OperatorDeleteUserAccountPost :OperatorDeleteUserAccountResource "POST" :ApiFunction false]
@@ -189,6 +191,7 @@
    [:AuditEventsResource :V1Resource "audit-events"]
    [:OperatorResource :V1Resource "operator"]
    [:OperatorUsersResource :OperatorResource "users"]
+   [:OperatorUserUsageResource :OperatorResource "user-usage"]
    [:OperatorSetUserSuspendedResource :OperatorResource "set-user-suspended"]
    [:OperatorDeleteUserAccountResource :OperatorResource "delete-user-account"]
    [:OperatorEraseUserAccountResource :OperatorResource "erase-user-account"]])
@@ -354,7 +357,7 @@
         :ApiLogGroup (log-group "api")
         :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
                                                  (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)])
-        :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem"] :UsageTable)
+        :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
                                            (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
                                            (allow-index ["dynamodb:Query"] :UsersTable users-index)
                                            (allow ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)

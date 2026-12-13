@@ -14,7 +14,8 @@ Web (Device by default; optional Server, Cognito ID token)
   → regional API Gateway REST API, root base-path mapping → stage api
       POST /v1/translate → x86_64 container Lambda translate → local llama-server
       GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal,
-      GET /v1/audit-events, GET /v1/operator/users, POST /v1/operator/set-user-suspended,
+      GET /v1/audit-events, GET /v1/operator/users, GET /v1/operator/user-usage,
+      POST /v1/operator/set-user-suspended,
       POST /v1/operator/delete-user-account, POST /v1/operator/erase-user-account,
       OPTIONS on every route → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
@@ -75,7 +76,7 @@ actions on these exact tables, indexes, functions and DLQs:
 | Function | Permissions |
 |---|---|
 | `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
-| `api` | `dynamodb:GetItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:DeleteItem` on users (an operator's deletion moves the identity link); `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `api` | `dynamodb:GetItem`, `dynamodb:Query` on usage (an operator's audited read of a user's usage); `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:DeleteItem` on users (an operator's deletion moves the identity link); `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 | `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:SendMessage` on the billing DLQ; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
 | `erasure` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query`, `dynamodb:DeleteItem` on usage; `lambda:InvokeFunction` on `<prefix>-sanlang-erasure` (itself); `sqs:SendMessage` on the erasure DLQ |
 

@@ -81,7 +81,7 @@
    :Resource {"Fn::Sub" "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanlang-erasure"}})
 
 (def api-statements
-  [(statement ["dynamodb:GetItem"] :UsageTable)
+  [(statement ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
    (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
    (index-statement ["dynamodb:Query"] :UsersTable "users")
    (statement ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
@@ -230,7 +230,7 @@
         methods (of-type template "AWS::ApiGateway::Method")
         streaming (get-in methods [:TranslatePost :Properties :Integration])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 20 (count methods)))
+    (is (= 22 (count methods)))
     (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
     (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
     (is (= "STREAM" (:ResponseTransferMode streaming)))
@@ -245,9 +245,10 @@
         (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
         (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
         (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
-    (is (= 20 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (= 22 (count (of-type template "AWS::Lambda::Permission"))))
     (is (= #{["GET" "/v1/audit-events"] ["OPTIONS" "/v1/audit-events"]
              ["GET" "/v1/operator/users"] ["OPTIONS" "/v1/operator/users"]
+             ["GET" "/v1/operator/user-usage"] ["OPTIONS" "/v1/operator/user-usage"]
              ["POST" "/v1/operator/set-user-suspended"] ["OPTIONS" "/v1/operator/set-user-suspended"]
              ["POST" "/v1/operator/delete-user-account"] ["OPTIONS" "/v1/operator/delete-user-account"]
              ["POST" "/v1/operator/erase-user-account"] ["OPTIONS" "/v1/operator/erase-user-account"]}
