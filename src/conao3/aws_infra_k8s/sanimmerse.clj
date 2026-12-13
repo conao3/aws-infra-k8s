@@ -4,7 +4,8 @@
   (cognito スタック。先にデプロイする) の ID トークン、Sign in with Apple の identity トークン、端末トークンで、アプリが検証する。
   データは DynamoDB の accounts・data・tokens の 3 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
-  パートナーイベントソースのバス → ルール → SQS (+DLQ) → 同じ成果物の Lambda `billing`。
+  パートナーイベントソースのバス → ルール → 同じ成果物の Lambda `billing` (イベントごとに非同期で起動。
+  同時実行 1、失敗は `billing-dlq`)。スケジュールで起動する Lambda は無い。
   Sign in with Apple の REST API の鍵は、SSM `/<prefix>/sanimmerse/apple-*` がそろっているときだけ api に渡す。k8s には載せない。
   コードは sanimmerse の apps/api/dist/lambda (index.mjs・billing.mjs・web/)。"
   (:require
@@ -21,8 +22,9 @@
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
 (def billing-memory-mb 256)
-;; SQS の可視性タイムアウトは関数のタイムアウトの 6 倍
-(def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+;; 非同期起動の再試行回数と、ルールが配送を諦めるまでのイベントの経過時間
+(def billing-max-retries 2)
+(def billing-rule-max-event-age-sec 86400)
 (def log-retention-days 30)
 (def runtime "nodejs24.x")
 ;; Sign in with Apple の identity トークンの aud (iOS アプリの bundle ID)
@@ -140,7 +142,7 @@
      :Statement [(secure-transport-deny "s3:*" [(get-att :DownloadsBucket :Arn)
                                                 (sub "${DownloadsBucket.Arn}/*")])]}}})
 
-;; --- Stripe の契約イベント (イベント送信先 → EventBridge のバス → ルール → SQS → billing) ---
+;; --- Stripe の契約イベント (イベント送信先 → EventBridge のバス → ルール → billing、失敗は DLQ) ---
 
 (defn resource-billing-dlq []
   {:Type "AWS::SQS::Queue"
@@ -148,16 +150,6 @@
    {:QueueName (prefix-name "billing-dlq")
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
-
-(defn resource-billing-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "billing")
-    :VisibilityTimeout billing-visibility-timeout-sec
-    :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
-                    :maxReceiveCount 5}}})
 
 (defn resource-stripe-event-bus []
   {:Type "AWS::Events::EventBus"
@@ -171,22 +163,18 @@
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
-    :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}})
+    :Targets [{:Id "BillingFunction"
+               :Arn (get-att :BillingFunction :Arn)
+               :RetryPolicy {:MaximumEventAgeInSeconds billing-rule-max-event-age-sec}
+               :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}})
 
-(defn resource-billing-queue-policy []
-  {:Type "AWS::SQS::QueuePolicy"
+(defn resource-billing-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
    :Properties
-   {:Queues [{:Ref :BillingQueue}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement
-     [{:Sid "AllowStripeRule"
-       :Effect "Allow"
-       :Principal {:Service "events.amazonaws.com"}
-       :Action "sqs:SendMessage"
-       :Resource (get-att :BillingQueue :Arn)
-       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-      (secure-transport-deny "sqs:*" (get-att :BillingQueue :Arn))]}}})
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :BillingFunction}
+    :Principal "events.amazonaws.com"
+    :SourceArn (get-att :StripeRule :Arn)}})
 
 (defn resource-billing-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
@@ -194,7 +182,14 @@
    {:Queues [{:Ref :BillingDlq}]
     :PolicyDocument
     {:Version "2012-10-17"
-     :Statement [(secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
+     :Statement
+     [{:Sid "AllowStripeRuleDeadLetters"
+       :Effect "Allow"
+       :Principal {:Service "events.amazonaws.com"}
+       :Action "sqs:SendMessage"
+       :Resource (get-att :BillingDlq :Arn)
+       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+      (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
 ;; --- IAM (関数ごと。ロググループ・表・バケットは使うものだけ) ---
 
@@ -250,8 +245,8 @@
            :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
            :Resource (get-att :DataTable :Arn)}
           {:Effect "Allow"
-           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-           :Resource (get-att :BillingQueue :Arn)}]
+           :Action ["sqs:SendMessage"]
+           :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing stripe-parameters))))
 
 ;; --- Lambda (同じ成果物、ハンドラだけ違う) ---
@@ -309,15 +304,13 @@
     {:Variables
      (merge
       {:USERS_TABLE {:Ref :AccountsTable}
-       :DATA_TABLE {:Ref :DataTable}
-       :BILLING_QUEUE_URL {:Ref :BillingQueue}}
+       :DATA_TABLE {:Ref :DataTable}}
       (ssm-env stripe-parameters versions :billing))}
-    :Events
-    {:Drain {:Type "Schedule"
-             :Properties {:Schedule "rate(5 minutes)"
-                          :Name (prefix-name "billing-drain")
-                          :Description "Drains the billing queue. An SQS event source polls even while the queue is empty, so the function reads the queue itself on a timer instead."
-                          :Enabled true}}}}})
+    :ReservedConcurrentExecutions 1
+    :EventInvokeConfig
+    {:MaximumRetryAttempts billing-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :BillingDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` の 1 ルート。認証はアプリ) ---
 
@@ -439,11 +432,10 @@
      (when stripe?
        {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanimmerse-billing"))
         :BillingDlq (resource-billing-dlq)
-        :BillingQueue (resource-billing-queue)
-        :BillingQueuePolicy (resource-billing-queue-policy)
         :BillingDlqPolicy (resource-billing-dlq-policy)
         :StripeEventBus (resource-stripe-event-bus)
         :StripeRule (resource-stripe-rule)
+        :BillingInvokePermission (resource-billing-invoke-permission)
         :BillingFunctionRole (resource-billing-function-role)
         :BillingFunction (resource-billing-function code-uri ssm-versions)}))
 

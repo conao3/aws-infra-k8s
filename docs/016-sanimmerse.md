@@ -1,6 +1,6 @@
 # 016: sanimmerse
 
-The `sanimmerse` module builds the cloud of [sanimmerse](https://github.com/sancode-org/sanimmerse) (design: sanimmerse `docs/002-cloud.md`): an API Gateway HTTP API behind Cloudflare in front of one Lambda that serves the web app and the API, four DynamoDB tables, an S3 bucket for the agent downloads, and, when the Stripe settings exist, a billing Lambda that drains an SQS queue fed by the Stripe partner event bus on a 5 minute schedule. When the Sign in with Apple key exists in SSM, the API Lambda gets it for the Sign in with Apple REST API. It does not run on k8s and is not part of `deploy all`.
+The `sanimmerse` module builds the cloud of [sanimmerse](https://github.com/sancode-org/sanimmerse) (design: sanimmerse `docs/002-cloud.md`): an API Gateway HTTP API behind Cloudflare in front of one Lambda that serves the web app and the API, four DynamoDB tables, an S3 bucket for the agent downloads, and, when the Stripe settings exist, a billing Lambda that a rule on the Stripe partner event bus invokes once per Stripe event. No Lambda runs on a schedule. When the Sign in with Apple key exists in SSM, the API Lambda gets it for the Sign in with Apple REST API. It does not run on k8s and is not part of `deploy all`.
 
 Two stacks per environment, plus the shared `cognito` stack:
 
@@ -18,7 +18,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Compute | Lambda `<prefix>-sanimmerse-api` and, with Stripe, `<prefix>-sanimmerse-billing`: `nodejs24.x`, `x86_64`, JSON logs, the same code directory, one IAM role each |
 | Data | DynamoDB on demand: `<prefix>-sanimmerse-accounts` (`subject`), `-data` (`userId` + `sk`), `-tokens` (`tokenHash`), all keys strings. `accounts` and `data` have point-in-time recovery; all three have deletion protection, and `accounts` also has `DeletionPolicy`/`UpdateReplacePolicy` `Retain`. Encryption at rest is DynamoDB's default; the stack has no KMS key |
 | Downloads | S3 bucket (output `SanimmerseDownloadsBucket`): public access blocked, bucket owner enforced, SSE-S3, TLS only, incomplete multipart uploads aborted after 1 day |
-| Billing (Stripe only) | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) to SQS `<prefix>-sanimmerse-billing` (visibility timeout 180 s = 6 x the function timeout, `maxReceiveCount` 5) and DLQ `-billing-dlq` (14 days), both with TLS only and no SSE (queue policy in 012-security.md); the queue policy allows only this rule |
+| Billing (Stripe only) | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) that invokes `billing` asynchronously (`AWS::Lambda::Permission` for `events.amazonaws.com` from this rule only; the rule retries delivery for up to 24 hours), and DLQ `<prefix>-sanimmerse-billing-dlq` (14 days, TLS only, no SSE). `billing` has reserved concurrency 1; Lambda retries a failed invocation twice, then sends it to the DLQ, which also receives the events the rule cannot deliver (its queue policy allows `sqs:SendMessage` only from this rule) |
 | Agent upload | Stack `<prefix>-sanimmerse-agent-upload` (`deploy sanimmerse-agent-upload`): an IAM role (output `SanimmerseAgentUploadRoleArn`) that the `Deploy agent executables` workflow of sancode-org/sanimmerse assumes through the account's GitHub OIDC provider (stack `<prefix>-github-oidc-provider`, `deploy github-oidc-provider`, export `<prefix>-GitHubOIDCProviderArn`). The trust requires `aud` `sts.amazonaws.com` and `sub` `repo:sancode-org@248270855/sanimmerse@1442783865:environment:<Env>` (the repository's immutable subject for a job in the GitHub environment `dev` or `prd`); the role allows `s3:PutObject` and `s3:AbortMultipartUpload` only for `sanimmerse-linux-x64` in the downloads bucket |
 | Logs | `/aws/lambda/<prefix>-sanimmerse-api`, `/aws/lambda/<prefix>-sanimmerse-billing`, `/aws/apigateway/<prefix>-sanimmerse-http-access`, 30 days |
 
@@ -27,7 +27,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Function | Trigger | Handler | Timeout / memory | Environment |
 |----------|---------|---------|------------------|-------------|
 | `api` | HTTP API `$default` | `index.handler` | 29 s / 1024 MB | `USERS_TABLE`, `DATA_TABLE`, `TOKENS_TABLE`, `DOWNLOADS_BUCKET`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `APPLE_AUDIENCE`, `PUBLIC_URL`, `ALLOWED_SOURCES`; with Stripe also `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PORTAL_CONFIG`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA`; with the Apple key also `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_PRIVATE_KEY_SSM_PARAM` |
-| `billing` | Billing queue (5 min schedule drain) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `BILLING_QUEUE_URL`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` |
+| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1) | `billing.handler` | 30 s / 256 MB | `USERS_TABLE`, `DATA_TABLE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICE_PRO`, `STRIPE_PRICE_MAX`, `STRIPE_PRICE_ULTRA` |
 
 - `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` are imported from the `cognito` stack (`<prefix>-UserPool`, `<prefix>-SanimmerseUserPoolClient`, `<prefix>-UserPoolDomain`: `dev-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - `APPLE_AUDIENCE` is `dev.sancode.sanimmerse`, the iOS app's bundle ID, which Sign in with Apple puts in the identity token's `aud`. It is also the `client_id` of the Sign in with Apple REST API calls.
@@ -40,7 +40,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Function | Permissions |
 |----------|-------------|
 | `api` | On `accounts`, `data` and `tokens`: `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` (transactions are authorized through the item actions). `s3:GetObject` on the downloads bucket's objects and `s3:ListBucket` on the bucket (a missing key then answers 404) |
-| `billing` | `GetItem`, `UpdateItem` on `accounts`; `GetItem`, `Query`, `PutItem`, `UpdateItem` on `data`; receive and delete on the billing queue |
+| `billing` | `GetItem`, `UpdateItem` on `accounts`; `GetItem`, `Query`, `PutItem`, `UpdateItem` on `data`; `sqs:SendMessage` on the billing DLQ |
 
 With Stripe or Sign in with Apple configured, each role also has `ssm:GetParameters` on exactly the secret parameters the function reads, and no `kms:` permission (`api`: `stripe-secret-key` and `apple-private-key`; `billing`: `stripe-secret-key`).
 
@@ -55,7 +55,7 @@ The stack fixes these names; the app (sanimmerse `apps/api`) matches them.
 | Code | The directory `apps/api/dist/lambda` (or `SANIMMERSE_DIST`) with `index.mjs` and `billing.mjs`, each exporting `handler`, and the web app in `web/`. `deploy sanimmerse` stops when one of them is missing. The directory is zipped as it is (unzipped limit 250 MB) |
 | `index.handler` | HTTP API payload 2.0 for every path: the web app, `/api/*` (`/api/config`, `/api/graphql`, `/api/events`, `/api/session`, billing) and `/download/*`. Logs one JSON object per line to stdout |
 | `/download/sanimmerse-linux-x64` | The api function redirects to a presigned `GetObject` URL for the Linux executable in `DOWNLOADS_BUCKET` |
-| `billing.handler` | SQS event whose record body is the EventBridge envelope of one Stripe event (`detail` is the Stripe event object); returns `{ batchItemFailures }`. An event it cannot apply (unknown price) must fail so that it ends up in the DLQ |
+| `billing.handler` | The EventBridge event of one Stripe event (`detail` is the Stripe event object), invoked asynchronously by the rule. An event it cannot apply (unknown price) must throw so that, after two retries, it ends up in the DLQ |
 | Tables | `accounts`: key `subject` (`cognito:<sub>` or `apple:<sub>`), passed as `USERS_TABLE`. `data`: `userId` + `sk` (`A#<activity id>`, `R#<field>#<service>#<value>`, `S`, `O#<device>#<app>`, `T#<token hash>`). `tokens`: `tokenHash` (SHA-256 of the device token). No secondary index and no TTL |
 | Cognito | ID tokens of the shared pool whose `aud` is `COGNITO_CLIENT_ID`; the web app uses the hosted UI at `https://<AUTH_DOMAIN>` with PKCE |
 | Stripe | The portal session names `STRIPE_PORTAL_CONFIG` (the Stripe account is shared with other products). Without the Stripe variables the billing routes are unavailable |
@@ -74,7 +74,7 @@ The prd `cognito` stack also holds the sanplan, sanrecap and sanchoris clients, 
 
 ## Stripe
 
-Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/sanimmerse/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` must all exist; `deploy sanimmerse` reads them with `aws ssm get-parameters` and, only then, adds the billing queue, bus, rule and function and the Stripe variables of `api`. All six are `String` (no KMS key). For `stripe-secret-key` the functions get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value at cold start, so a new key reaches them at their next cold start. The others are referenced with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanimmerse/<name>:<version>}}`), so a new value reaches the functions on the next `deploy sanimmerse`.
+Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/sanimmerse/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` must all exist; `deploy sanimmerse` reads them with `aws ssm get-parameters` and, only then, adds the billing DLQ, bus, rule and function and the Stripe variables of `api`. All six are `String` (no KMS key). For `stripe-secret-key` the functions get its name in `STRIPE_SECRET_KEY_SSM_PARAM` and read the value at cold start, so a new key reaches them at their next cold start. The others are referenced with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanimmerse/<name>:<version>}}`), so a new value reaches the functions on the next `deploy sanimmerse`.
 
 | Name | Value | Variable | Functions |
 |------|-------|----------|-----------|
@@ -144,7 +144,7 @@ nix develop --command sam validate --lint --template-file target/cfn/sanimmerse.
 - Code: build the earlier commit and run `deploy sanimmerse`.
 - A failed stack update rolls back by itself. A failed first creation is deleted (`--on-failure DELETE`) but stops at `ROLLBACK_FAILED` because of the tables' deletion protection: turn it off (`aws dynamodb update-table --table-name <table> --no-deletion-protection-enabled` for `accounts`, `data` and `tokens`), delete the stack, and deploy again.
 - Data: restore `accounts` or `data` to a new table with point-in-time recovery (`aws dynamodb restore-table-to-point-in-time --source-table-name <table> --target-table-name <table>-restore --restore-date-time <time>`, up to 35 days back) and copy the items that are needed back. The restored table is outside the stack; delete it afterwards.
-- Billing: events that failed 5 times are in `<prefix>-sanimmerse-billing-dlq` (output `SanimmerseBillingDlqUrl`); after fixing the cause, move them back with `aws sqs start-message-move-task --source-arn <dlq arn>`.
+- Billing: events that failed three invocations (or that the rule could not deliver) are in `<prefix>-sanimmerse-billing-dlq` (output `SanimmerseBillingDlqUrl`). After fixing the cause, read them with `aws sqs receive-message`, invoke `<prefix>-sanimmerse-billing` again with the Stripe event (`requestPayload` of a Lambda failure record, or the message body of an undelivered event) using `aws lambda invoke --invocation-type Event`, and delete the message.
 - Removal: delete `<prefix>-sanimmerse` (deletion protection off first, the downloads bucket emptied), then `-certificate`; the `cognito` exports can go once nothing imports them. Remove the Cloudflare records, the Access applications and the Stripe event destination.
 
 ## Monitoring
