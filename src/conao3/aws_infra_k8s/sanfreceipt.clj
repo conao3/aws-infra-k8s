@@ -50,8 +50,8 @@
 ;; erasure は項目を読み、1 件ずつ (セッションなどの対の項目はトランザクションで) 消し、閉じた記録に erasedAt を書く
 (def erasure-table-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query"])
-;; 顧客 ID の疎な GSI の名前。アプリは SANFRECEIPT_CUSTOMER_INDEX が無いと起動しない。
-;; 表にはまだこの GSI が無く、api と billing にもこの環境変数が無い (未デプロイのスタックの既知の差)
+;; 顧客 ID の疎な GSI の名前。api・billing・erasure に SANFRECEIPT_CUSTOMER_INDEX で渡す (無いとアプリが起動しない)。
+;; Stripe の顧客を持つ会社の記録だけが customerIndex = "C" を持つ。アプリは GSI から pk だけを読む
 (def customer-index-name "customer")
 
 ;; --- SSM パラメータ (`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
@@ -66,9 +66,9 @@
    ["nta-application-id" "NTA_APPLICATION_ID" #{:api}]
    ["admin-company-ids" "SANFRECEIPT_ADMIN_COMPANY_IDS" #{:api}]
    ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
-   ["stripe-price-pro" "STRIPE_PRICE_PRO" #{:api :billing}]
-   ["stripe-price-max" "STRIPE_PRICE_MAX" #{:api :billing}]
-   ["stripe-price-ultra" "STRIPE_PRICE_ULTRA" #{:api :billing}]
+   ["stripe-price-pro" "STRIPE_PRICES_PRO" #{:api :billing}]
+   ["stripe-price-max" "STRIPE_PRICES_MAX" #{:api :billing}]
+   ["stripe-price-ultra" "STRIPE_PRICES_ULTRA" #{:api :billing}]
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
 
@@ -153,9 +153,16 @@
    {:TableName (sub "${Prefix}-sanfreceipt")
     :BillingMode "PAY_PER_REQUEST"
     :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
-                           {:AttributeName "sk" :AttributeType "S"}]
+                           {:AttributeName "sk" :AttributeType "S"}
+                           {:AttributeName "customerIndex" :AttributeType "S"}
+                           {:AttributeName "stripeCustomerId" :AttributeType "S"}]
     :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
                 {:AttributeName "sk" :KeyType "RANGE"}]
+    :GlobalSecondaryIndexes
+    [{:IndexName customer-index-name
+      :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"}
+                  {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
+      :Projection {:ProjectionType "KEYS_ONLY"}}]
     :TimeToLiveSpecification {:AttributeName "ttl" :Enabled true}
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true}})
@@ -257,6 +264,8 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
+(def customer-index-arn (sub "${Table.Arn}/index/*"))
+
 (defn resource-api-function-role []
   (lambda-role
    "sanfreceipt-api"
@@ -264,6 +273,9 @@
    (into [{:Effect "Allow"
            :Action table-actions
            :Resource (get-att :Table :Arn)}
+          {:Effect "Allow"
+           :Action "dynamodb:Query"
+           :Resource customer-index-arn}
           {:Effect "Allow"
            :Action "lambda:InvokeFunction"
            :Resource erasure-function-arn}]
@@ -276,6 +288,9 @@
    (into [{:Effect "Allow"
            :Action table-actions
            :Resource (get-att :Table :Arn)}
+          {:Effect "Allow"
+           :Action "dynamodb:Query"
+           :Resource customer-index-arn}
           {:Effect "Allow"
            :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
            :Resource (get-att :BillingQueue :Arn)}]
@@ -320,6 +335,7 @@
      (merge
       {:SANFRECEIPT_APP_ORIGIN (app-origin)
        :SANFRECEIPT_TABLE {:Ref :Table}
+       :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
        :SANFRECEIPT_ERASURE_FUNCTION {:Ref :ErasureFunction}
        ;; カスタムドメインがあるとき、Cloudflare の IP 範囲の外からの要求をアプリが 403 で拒む
        :SANFRECEIPT_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}
@@ -348,6 +364,7 @@
     {:Variables
      (merge
       {:SANFRECEIPT_TABLE {:Ref :Table}
+       :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
        :STRIPE_API_BASE stripe-api-base}
       (ssm-env versions :billing))}
     :Events

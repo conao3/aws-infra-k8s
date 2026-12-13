@@ -63,3 +63,26 @@
       (is (not (contains? erasure :Events))))
     (testing "the billing function neither erases nor invokes a function"
       (is (not-any? #(= "lambda:InvokeFunction" (:Action %)) (statements template :BillingFunctionRole))))))
+
+(deftest api-and-billing-get-what-the-app-reads-at-start
+  (let [template (template)
+        table (properties template :Table)
+        variables #(get-in (properties template %) [:Environment :Variables])
+        index-arn {"Fn::Sub" "${Table.Arn}/index/*"}]
+    (testing "the table has the app's sparse customer index, keys only"
+      (is (= [{:IndexName "customer"
+               :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"}
+                           {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
+               :Projection {:ProjectionType "KEYS_ONLY"}}]
+             (:GlobalSecondaryIndexes table)))
+      (is (= #{"pk" "sk" "customerIndex" "stripeCustomerId"}
+             (set (map :AttributeName (:AttributeDefinitions table))))))
+    (doseq [[function role] [[:ApiFunction :ApiFunctionRole] [:BillingFunction :BillingFunctionRole]]]
+      (testing (str function " gets the index name, may query the index, and gets the price lists")
+        (is (= "customer" (:SANFRECEIPT_CUSTOMER_INDEX (variables function))))
+        (is (some #(and (= "dynamodb:Query" (:Action %)) (= index-arn (:Resource %)))
+                  (statements template role)))
+        (is (every? (variables function) [:STRIPE_PRICES_PRO :STRIPE_PRICES_MAX :STRIPE_PRICES_ULTRA]))
+        (is (not-any? #(re-find #"^STRIPE_PRICE_" (name %)) (keys (variables function))))))
+    (testing "the erasure function does not query the index"
+      (is (not-any? #(= index-arn (:Resource %)) (statements template :ErasureFunctionRole))))))
