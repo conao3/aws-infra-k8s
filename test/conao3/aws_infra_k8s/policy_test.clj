@@ -62,7 +62,7 @@
                   ["sanlab" (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanrecap" (sanrecap/cfn {:code-uri "dist/lambda" :stripe? stripe? :cloudflare-only? false})]
                   ["sanimmerse" (sanimmerse/cfn {:code-uri "dist/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})]
-                  ["sanchoris" (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "dist/lambda" :stripe? stripe?
+                  ["sanchoris" (sanchoris/cfn {:table-spec sanchoris-table-spec :code-zip "dist/lambda/control.zip" :stripe? stripe?
                                                :apple? stripe? :ssm-versions nil})]
                   ["sanlang" (sanlang/cfn (assoc sanlang-param :stripe? stripe? :ssm-versions nil))]]]
              [(str module suffix) template])))))
@@ -84,7 +84,7 @@
 (def plaintext-secret-names
   #{"STRIPE_SECRET_KEY" "SANMEMORY_CREDENTIAL_KEY" "SANPDF_ENTITLEMENT_SECRET" "SANPDF_ENTITLEMENT_PRIVATE_KEY"
     "AI_GATEWAY_API_KEY" "APPLE_PRIVATE_KEY" "FREEE_CLIENT_SECRET" "GITHUB_APP_PRIVATE_KEY" "GITHUB_APP_CLIENT_SECRET"
-    "GITHUB_WEBHOOK_SECRET" "THREAD_TOKEN_SIGNING_KEY" "SANCHORIS_CREDENTIAL_KEY" "SANCHORIS_STRIPE_SECRET_KEY"
+    "GITHUB_WEBHOOK_SECRET" "SANCHORIS_CREDENTIAL_KEY" "SANCHORIS_STRIPE_SECRET_KEY"
     "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
 
 (deftest covers-every-san-stack
@@ -208,7 +208,7 @@
       (doseq [[module env] [["sanmemory" (env-of (sanmemory/cfn {:api-code-uri "a" :billing-code-uri "b" :stripe? false
                                                                  :apple? true :ssm-versions versions})
                                                  :ApiFunction)]
-                            ["sanchoris" (env-of (sanchoris/cfn {:table-spec sanchoris-table-spec :code-dir "c" :stripe? false
+                            ["sanchoris" (env-of (sanchoris/cfn {:table-spec sanchoris-table-spec :code-zip "c.zip" :stripe? false
                                                                  :apple? true :ssm-versions versions})
                                                  :ApiFunction)]]]
         (testing module

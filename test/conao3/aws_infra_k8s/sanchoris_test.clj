@@ -9,7 +9,7 @@
 
 (defn- template []
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
-    (sanchoris/cfn {:table-spec policy/sanchoris-table-spec :code-dir "dist/lambda" :stripe? false})))
+    (sanchoris/cfn {:table-spec policy/sanchoris-table-spec :code-zip "dist/lambda/control.zip" :stripe? false})))
 
 (defn- rules [template bucket]
   (into {} (map (juxt :Id identity))

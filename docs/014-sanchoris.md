@@ -22,8 +22,8 @@ The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.cl
 
 | Function | Artifact | Trigger | Timeout / memory | Reserved concurrency |
 |----------|----------|---------|------------------|----------------------|
-| `api` | `target/lambda/api/bootstrap.zip` (with the screens in `apps/frontend/dist`) | The HTTP API and the WebSocket API | 29 s / 512 MB | 50 |
-| `worker` | `target/lambda/worker/bootstrap.zip` | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB | `WorkerMaxConcurrency` |
+| `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API and the WebSocket API | 29 s / 512 MB | 50 |
+| `worker` | the same | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB | `WorkerMaxConcurrency` |
 | `dispatcher` | the same | The stream of `main` | 60 s / 512 MB | 10 |
 
 Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (65 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
@@ -49,14 +49,9 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
    | `github-app-client-id` | `GITHUB_APP_CLIENT_ID` (api only) | environment |
    | `github-app-client-secret` | `GITHUB_APP_CLIENT_SECRET` (api only) | `GITHUB_APP_CLIENT_SECRET_SSM_PARAM` |
    | `github-webhook-secret` | `GITHUB_WEBHOOK_SECRET` (api only) | `GITHUB_WEBHOOK_SECRET_SSM_PARAM` |
-   | `thread-token-signing-key` | `THREAD_TOKEN_SIGNING_KEY` (32+ bytes) | `THREAD_TOKEN_SIGNING_KEY_SSM_PARAM` |
    | `credential-key` | `SANCHORIS_CREDENTIAL_KEY` (32 random bytes in base64) | `SANCHORIS_CREDENTIAL_KEY_SSM_PARAM` |
 
-   ```bash
-   aws ssm put-parameter --type String --name /dev-k8s/sanchoris/thread-token-signing-key --value "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-   ```
-
-3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the functions built there by `nix develop .#lambda --command make lambda`.
+3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the one package of the three functions built there by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace).
 4. The API Gateway account setting has a CloudWatch Logs role (the WebSocket stage writes access logs through it). The `sanrecap` stack sets it in dev and prd.
 5. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
 
@@ -101,7 +96,7 @@ nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanchoris
 SANCHORIS_EXECUTE=<change set> nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanchoris
 ```
 
-For a dev build from `nix develop .#lambda --command make lambda-dev`, set `SANCHORIS_LAMBDA_DIR` to the absolute path of the sanchoris checkout's `target/lambda-dev` for both commands. Release builds use `target/lambda` by default.
+Set `SANCHORIS_LAMBDA_ZIP` to the absolute path of another package to deploy it instead.
 
 The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts and the packaged template to the SAM source bucket (stack `aws-sam-cli-managed-default`; `--template-url` takes up to 1 MB, where `--template-body` stops at 51,200 bytes), creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template (with the Sign in with Apple key, without SSM versions), without calling AWS.
 

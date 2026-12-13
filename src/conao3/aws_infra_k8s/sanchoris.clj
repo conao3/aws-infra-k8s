@@ -4,7 +4,7 @@
   SQS FIFO の作業キューとそれを消費する worker の Lambda、main の stream を作業キューと EventBridge Scheduler と接続に渡す dispatcher の Lambda。
   Workspace だけが ECS Fargate で動き、公開サブネットで公開 IP を持つ。Workspace は受け口を持たず、Workspace 同士は通信しない。
   認証は共有の Cognito ユーザープール (cognito スタック。先にデプロイする) の ID トークンで、api が検証する。k8s には載せない。
-  表の定義は sanchoris の `infra/tables.json`、Lambda のコードは sanchoris の `target/lambda/<api|worker>/bootstrap.zip`。"
+  表の定義は sanchoris の `infra/tables.json`、Lambda のコードは sanchoris の `infra/lambda/package` が作る `target/lambda/control.zip` (3 関数で共通)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -50,27 +50,27 @@
   [{:id "X8664" :family "workspace-x86_64" :cpu-architecture "X86_64" :image-suffix "amd64"}])
 
 ;; --- Lambda 関数 ---
-;; :code は成果物のディレクトリ (target/lambda/<code>)、:env は環境変数のまとまり (env-vars)、:secrets は環境変数に入れる秘密、
+;; 3 関数は同じパッケージ (sanchoris の infra/lambda/package が作る control.zip) を使い、役割を関数名で決める。:env は環境変数のまとまり (env-vars)、:secrets は環境変数に入れる秘密、
 ;; :grants は IAM の許可のまとまり (grant-statements)、:reserved は予約同時実行 (他製品と共有するアカウントの 1000 から取り置き、同時にこの関数の上限にもなる)。
 ;; api は HTTP API と WebSocket API のスロットルの和 (50 + 100 リクエスト/秒) に p99 の所要時間 (prd で約 0.2 秒) を掛けた約 30 に余裕を見た 50、
 ;; worker は作業キューの MaximumConcurrency と同じ値 (下回ると Lambda がメッセージを絞る)、
 ;; dispatcher は main の stream の開いたシャード (dev、prd とも 4) が分割で増える分を見込んだ 10
 
 (def common-env [:store :work-queue :channel :public-url :github-api])
-(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "THREAD_TOKEN_SIGNING_KEY" "SANCHORIS_CREDENTIAL_KEY"])
+(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"])
 
 (def functions
-  [{:id "Api" :name "api" :code "api" :timeout http-timeout-sec :memory 512
+  [{:id "Api" :name "api" :timeout http-timeout-sec :memory 512
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
     :grants [:tables :docs :records :connections]
     :reserved 50}
-   {:id "Worker" :name "worker" :code "worker" :timeout worker-timeout-sec :memory 512
+   {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
     :env (into common-env [:ecs])
     :secrets common-secrets
     :grants [:tables :docs :records :delete-objects :connections :work-consume :work-send :schedules :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
-   {:id "Dispatcher" :name "dispatcher" :code "worker" :timeout dispatcher-timeout-sec :memory 512
+   {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
     :env common-env
     :secrets common-secrets
     :grants [:tables :docs :records :connections :stream :work-send :schedules]
@@ -95,7 +95,6 @@
    ["GITHUB_APP_CLIENT_ID" "github-app-client-id"]
    ["GITHUB_APP_CLIENT_SECRET" "github-app-client-secret"]
    ["GITHUB_WEBHOOK_SECRET" "github-webhook-secret"]
-   ["THREAD_TOKEN_SIGNING_KEY" "thread-token-signing-key"]
    ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]])
 
 (def stripe-secrets
@@ -117,7 +116,6 @@
   #{"GITHUB_APP_PRIVATE_KEY"
     "GITHUB_APP_CLIENT_SECRET"
     "GITHUB_WEBHOOK_SECRET"
-    "THREAD_TOKEN_SIGNING_KEY"
     "SANCHORIS_CREDENTIAL_KEY"
     "SANCHORIS_STRIPE_SECRET_KEY"
     "SANCHORIS_STRIPE_WEBHOOK_SECRET"
@@ -657,12 +655,12 @@
    :Architectures ["x86_64"]
    :Handler "bootstrap"})
 
-(defn resource-function [f table-spec code-dir]
+(defn resource-function [f table-spec code-zip]
   {:Type "AWS::Serverless::Function"
    :DependsOn [(name (function-log-group-id f))]
    :Properties
    {:FunctionName (prefix-name (:name f))
-    :CodeUri (str (fs/path code-dir (:code f) "bootstrap.zip"))
+    :CodeUri code-zip
     :Timeout (:timeout f)
     :MemorySize (:memory f)
     :ReservedConcurrentExecutions (:reserved f)
@@ -837,7 +835,7 @@
 
 ;; --- テンプレート ---
 
-(defn- function-resources [table-spec code-dir stripe? apple? ssm-versions]
+(defn- function-resources [table-spec code-zip stripe? apple? ssm-versions]
   (into {}
         (mapcat (fn [f]
                   (let [f (cond-> f
@@ -850,7 +848,7 @@
                                                            [(keyword env-name) (ssm-ref ssm-versions ssm-name)])))))]
                     [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
                      [(function-role-id f) (resource-function-role f table-spec)]
-                     [(function-id f) (resource-function f table-spec code-dir)]]))
+                     [(function-id f) (resource-function f table-spec code-zip)]]))
                 functions)))
 
 (defn- route-id [prefix route-key]
@@ -859,7 +857,7 @@
 (defn cfn
   "stripe? で Stripe の秘密と ID を api に渡し、apple? で api に Sign in with Apple の鍵を渡す。
    ssm-versions は SSM パラメータの名前からバージョンへの写像 (nil ならバージョンを付けない)。"
-  [{:keys [table-spec code-dir stripe? apple? ssm-versions]}]
+  [{:keys [table-spec code-zip stripe? apple? ssm-versions]}]
   (a.cfn/template
    {:Globals {:Function function-globals}
     :Parameters
@@ -923,7 +921,7 @@
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
-     (function-resources table-spec code-dir stripe? apple? ssm-versions)
+     (function-resources table-spec code-zip stripe? apple? ssm-versions)
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -1028,12 +1026,12 @@
   (let [dir (fs/absolutize (or (System/getenv "SANCHORIS_DIR")
                                (fs/expand-home "~/ghq/github.com/sancode-org/sanchoris")))
         tables-file (fs/path dir "infra" "tables.json")
-        code-dir (or (System/getenv "SANCHORIS_LAMBDA_DIR")
-                     (str (fs/path dir "target" "lambda")))]
+        code-zip (or (System/getenv "SANCHORIS_LAMBDA_ZIP")
+                     (str (fs/path dir "target" "lambda" "control.zip")))]
     (when-not (fs/exists? tables-file)
       (throw (ex-info (format "table definitions not found: %s" tables-file) {:file (str tables-file)})))
     {:table-spec (read-tables tables-file)
-     :code-dir (str (fs/absolutize code-dir))}))
+     :code-zip (str (fs/absolutize code-zip))}))
 
 (defmacro ^:private timed [step & body]
   `(let [t0# (System/nanoTime)
@@ -1141,10 +1139,8 @@
       (let [{:keys [file input]} (timed "write template" (write-template param (apple-versions (:prefix param))))
             packaged (fs/absolutize (fs/path "target/cfn/sanchoris-packaged.json"))
             change-set (str "sanchoris-" (System/currentTimeMillis))]
-        (doseq [f functions]
-          (let [zip (fs/path (:code-dir input) (:code f) "bootstrap.zip")]
-            (when-not (fs/exists? zip)
-              (throw (ex-info (format "build the Lambda functions in sanchoris first (%s)" zip) {:file (str zip)})))))
+        (when-not (fs/exists? (:code-zip input))
+          (throw (ex-info (format "build the Lambda package in sanchoris first (%s)" (:code-zip input)) {:file (:code-zip input)})))
         (timed "sam validate --lint" (lint file))
         (timed "stack status" (c.util/ensure-stack-deployable stack-name))
         (timed "sam package"
