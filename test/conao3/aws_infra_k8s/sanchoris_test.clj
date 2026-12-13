@@ -97,6 +97,13 @@
     (is (= {:ThrottlingRateLimit 10 :ThrottlingBurstLimit 20} (get-in stage [:Properties :RouteSettings "$connect"])))
     (is (contains? (:Resources (template)) (keyword (first (:DependsOn stage)))))))
 
+(deftest the-channel-authenticates-in-the-connect-integration
+  (let [resources (:Resources (template))]
+    (is (not-any? #(= "AWS::ApiGatewayV2::Authorizer" (:Type %)) (vals resources)))
+    (is (= #{"NONE"} (set (for [[_ r] resources :when (= "AWS::ApiGatewayV2::Route" (:Type r))
+                                :when (= {:Ref :ChannelApi} (get-in r [:Properties :ApiId]))]
+                            (get-in r [:Properties :AuthorizationType])))))))
+
 (deftest no-monitoring-resources
   (let [types (set (map :Type (vals (:Resources (template)))))]
     (is (not (contains? types "AWS::CloudWatch::Alarm")))

@@ -759,7 +759,7 @@
     :SourceArn (sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${" (name api) "}/" source-path))}})
 
 ;; --- API Gateway: WebSocket API (Thread channel) ---
-;; $connect は api の Lambda (REQUEST オーソライザー) が Authorization ヘッダーのトークンを検証し、User・スレッド・Workspace をコンテキストに入れる
+;; 全ルートを api の Lambda に統合する。$connect は ticket クエリの短命チケットを api が検証し、無効なら 401 で接続を拒否する
 
 (defn- lambda-invocation-uri [function-id]
   (sub (str "arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${"
@@ -780,30 +780,19 @@
     :IntegrationType "AWS_PROXY"
     :IntegrationUri (lambda-invocation-uri api-function)}})
 
-(defn resource-channel-authorizer []
-  {:Type "AWS::ApiGatewayV2::Authorizer"
-   :Properties
-   {:ApiId {:Ref :ChannelApi}
-    :Name "thread-token"
-    :AuthorizerType "REQUEST"
-    :AuthorizerUri (lambda-invocation-uri api-function)
-    :IdentitySource []}})
-
 (defn resource-channel-route [route-key]
   {:Type "AWS::ApiGatewayV2::Route"
    :Properties
-   (cond-> {:ApiId {:Ref :ChannelApi}
-            :RouteKey route-key
-            :AuthorizationType "NONE"
-            :Target (sub "integrations/${ChannelIntegration}")}
-     (= route-key "$connect") (assoc :AuthorizationType "CUSTOM"
-                                     :AuthorizerId {:Ref :ChannelAuthorizer}))})
+   {:ApiId {:Ref :ChannelApi}
+    :RouteKey route-key
+    :AuthorizationType "NONE"
+    :Target (sub "integrations/${ChannelIntegration}")}})
 
 (defn resource-channel-stage
   "アクセスログは API Gateway のアカウント設定のロール (sanrecap スタックが設定する) で書く。
    スロットルは全 agent、Host、ブラウザーで共有する (WebSocket API に接続ごとの上限はない)。
    prd の 2 週間の受信フレームは最大 16 件/秒なので、Workspace が増えても余るよう 100 件/秒 (バースト 200)。
-   $connect は authorizer (api の Lambda) を毎回呼ぶので、再接続の嵐でも api を埋めないよう 10 件/秒 (バースト 20) に絞る。"
+   $connect は毎回 api の Lambda を呼ぶので、再接続の嵐でも api を埋めないよう 10 件/秒 (バースト 20) に絞る。"
   []
   {:Type "AWS::ApiGatewayV2::Stage"
    :DependsOn ["ChannelConnectRoute"]
@@ -950,9 +939,7 @@
       :ChannelApi (resource-channel-api)
       :ChannelIntegration (resource-channel-integration)
       :ChannelStage (resource-channel-stage)
-      :ChannelInvokePermission (resource-invoke-permission api-function :ChannelApi "*")
-      :ChannelAuthorizer (resource-channel-authorizer)
-      :ChannelAuthorizerInvokePermission (resource-invoke-permission api-function :ChannelApi "authorizers/*")}
+      :ChannelInvokePermission (resource-invoke-permission api-function :ChannelApi "*")}
      (into {} (for [route-key channel-routes]
                 [(route-id "Channel" route-key) (resource-channel-route route-key)]))
 
