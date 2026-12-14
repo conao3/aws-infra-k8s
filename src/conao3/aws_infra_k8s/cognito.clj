@@ -397,6 +397,49 @@
     :AccessTokenValidity 60
     :RefreshTokenValidity 30}})
 
+(defn- sanseek-urls
+  "Sanseek web origins (prd sanseek.sancode.dev, non-prd <env>-sanseek.sancode.dev plus loopback dev servers,
+   with an optional SanseekWebOrigin for a private HTTPS origin such as tailscale serve) with path appended."
+  [path]
+  {"Fn::If" ["IsPrd"
+             {"Fn::If" ["HasSanseekWebOrigin"
+                        [(str "https://sanseek.sancode.dev" path)
+                         {"Fn::Sub" (str "${SanseekWebOrigin}" path)}]
+                        [(str "https://sanseek.sancode.dev" path)]]}
+             {"Fn::If" ["HasSanseekWebOrigin"
+                        [{"Fn::Sub" (str "https://${Env}-sanseek.sancode.dev" path)}
+                         {"Fn::Sub" (str "${SanseekWebOrigin}" path)}
+                         (str "http://127.0.0.1:5180" path)
+                         (str "http://127.0.0.1:5181" path)
+                         (str "http://127.0.0.1:8790" path)]
+                        [{"Fn::Sub" (str "https://${Env}-sanseek.sancode.dev" path)}
+                         (str "http://127.0.0.1:5180" path)
+                         (str "http://127.0.0.1:5181" path)
+                         (str "http://127.0.0.1:8790" path)]]}]})
+
+(defn resource-user-pool-client-sanseek
+  "sanseek web client (Authorization Code + PKCE, Google IdP only)."
+  []
+  {:Type "AWS::Cognito::UserPoolClient"
+   :DependsOn ["UserPoolIdentityProviderGoogle"]
+   :Properties
+   {:ClientName (a.cfn/prefix "user-pool-client-sanseek")
+    :UserPoolId {:Ref :UserPool}
+    :GenerateSecret false
+    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :PreventUserExistenceErrors "ENABLED"
+    :EnableTokenRevocation true
+    :CallbackURLs (sanseek-urls "/auth/callback")
+    :LogoutURLs (sanseek-urls "/")
+    :AllowedOAuthFlows ["code"]
+    :AllowedOAuthScopes ["email" "openid" "profile"]
+    :AllowedOAuthFlowsUserPoolClient true
+    :SupportedIdentityProviders ["Google"]
+    :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
+    :IdTokenValidity 60
+    :AccessTokenValidity 60
+    :RefreshTokenValidity 30}})
+
 (defn resource-identity-pool-role-authenticated []
   {:Type "AWS::IAM::Role"
    :Properties
@@ -446,11 +489,15 @@
                            :Description "Google OAuth client secret, read by deploy from the String SSM parameter /<prefix>/cognito/google-client-secret"}
       :SanlangWebOrigin {:Type "String" :Default ""
                          :Description "Sanlang web origin without trailing slash; empty uses the environment default"
-                         :AllowedPattern "|https://[^/\\s]+|http://localhost(:[0-9]+)?"}})
+                         :AllowedPattern "|https://[^/\\s]+|http://localhost(:[0-9]+)?"}
+      :SanseekWebOrigin {:Type "String" :Default ""
+                         :Description "Optional additional Sanseek HTTPS origin without trailing slash (for example a private tailnet origin); empty uses only the environment defaults"
+                         :AllowedPattern "|https://[^/\\s]+"}})
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{"Ref" "Env"} "prd"]}
-     :HasSanlangWebOrigin {"Fn::Not" [{"Fn::Equals" [{:Ref :SanlangWebOrigin} ""]}]}}
+     :HasSanlangWebOrigin {"Fn::Not" [{"Fn::Equals" [{:Ref :SanlangWebOrigin} ""]}]}
+     :HasSanseekWebOrigin {"Fn::Not" [{"Fn::Equals" [{:Ref :SanseekWebOrigin} ""]}]}}
 
     :Resources
     {:UserPool (resource-user-pool)
@@ -466,6 +513,7 @@
      :UserPoolClientSanfreceipt (resource-user-pool-client-sanfreceipt)
      :UserPoolClientSanpdf (resource-user-pool-client-sanpdf)
      :UserPoolClientSanpitch (resource-user-pool-client-sanpitch)
+     :UserPoolClientSanseek (resource-user-pool-client-sanseek)
      :IdentityPool (resource-identity-pool)
      :IdentityPoolRoleAuthenticated (resource-identity-pool-role-authenticated)
      :IdentityPoolRoleUnauthenticated (resource-identity-pool-role-unauthenticated)
@@ -487,6 +535,7 @@
       :SanfreceiptUserPoolClient {:Ref :UserPoolClientSanfreceipt}
       :SanpdfUserPoolClient {:Ref :UserPoolClientSanpdf}
       :SanpitchUserPoolClient {:Ref :UserPoolClientSanpitch}
+      :SanseekUserPoolClient {:Ref :UserPoolClientSanseek}
       :IdentityPool {:Ref :IdentityPool}})}))
 
 (defn- certificate-arn [param]
@@ -533,12 +582,14 @@
     ;; Google の client_id はテンプレートが SSM パラメータ `/{prefix}/cognito/google-client-id` を動的参照で受ける。
     ;; client_secret は String の SSM パラメータから読み、mode 600 の一時ファイルで NoEcho のパラメータ GoogleClientSecret に渡す
     ;; (eshell は引数を表示するので、値をコマンドラインに載せない)。sam は .json を読まないので、JSON (YAML の部分集合) を .yaml に書く
-    (let [overrides {:Env (-> param :env)
-                     :Prefix (-> param :prefix)
-                     :DomainName (-> param :domain-name)
-                     :CertificateArn (certificate-arn param)
-                     :SanlangWebOrigin (or (:sanlang-web-origin param) "")
-                     :GoogleClientSecret (google-client-secret (-> param :prefix))}
+    (let [overrides (cond-> {:Env (-> param :env)
+                             :Prefix (-> param :prefix)
+                             :DomainName (-> param :domain-name)
+                             :CertificateArn (certificate-arn param)
+                             :SanlangWebOrigin (or (:sanlang-web-origin param) "")
+                             :GoogleClientSecret (google-client-secret (-> param :prefix))}
+                      (some? (:sanseek-web-origin param))
+                      (assoc :SanseekWebOrigin (:sanseek-web-origin param)))
           overrides-file (fs/create-temp-file {:suffix ".yaml" :posix-file-permissions "rw-------"})]
       (try
         (spit (fs/file overrides-file) (json/generate-string overrides))

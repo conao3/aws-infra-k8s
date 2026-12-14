@@ -172,6 +172,7 @@
                :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
                :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
                                        (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))
+               :sanseek-web-origin (System/getenv "SANSEEK_WEB_ORIGIN")
                :alb-certificate-domain-name "*.sancode.dev"
                :StripeEventSourceName stripe-event-source
                :domain-aliases (str/join "," (map #(format "%s.sancode.dev" %) app-domains))}]

@@ -12,6 +12,7 @@
    [conao3.aws-infra-k8s.sanimmerse-test]
    [conao3.aws-infra-k8s.sanfreceipt-test]
    [conao3.aws-infra-k8s.sanmemory-test]
+   [conao3.aws-infra-k8s.sanseek-test]
    [conao3.aws-infra-k8s.util-test]))
 
 (defn -main [& _]
@@ -20,6 +21,6 @@
                                         'conao3.aws-infra-k8s.sanlab-test 'conao3.aws-infra-k8s.sanpitch-test
                                         'conao3.aws-infra-k8s.sanrecap-test 'conao3.aws-infra-k8s.sanimmerse-test
                                         'conao3.aws-infra-k8s.sanfreceipt-test 'conao3.aws-infra-k8s.sanmemory-test
-                                        'conao3.aws-infra-k8s.util-test)]
+                                        'conao3.aws-infra-k8s.sanseek-test 'conao3.aws-infra-k8s.util-test)]
     (shutdown-agents)
     (System/exit (if (pos? (+ fail error)) 1 0))))
