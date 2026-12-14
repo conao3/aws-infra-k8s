@@ -18,10 +18,9 @@ flowchart LR
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanmemory-billing-dlq (14d, no SSE)"]
   BillingFn --> MainTbl
   BillingFn --> AuditTbl
-  ApiFn -- "async Invoke on store deletion / account erasure" --> PurgeFn["Lambda: <prefix>-sanmemory-purge (x86_64 Rust, 256 MB, 900s)"]
+  ApiFn -- "async Invoke on store deletion" --> PurgeFn["Lambda: <prefix>-sanmemory-purge (x86_64 Rust, 256 MB, 900s)"]
   PurgeFn -- "re-invokes itself until done" --> PurgeFn
   PurgeFn --> MainTbl
-  PurgeFn -- "scrubs the erased account's entries" --> AuditTbl
   PurgeFn --> S3
   PurgeFn -- "on failure after 2 retries" --> PurgeDlq["SQS: <prefix>-sanmemory-purge-dlq (14d, no SSE)"]
 ```
@@ -78,9 +77,9 @@ aws ssm put-parameter --type String --name /dev-k8s/sanmemory/apple-private-key 
 | `SANMEMORY_ALLOWED_SOURCES` | Cloudflare IPv4 CIDRs from `resources/cloudflare-ips.edn` | `api` |
 | `SANMEMORY_PURGE_FUNCTION` | `<prefix>-sanmemory-purge` (function name) | `api` |
 
-## Store and Account Deletion
+## Store Deletion
 
-Deleting a store or an account never removes store data inside the API request. `api` revokes the store's tokens, removes the store from the user's partition, writes a job row, and invokes `<prefix>-sanmemory-purge` asynchronously (`lambda:InvokeFunction` on that function only). `purge` runs only when invoked: it deletes the `S#<store>` partition in key-only pages with `BatchWriteItem` and every object under `s/<store>/` in the data bucket, removes the job row last, and re-invokes itself asynchronously when its time budget runs out. Lambda retries a failed invocation twice, then sends the event to `<prefix>-sanmemory-purge-dlq`. Erasing a closed account's data (the account deleted in the iPhone app, or an erasure request run by an operator) also runs in `purge`, invoked with `{"eraseUserId"}`: it turns the account's stores into store purges, deletes its OAuth grants (found through the `gsi1` family index) and every other row of its partition, scrubs the account's audit entries (each entry not by `billing` is overwritten with `PutItem` without its item paths and detail), and rewrites the account record without its email, name and identity, with `erasedAtMs`. `RecursiveLoop: Terminate`: Lambda stops a chain of about 16 self-invocations and sends the next event to `<prefix>-sanmemory-purge-dlq`; every step is idempotent, so the event is replayed from there. The `purge` role has `dynamodb:GetItem`, `PutItem` (the account record and job rows), `Query`, `DeleteItem` and `BatchWriteItem` on `main`, `dynamodb:Query` on the `main` indexes, `dynamodb:Query` and `PutItem` on `audit` (the scrub; `UpdateItem` and `DeleteItem` stay denied), `s3:ListBucket` and `s3:DeleteObject` on the data bucket, `lambda:InvokeFunction` on itself, and `sqs:SendMessage` on its DLQ. `deploy sanmemory` requires `target/lambda/sanmemory-purge/bootstrap.zip`.
+Deleting a store never removes store data inside the API request. `api` revokes the store's tokens, removes the store from the user's partition, writes a job row, and invokes `<prefix>-sanmemory-purge` asynchronously (`lambda:InvokeFunction` on that function only). `purge` runs only when invoked: it deletes the `S#<store>` partition in key-only pages with `BatchWriteItem` and every object under `s/<store>/` in the data bucket, removes the job row last, and re-invokes itself asynchronously when its time budget runs out. Lambda retries a failed invocation twice, then sends the event to `<prefix>-sanmemory-purge-dlq`. `RecursiveLoop: Terminate`: Lambda stops a chain of about 16 self-invocations and sends the next event to `<prefix>-sanmemory-purge-dlq`; every step is idempotent, so the event is replayed from there. The `purge` role has `dynamodb:GetItem`, `Query`, `DeleteItem` and `BatchWriteItem` on `main`, `s3:ListBucket` and `s3:DeleteObject` on the data bucket, `lambda:InvokeFunction` on itself, and `sqs:SendMessage` on its DLQ. `deploy sanmemory` requires `target/lambda/sanmemory-purge/bootstrap.zip`.
 
 ## Validation (Offline, No Deploy)
 

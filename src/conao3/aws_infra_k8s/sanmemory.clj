@@ -6,9 +6,8 @@
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
    - Optional Stripe EventBridge rule -> Rust x86_64 Lambda `billing`, invoked asynchronously once per Stripe event
      (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
-   - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store is deleted or a closed account's
-     data is erased; it deletes the store partitions, S3 prefixes and the account's rows in pages, rewrites the
-     account record without its personal attributes, scrubs its audit entries, and re-invokes itself until done
+   - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store is deleted;
+     it deletes the store's partition and S3 prefix in pages and re-invokes itself until done
      (failures and run-away chains -> `purge-dlq`)
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
    Zero CloudWatch Alarms and zero notification SNS topics per san-products.md."
@@ -289,19 +288,8 @@
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${PurgeLogGroup.Arn}:*")}
         {:Effect "Allow"
-         :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"]
+         :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"]
          :Resource (get-att :MainTable :Arn)}
-        {:Effect "Allow"
-         :Action ["dynamodb:Query"]
-         :Resource (sub "${MainTable.Arn}/index/*")}
-        ;; The erasure scrubs the closed account's audit entries: it pages them with Query and
-        ;; overwrites each with PutItem, without the item paths and the detail.
-        {:Effect "Allow"
-         :Action ["dynamodb:Query" "dynamodb:PutItem"]
-         :Resource (get-att :AuditTable :Arn)}
-        {:Effect "Deny"
-         :Action audit-denied-actions
-         :Resource (get-att :AuditTable :Arn)}
         {:Effect "Allow"
          :Action ["s3:DeleteObject"]
          :Resource (sub "${DataBucket.Arn}/*")}

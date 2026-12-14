@@ -27,11 +27,12 @@
         (is (= "Terminate" (:RecursiveLoop purge)))
         (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
                (:EventInvokeConfig purge))))
-      (testing "the purge role pages and overwrites audit entries but never updates or deletes them"
-        (let [on-audit (filter #(= audit-arn (:Resource %)) (statements template :PurgeFunctionRole))
-              allowed (mapcat :Action (filter #(= "Allow" (:Effect %)) on-audit))
-              denied (set (mapcat :Action (filter #(= "Deny" (:Effect %)) on-audit)))]
-          (is (= ["dynamodb:Query" "dynamodb:PutItem"] allowed))
-          (is (contains? denied "dynamodb:UpdateItem"))
-          (is (contains? denied "dynamodb:DeleteItem"))
-          (is (contains? denied "dynamodb:BatchWriteItem")))))))
+      (testing "the purge role touches only store rows and objects, never the audit table"
+        (let [stmts (statements template :PurgeFunctionRole)
+              on-audit (filter #(= audit-arn (:Resource %)) stmts)
+              main-arn {"Fn::GetAtt" [:MainTable :Arn]}
+              on-main (filter #(= main-arn (:Resource %)) stmts)
+              main-actions (set (mapcat :Action (filter #(= "Allow" (:Effect %)) on-main)))]
+          (is (empty? on-audit))
+          (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"}
+                 main-actions)))))))
