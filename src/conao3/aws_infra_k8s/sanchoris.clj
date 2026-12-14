@@ -507,6 +507,8 @@
           :SANCHORIS_ECS_CONTAINER workspace-container
           :SANCHORIS_ECS_SUBNETS {"Fn::Join" ["," (mapv (fn [[id]] {:Ref id}) public-subnets)]}
           :SANCHORIS_ECS_SECURITY_GROUPS {:Ref :WorkspaceSecurityGroup}
+          ;; 公開サブネットに置くので、ECR、S3、GitHub、モデルの API へは公開 IP から出る (NAT を持たない)
+          :SANCHORIS_ECS_ASSIGN_PUBLIC_IP "ENABLED"
           ;; 試行ごとの bootstrap、制御、結果、checkpoint のオブジェクトを clojure-cloud/v1/ の下に置く
           :SANCHORIS_ECS_BUCKET {:Ref :RecordsBucket}}))
 
