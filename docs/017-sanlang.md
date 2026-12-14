@@ -13,7 +13,7 @@ Web (Device by default; optional Server, Cognito ID token)
   → Cloudflare proxied <env>-sanlang-api.sancode.dev
   → regional API Gateway REST API, root base-path mapping → stage api
       POST /v1/translate → x86_64 container Lambda translate → local llama-server
-      GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal,
+      GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal, POST /v1/billing/sync,
       GET /v1/audit-events, GET /v1/operator/users, GET /v1/operator/user-usage,
       POST /v1/operator/set-user-suspended,
       POST /v1/operator/delete-user-account, POST /v1/operator/erase-user-account,
@@ -139,7 +139,6 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 | `WebOrigin` | `SANLANG_WEB_ORIGIN` | Exact HTTPS web origin, no trailing slash; defaults to `https://dev-sanlang.sancode.dev` / `https://sanlang.sancode.dev` (prd). `http://localhost:<port>` is allowed for development |
 | `AllowedSources` | `--allowed-sources`, default `cloudflare` | Source-IP gate; `any` is an explicit diagnostic opt-out, not an auth bypass |
 | `MaxInputCharacters` | `--max-input-characters`, default 10000 | Input code-point cap |
-| `TrialMonthlyCharacterLimit` | `--trial-monthly-character-limit`, default 100000 | Per-user UTC monthly input code points while the Pro subscription is in its 7-day trial or past due |
 | `ProMonthlyCharacterLimit` | `--pro-monthly-character-limit`, default 2000000 | Per-user UTC monthly input code points of an active Pro subscription (and admin) |
 | `StripeEventSourceName` | SSM `/<prefix>/sanlang/stripe-event-source`; present only with the Stripe SSM parameters | Name of the Stripe partner event source; name of the stack's event bus |
 | `TranslateMemorySize` | `--translate-memory-size` or `SANLANG_TRANSLATE_MEMORY_SIZE`, default 10240 | Translate Lambda MB, 128–10240; account limits may be lower; dev currently requires 3008 |
@@ -158,7 +157,7 @@ Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOM
 from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
 `ALLOWED_ORIGINS` (the exact `WebOrigin`, and for api also the
 `chrome-extension://<id>` origins of `sanlang_extension.clj`), `MAX_INPUT_CHARACTERS`,
-`TRIAL_MONTHLY_CHARACTER_LIMIT`, `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
+`PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
 prd `https://sanlang.sancode.dev`), `AUDIT_TABLE` (the audit table name),
 `ERASURE_FUNCTION` (the erasure function name) and, with the Stripe SSM parameters,
@@ -232,7 +231,7 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 | Resource | Contents |
 |----------|----------|
 | `StripeEventBus` | `AWS::Events::EventBus` whose name and event source are `StripeEventSourceName` |
-| `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com` and subscription `metadata.app` `sanlang`, so other products sharing the Stripe account do not reach it) targeting `BillingFunction` with `RetryPolicy.MaximumEventAgeInSeconds` 86400 and `DeadLetterConfig` to the DLQ. `BillingInvokePermission` (`AWS::Lambda::Permission`) lets `events.amazonaws.com` invoke the function only from this rule |
+| `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com`; the billing handler ignores customers that no open Sanlang user stores) targeting `BillingFunction` with `RetryPolicy.MaximumEventAgeInSeconds` 86400 and `DeadLetterConfig` to the DLQ. `BillingInvokePermission` (`AWS::Lambda::Permission`) lets `events.amazonaws.com` invoke the function only from this rule |
 | `BillingDlq` | SQS `<prefix>-sanlang-billing-dlq`: retention 14 days, no SSE. The queue policy allows `sqs:SendMessage` from `events.amazonaws.com` only for the Stripe rule and denies requests without TLS; output `SanlangBillingDlqUrl` |
 | `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, x86_64, 30 s, 256 MB, reserved concurrency 1, no event source; `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to the DLQ; output `SanlangBillingFunction` |
 | `BillingRole`, `BillingLogGroup` | The billing role (IAM table above) and `/aws/lambda/<prefix>-sanlang-billing` (30 days) |

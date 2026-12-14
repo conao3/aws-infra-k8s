@@ -153,7 +153,6 @@
    :ALLOWED_SOURCES (ref :AllowedSources)
    :ALLOWED_ORIGINS (ref :WebOrigin)
    :MAX_INPUT_CHARACTERS (ref :MaxInputCharacters)
-   :TRIAL_MONTHLY_CHARACTER_LIMIT (ref :TrialMonthlyCharacterLimit)
    :PRO_MONTHLY_CHARACTER_LIMIT (ref :ProMonthlyCharacterLimit)})
 
 (def routes
@@ -167,6 +166,8 @@
    [:BillingCheckoutOptions :BillingCheckoutResource "OPTIONS" :ApiFunction false]
    [:BillingPortalPost :BillingPortalResource "POST" :ApiFunction false]
    [:BillingPortalOptions :BillingPortalResource "OPTIONS" :ApiFunction false]
+   [:BillingSyncPost :BillingSyncResource "POST" :ApiFunction false]
+   [:BillingSyncOptions :BillingSyncResource "OPTIONS" :ApiFunction false]
    [:AuditEventsGet :AuditEventsResource "GET" :ApiFunction false]
    [:AuditEventsOptions :AuditEventsResource "OPTIONS" :ApiFunction false]
    [:OperatorUsersGet :OperatorUsersResource "GET" :ApiFunction false]
@@ -188,6 +189,7 @@
    [:BillingResource :V1Resource "billing"]
    [:BillingCheckoutResource :BillingResource "checkout"]
    [:BillingPortalResource :BillingResource "portal"]
+   [:BillingSyncResource :BillingResource "sync"]
    [:AuditEventsResource :V1Resource "audit-events"]
    [:OperatorResource :V1Resource "operator"]
    [:OperatorUsersResource :OperatorResource "users"]
@@ -298,8 +300,7 @@
                     :Properties {:Name (ref :StripeEventSourceName) :EventSourceName (ref :StripeEventSourceName)}}
    :StripeRule {:Type "AWS::Events::Rule"
                 :Properties {:Name (named "stripe") :EventBusName (ref :StripeEventBus)
-                             :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]
-                                            :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
+                             :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
                              :Targets [{:Id "BillingFunction" :Arn (get-att :BillingFunction :Arn)
                                         :RetryPolicy {:MaximumEventAgeInSeconds 86400}
                                         :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}}
@@ -339,7 +340,6 @@
         :AllowedSources {:Type "String" :Default "cloudflare" :AllowedValues ["cloudflare" "any"]}
         :TranslateMemorySize {:Type "Number" :Default 10240 :MinValue 128 :MaxValue 10240}
         :MaxInputCharacters {:Type "Number" :Default 10000 :MinValue 1}
-        :TrialMonthlyCharacterLimit {:Type "Number" :Default 100000 :MinValue 1}
         :ProMonthlyCharacterLimit {:Type "Number" :Default 2000000 :MinValue 1}}
        (when stripe?
          {:StripeEventSourceName {:Type "String" :Default "aws.partner/stripe.com/not-configured"}}))
@@ -478,6 +478,5 @@
                                     :AllowedSources (or (:allowed-sources param) "cloudflare")
                                     :TranslateMemorySize (or (:translate-memory-size param) (System/getenv "SANLANG_TRANSLATE_MEMORY_SIZE") "10240")
                                     :MaxInputCharacters (or (:max-input-characters param) "10000")
-                                    :TrialMonthlyCharacterLimit (or (:trial-monthly-character-limit param) "100000")
                                     :ProMonthlyCharacterLimit (or (:pro-monthly-character-limit param) "2000000")})
                       stripe (assoc :StripeEventSourceName (get-in stripe ["stripe-event-source" :value])))))))

@@ -46,11 +46,11 @@
       (let [env (get-in function [:Environment :Variables])]
         (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :USERS_TABLE
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
-                 :TRIAL_MONTHLY_CHARACTER_LIMIT :PRO_MONTHLY_CHARACTER_LIMIT}
+                 :PRO_MONTHLY_CHARACTER_LIMIT}
                (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL :AUDIT_TABLE :ERASURE_FUNCTION}
                             (keys env)))))
         (is (= {:Ref :UsersTable} (:USERS_TABLE env)))
-        (is (= {:Ref :TrialMonthlyCharacterLimit} (:TRIAL_MONTHLY_CHARACTER_LIMIT env)))
+        (is (not (contains? env :TRIAL_MONTHLY_CHARACTER_LIMIT)))
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangUserPoolClient"}} (:COGNITO_CLIENT_ID env)))))
     (is (= {:Ref :WebOrigin} (get-in translate [:Environment :Variables :ALLOWED_ORIGINS])))
@@ -66,7 +66,7 @@
     (is (= "cloudflare" (get-in template [:Parameters :AllowedSources :Default])))
     (is (= ["cloudflare" "any"] (get-in template [:Parameters :AllowedSources :AllowedValues])))
     (is (= 10000 (get-in template [:Parameters :MaxInputCharacters :Default])))
-    (is (= 100000 (get-in template [:Parameters :TrialMonthlyCharacterLimit :Default])))
+    (is (not (contains? (:Parameters template) :TrialMonthlyCharacterLimit)))
     (is (= 2000000 (get-in template [:Parameters :ProMonthlyCharacterLimit :Default])))
     (is (not (contains? (:Parameters template) :MonthlyCharacterLimit)))
     (is (= 30 (:RetentionInDays (properties template :TranslateLogGroup))))
@@ -193,8 +193,7 @@
            (properties template :StripeEventBus)))
     (is (= "aws.partner/stripe.com/not-configured" (get-in template [:Parameters :StripeEventSourceName :Default])))
     (is (= {"Fn::Sub" "${Prefix}-sanlang-stripe"} (:Name (properties template :StripeRule))))
-    (is (= {:source [{:prefix "aws.partner/stripe.com"}]
-            :detail {:data {:object {:metadata {:app ["sanlang"]}}}}}
+    (is (= {:source [{:prefix "aws.partner/stripe.com"}]}
            (:EventPattern (properties template :StripeRule))))
     (let [[allow deny] (get-in (properties template :BillingDlqPolicy) [:PolicyDocument :Statement])]
       (is (= {:Service "events.amazonaws.com"} (:Principal allow)))
@@ -230,7 +229,7 @@
         methods (of-type template "AWS::ApiGateway::Method")
         streaming (get-in methods [:TranslatePost :Properties :Integration])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 22 (count methods)))
+    (is (= 24 (count methods)))
     (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
     (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
     (is (= "STREAM" (:ResponseTransferMode streaming)))
@@ -245,7 +244,7 @@
         (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
         (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
         (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
-    (is (= 22 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (= 24 (count (of-type template "AWS::Lambda::Permission"))))
     (is (= #{["GET" "/v1/audit-events"] ["OPTIONS" "/v1/audit-events"]
              ["GET" "/v1/operator/users"] ["OPTIONS" "/v1/operator/users"]
              ["GET" "/v1/operator/user-usage"] ["OPTIONS" "/v1/operator/user-usage"]
@@ -267,6 +266,10 @@
            (:SourceArn (properties template :BillingCheckoutPostPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/billing/portal"}
            (:SourceArn (properties template :BillingPortalOptionsPermission))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/billing/sync"}
+           (:SourceArn (properties template :BillingSyncPostPermission))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/billing/sync"}
+           (:SourceArn (properties template :BillingSyncOptionsPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/GET/v1/me"}
            (:SourceArn (properties template :MeGetPermission))))
     (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :BillingResource} :PathPart "checkout"}
@@ -390,9 +393,8 @@
     (is (every? (set (second commands)) ["ImageTag=release-1" "ApiCodeBucket=artifacts"
                                          "ApiCodeKey=sanlang/release-1.zip" "CertificateArn=arn:example"
                                          "WebOrigin=https://dev-sanlang.sancode.dev" "AllowedSources=cloudflare"
-                                         "TranslateMemorySize=3008" "TrialMonthlyCharacterLimit=100000"
-                                         "ProMonthlyCharacterLimit=2000000"]))
-    (is (not-any? #(re-find #"^(StripeEventSourceName|MonthlyCharacterLimit)=" %) (second commands)))
+                                         "TranslateMemorySize=3008" "ProMonthlyCharacterLimit=2000000"]))
+    (is (not-any? #(re-find #"^(StripeEventSourceName|MonthlyCharacterLimit|TrialMonthlyCharacterLimit)=" %) (second commands)))
     (is (not (contains? (:Resources template) :BillingFunction)))
     (is (= 2 (count commands)))))
 
