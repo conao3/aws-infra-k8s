@@ -2,9 +2,7 @@
   "Optional Sanlang server inference. Repository and regional certificate precede the backend; never part of deploy all.
   Stripe billing (partner event bus → rule → billing Lambda, invoked asynchronously once per Stripe event with reserved
   concurrency 1; failures → DLQ) exists only when the SSM parameters /<prefix>/sanlang/stripe-* all exist.
-  The `erasure` Lambda (same zip, `erasure.handler`) erases a closed account's data; the `api` Lambda invokes it
-  asynchronously for an operator's erasure request, and a run that nears its deadline invokes it again
-  (failures → `erasure-dlq`). The audit table records operator actions; the users GSI `users` lists accounts.
+  The audit table records operator actions; the users GSI `users` lists accounts.
   No Lambda runs on a schedule."
   (:refer-clojure :exclude [ref])
   (:require
@@ -72,16 +70,12 @@
   "customers")
 
 (def users-index
-  "Sparse GSI of the users table: every record that is not erased carries `userIndex` = `U`, sorted by `createdAt`."
+  "Sparse GSI of the users table: every user record carries `userIndex` = `U`, sorted by `createdAt`."
   "users")
 
 (def audit-index
   "GSI of the audit table: every entry carries `auditIndex` = `A`, sorted by `entryId`."
   "all")
-
-;; The erasure function's ARN from its name, so that its own role can name it without a dependency cycle.
-(def erasure-function-arn
-  (sub "arn:${AWS::Partition}:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanlang-erasure"))
 
 (defn- allow-index [actions resource-id index]
   {:Effect "Allow" :Action actions
@@ -177,9 +171,7 @@
    [:OperatorSetUserSuspendedPost :OperatorSetUserSuspendedResource "POST" :ApiFunction false]
    [:OperatorSetUserSuspendedOptions :OperatorSetUserSuspendedResource "OPTIONS" :ApiFunction false]
    [:OperatorDeleteUserAccountPost :OperatorDeleteUserAccountResource "POST" :ApiFunction false]
-   [:OperatorDeleteUserAccountOptions :OperatorDeleteUserAccountResource "OPTIONS" :ApiFunction false]
-   [:OperatorEraseUserAccountPost :OperatorEraseUserAccountResource "POST" :ApiFunction false]
-   [:OperatorEraseUserAccountOptions :OperatorEraseUserAccountResource "OPTIONS" :ApiFunction false]])
+   [:OperatorDeleteUserAccountOptions :OperatorDeleteUserAccountResource "OPTIONS" :ApiFunction false]])
 
 (def path-resources
   [[:V1Resource nil "v1"]
@@ -195,8 +187,7 @@
    [:OperatorUsersResource :OperatorResource "users"]
    [:OperatorUserUsageResource :OperatorResource "user-usage"]
    [:OperatorSetUserSuspendedResource :OperatorResource "set-user-suspended"]
-   [:OperatorDeleteUserAccountResource :OperatorResource "delete-user-account"]
-   [:OperatorEraseUserAccountResource :OperatorResource "erase-user-account"]])
+   [:OperatorDeleteUserAccountResource :OperatorResource "delete-user-account"]])
 
 (defn resource-path [id]
   (let [[_ parent part] (first (filter #(= id (first %)) path-resources))]
@@ -252,35 +243,6 @@
 (defn- code-uri []
   {:Bucket (ref :ApiCodeBucket) :Key (ref :ApiCodeKey)
    :Version {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}})
-
-(defn- erasure-resources []
-  {:ErasureLogGroup (log-group "erasure")
-   :ErasureDlq {:Type "AWS::SQS::Queue"
-                :Properties {:QueueName (named "erasure-dlq") :MessageRetentionPeriod 1209600
-                             :SqsManagedSseEnabled false}}
-   :ErasureDlqPolicy {:Type "AWS::SQS::QueuePolicy"
-                      :Properties {:Queues [(ref :ErasureDlq)]
-                                   :PolicyDocument {:Version "2012-10-17"
-                                                    :Statement [(secure-transport-deny :ErasureDlq)]}}}
-   :ErasureRole (role :ErasureLogGroup
-                      [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsersTable)
-                       (allow ["dynamodb:Query" "dynamodb:DeleteItem"] :UsageTable)
-                       {:Effect "Allow" :Action "lambda:InvokeFunction" :Resource erasure-function-arn}
-                       (allow ["sqs:SendMessage"] :ErasureDlq)])
-   :ErasureFunction {:Type "AWS::Serverless::Function"
-                     :Properties {:FunctionName (named "erasure") :Runtime "nodejs24.x" :Handler "erasure.handler"
-                                  :Architectures ["x86_64"]
-                                  :CodeUri (code-uri)
-                                  :Role (get-att :ErasureRole :Arn) :MemorySize 256 :Timeout 120
-                                  :Environment {:Variables {:USERS_TABLE (ref :UsersTable)
-                                                            :USAGE_TABLE (ref :UsageTable)
-                                                            :ERASURE_FUNCTION (named "erasure")}}
-                                  ;; Lambda stops a chain of about 16 self-invocations and sends the next event to the
-                                  ;; DLQ, where the operator replays it; Terminate keeps that bound on a run-away chain.
-                                  :RecursiveLoop "Terminate"
-                                  :EventInvokeConfig {:MaximumRetryAttempts 2
-                                                      :DestinationConfig {:OnFailure {:Type "SQS"
-                                                                                      :Destination (get-att :ErasureDlq :Arn)}}}}}})
 
 (defn- billing-resources [versions]
   {:BillingLogGroup (dissoc (log-group "billing") :DeletionPolicy :UpdateReplacePolicy)
@@ -361,8 +323,7 @@
                                            (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
                                            (allow-index ["dynamodb:Query"] :UsersTable users-index)
                                            (allow ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
-                                           (allow-index ["dynamodb:Query"] :AuditTable audit-index)
-                                           {:Effect "Allow" :Action "lambda:InvokeFunction" :Resource erasure-function-arn}]
+                                           (allow-index ["dynamodb:Query"] :AuditTable audit-index)]
                                           (when stripe? (secret-statements :api))))
         :TranslateFunction {:Type "AWS::Lambda::Function"
                             :Properties {:FunctionName (named "translate") :PackageType "Image"
@@ -382,7 +343,6 @@
                                    :Environment {:Variables (merge (common-environment)
                                                                    {:PUBLIC_URL (ref :WebOrigin)
                                                                     :AUDIT_TABLE (ref :AuditTable)
-                                                                    :ERASURE_FUNCTION (ref :ErasureFunction)
                                                                     :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}
                                                                    (when stripe? (ssm-env ssm-versions :api)))}}}
         deployment {:Type "AWS::ApiGateway::Deployment"
@@ -399,7 +359,6 @@
         :ApiMapping {:Type "AWS::ApiGateway::BasePathMapping"
                      :Properties {:DomainName (ref :ApiDomain) :RestApiId (ref :RestApi) :Stage (ref :Stage)}}}
        (into {} (for [[id :as route] routes] [(keyword (str (name id) "Permission")) (invoke-permission route)]))
-       (erasure-resources)
        (when stripe? (billing-resources ssm-versions)))
       :Outputs
       (merge
@@ -410,9 +369,7 @@
          :SanlangUsersTable (ref :UsersTable)
          :SanlangAuditTable (ref :AuditTable)
          :SanlangTranslateFunction (ref :TranslateFunction)
-         :SanlangApiFunction (ref :ApiFunction)
-         :SanlangErasureFunction (ref :ErasureFunction)
-         :SanlangErasureDlqUrl (ref :ErasureDlq)})
+         :SanlangApiFunction (ref :ApiFunction)})
        (when stripe?
          {:SanlangBillingFunction {:Value (ref :BillingFunction)}
           :SanlangBillingDlqUrl {:Value (ref :BillingDlq)}}))})))
