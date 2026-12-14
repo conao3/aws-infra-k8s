@@ -1,9 +1,7 @@
 (ns conao3.aws-infra-k8s.sanrecap
-  "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API) + WAF の入口。認証は共有の Cognito
-  ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda、
-  重い処理を SNS → SQS → コンシューマの Lambda で非同期に処理し、結果を DynamoDB (TTL) に置く。
-  字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の users 表。
-  アカウントの消去は erasure Lambda (API と運営の erase-account コマンドが非同期で起動する。期限が近い実行は自分を起動し直す。失敗は erasure-dlq)。
+  "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API、レスポンスストリーミング) + WAF の入口。認証は共有の Cognito
+  ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda がセッション開始・ターン・振り返りを同期で処理する。
+  字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の accounts 表。
   監査の記録は DynamoDB の audit 表。スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
   コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の dist-entries)。"
@@ -17,16 +15,10 @@
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
-;; API Gateway の統合タイムアウトは 29 秒。API の Lambda はそれ以下にする
-(def api-timeout-sec 29)
-;; コンシューマは LLM を 2 回以上呼ぶ
-(def worker-timeout-sec 120)
-(def erasure-timeout-sec 120)
-(def erasure-memory-mb 256)
-;; 消去の非同期実行の再試行の回数
-(def erasure-max-retries 2)
+;; API Gateway のレスポンスストリーミングで 29 秒超の LLM 呼び出しを同期応答する。Cloudflare の読み取り上限 (100 秒) 未満に収める
+(def api-timeout-sec 90)
 ;; Lambda のバンドルに要るファイル (deploy が確かめる)
-(def dist-entries ["index.mjs" "worker.mjs" "billing.mjs" "erasure.mjs"])
+(def dist-entries ["index.mjs" "billing.mjs"])
 (def stage-name "prod")
 ;; 面接の読み上げ (POST /v1/speech) に使う AI Gateway の音声モデル。SANRECAP_SPEECH_MODEL / SANRECAP_SPEECH_VOICE で上書きできる
 (def default-speech-model "microsoft/mai-voice-2.1-flash")
@@ -34,8 +26,8 @@
 ;; deploy では SANRECAP_TURN_MODEL / SANRECAP_SESSION_MODEL / SANRECAP_DEBRIEF_MODEL で指定する
 (def role-models
   [[:TurnModel "TURN_MODEL" "面接のターン (POST /v1/turns、API)"]
-   [:SessionModel "SESSION_MODEL" "論点の抽出と最初の質問 (sessions のジョブ、ワーカー)"]
-   [:DebriefModel "DEBRIEF_MODEL" "振り返り (debrief のジョブ、ワーカー)"]])
+   [:SessionModel "SESSION_MODEL" "論点の抽出と最初の質問 (POST /v1/sessions、API)"]
+   [:DebriefModel "DEBRIEF_MODEL" "振り返り (POST /v1/debrief、API)"]])
 
 (defn- role-model-condition [param] (keyword (str "Has" (name param))))
 
@@ -83,11 +75,11 @@
 ;; --- アカウント ---
 
 ;; Stripe の顧客と利用者の索引 (GSI、疎な索引)。顧客を持つアカウントごとの `customer#<顧客 ID>` の項目が hasCustomer = "yes"、
-;; 開いているか閉じた利用者の記録 (`user#<userId>`) が hasCustomer = "user" を持つ (消去した記録は持たない)。
+;; 開いているか閉じた利用者の記録 (`user#<userId>`) が hasCustomer = "user" を持つ。
 ;; 全顧客の同期 (billing の `sync-all-users` と `vp run sync-all-users`) と運営の利用者一覧が Scan でなく Query で読む。環境変数 CUSTOMER_INDEX で渡す
 (def customer-index "customers")
 
-;; アカウント (Cognito の sub がキー)。属性は email・userId (ジョブ・利用量のキー)・admin・version・Stripe の契約。
+;; アカウント (Cognito の sub がキー)。属性は email・userId (利用量のキー)・admin・version・Stripe の契約。
 ;; 無料体験のカードの登録 (trial#<sha256>) と Stripe の顧客からアカウントへの参照 (customer#<顧客 ID>) も同じ表に置く。環境変数 USERS_TABLE で渡す
 (defn resource-accounts-table []
   {:Type "AWS::DynamoDB::Table"
@@ -110,7 +102,7 @@
 
 (defn- customer-index-arn [] (sub (str "${AccountsTable.Arn}/index/" customer-index)))
 
-;; 利用量。キーは (userId, sk)。sk は `videos#<期間>` (動画の本数) と `session#<ジョブ ID>` (面接ごとのターン数)。
+;; 利用量。キーは (userId, sk)。sk は `videos#<期間>` (動画の本数) と `session#<セッション ID>` (面接ごとのターン数)。
 ;; 面接の項目だけ expiresAt (epoch 秒) で TTL 削除する。本文は持たない
 (defn resource-usage-table []
   {:Type "AWS::DynamoDB::Table"
@@ -172,7 +164,7 @@
 
 (defn- clips-index-arn [] (sub (str "${ClipsTable.Arn}/index/" clips-index)))
 
-;; --- 字幕の置き場 (署名付き POST で直接置かせ、API とワーカーが読んで消す) ---
+;; --- 字幕の置き場 (API が S3 に置き、セッション開始で読んで消す) ---
 
 (defn resource-uploads-bucket []
   {:Type "AWS::S3::Bucket"
@@ -211,61 +203,6 @@
                   (sub "${UploadsBucket.Arn}/*")]
        :Condition {:Bool {"aws:SecureTransport" "false"}}}]}}})
 
-;; --- ジョブ (SNS → コンシューマの Lambda → DynamoDB) ---
-
-(defn resource-jobs-table []
-  {:Type "AWS::DynamoDB::Table"
-   :Properties
-   {:TableName (prefix-name "jobs")
-    :BillingMode "PAY_PER_REQUEST"
-    ;; 主キーに userId を含め、他のユーザーのジョブを引けない形にする
-    :AttributeDefinitions [{:AttributeName "userId" :AttributeType "S"}
-                           {:AttributeName "jobId" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "userId" :KeyType "HASH"}
-                {:AttributeName "jobId" :KeyType "RANGE"}]
-    :TimeToLiveSpecification {:AttributeName "expiresAt" :Enabled true}}})
-
-(defn resource-jobs-topic []
-  {:Type "AWS::SNS::Topic"
-   :Properties {:TopicName (prefix-name "jobs")}})
-
-(defn resource-jobs-dlq []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "jobs-dlq")
-    :MessageRetentionPeriod 1209600
-    :SqsManagedSseEnabled false}})
-
-(defn resource-jobs-dlq-policy []
-  {:Type "AWS::SQS::QueuePolicy"
-   :Properties
-   {:Queues [{:Ref :JobsDlq}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement [(secure-transport-deny (get-att :JobsDlq :Arn))]}}})
-
-;; --- アカウントの消去 (非同期の起動だけ。失敗は DLQ) ---
-
-(defn resource-erasure-dlq []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "erasure-dlq")
-    :MessageRetentionPeriod 1209600
-    :SqsManagedSseEnabled false}})
-
-(defn resource-erasure-dlq-policy []
-  {:Type "AWS::SQS::QueuePolicy"
-   :Properties
-   {:Queues [{:Ref :ErasureDlq}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement [(secure-transport-deny (get-att :ErasureDlq :Arn))]}}})
-
-;; 名前から組み立てた関数の名前と ARN (ロールと自分の環境変数が関数を参照すると循環する)
-(def erasure-function-name (prefix-name "erasure"))
-(def erasure-function-arn
-  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanrecap-erasure"))
-
 ;; --- IAM (最小権限。ロググループは自分のものだけ) ---
 
 (defn- lambda-role [log-group statements]
@@ -300,7 +237,7 @@
 ;; コールドスタートで値を読む。[名前 環境変数 渡す関数]
 
 (def secret-parameters
-  [["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api :worker}]
+  [["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api}]
    ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]])
 
 (defn- active-secret-parameters [stripe?]
@@ -318,60 +255,31 @@
   (lambda-role
    :ApiLogGroup
    (concat
-    [;; Query と DeleteItem はアカウントの削除 (利用者のジョブを全部消す)
+    [;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem は利用量の書き込みで
+     ;; アカウントが残っていることの確認 (TransactWriteItems)
      {:Effect "Allow"
-      :Action ["dynamodb:PutItem" "dynamodb:GetItem" "dynamodb:DeleteItem" "dynamodb:Query"]
-      :Resource (get-att :JobsTable :Arn)}
-     ;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem はジョブと利用量の書き込みで
-     ;; アカウントが残っていることの確認 (TransactWriteItems)、DeleteItem はアカウントの削除
-     {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:ConditionCheckItem"]
       :Resource (get-att :AccountsTable :Arn)}
      ;; 運営の利用者一覧が索引の利用者の区画 (hasCustomer = "user") を Query で読む (Scan はしない)
      {:Effect "Allow"
       :Action ["dynamodb:Query"]
       :Resource (customer-index-arn)}
-     ;; Query と DeleteItem はアカウントの削除 (利用者の利用量を全部消す)
      {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:Query" "dynamodb:DeleteItem"]
+      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
       :Resource (get-att :UsageTable :Arn)}
      ;; クリップの一覧は索引 (coll = "clip") を Query で読む (どの表も Scan しない)
      {:Effect "Allow"
       :Action ["dynamodb:Query"]
       :Resource (clips-index-arn)}
-     {:Effect "Allow"
-      :Action "sns:Publish"
-      :Resource {:Ref :JobsTopic}}
      ;; 監査の記録の書き込みと、利用者ごと (表) と全体 (GSI all) の読み出し
      {:Effect "Allow"
       :Action ["dynamodb:PutItem" "dynamodb:Query"]
       :Resource [(get-att :AuditTable :Arn) (sub "${AuditTable.Arn}/index/*")]}
-     ;; 運営の消去とアプリ内の削除で erasure を非同期で起動する
-     {:Effect "Allow"
-      :Action "lambda:InvokeFunction"
-      :Resource erasure-function-arn}
-     ;; PutObject は署名付き POST の署名者として要る
      {:Effect "Allow"
       :Action ["s3:PutObject" "s3:GetObject" "s3:DeleteObject"]
       :Resource (uploads-objects-arn)}
      (uploads-list-statement)]
-   (secret-statements :api stripe?))))
-
-(defn resource-worker-function-role []
-  (lambda-role
-   :WorkerLogGroup
-   (concat
-    [{:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
-      :Resource (get-att :JobsTable :Arn)}
-     {:Effect "Allow"
-      :Action "sqs:SendMessage"
-      :Resource (get-att :JobsDlq :Arn)}
-     {:Effect "Allow"
-      :Action ["s3:GetObject" "s3:DeleteObject"]
-      :Resource (uploads-objects-arn)}
-     (uploads-list-statement)]
-   (secret-statements :worker false))))
+    (secret-statements :api stripe?))))
 
 ;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → ルール → billing Lambda → users 表) ---
 ;; ルールが billing をイベントごとに非同期で起動する (同時実行 1、失敗は 2 回再試行して billing-dlq)。スケジュールで起動する Lambda は無い。
@@ -482,61 +390,6 @@
     {:MaximumRetryAttempts 2
      :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :StripeDlq :Arn)}}}}})
 
-(defn resource-erasure-function-role []
-  (lambda-role
-   :ErasureLogGroup
-   [;; アカウントの読み出しと、消去の状態の書き換え
-    {:Effect "Allow"
-     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
-     :Resource (get-att :AccountsTable :Arn)}
-    ;; 利用者の利用量とジョブを Query して 1 件ずつ DeleteItem で消す
-    {:Effect "Allow"
-     :Action ["dynamodb:Query" "dynamodb:DeleteItem"]
-     :Resource (get-att :UsageTable :Arn)}
-    {:Effect "Allow"
-     :Action ["dynamodb:Query" "dynamodb:DeleteItem"]
-     :Resource (get-att :JobsTable :Arn)}
-    (uploads-list-statement)
-    {:Effect "Allow"
-     :Action "s3:DeleteObject"
-     :Resource (uploads-objects-arn)}
-    ;; 期限が近い実行は自分を起動し直す
-    {:Effect "Allow"
-     :Action "lambda:InvokeFunction"
-     :Resource erasure-function-arn}
-    {:Effect "Allow"
-     :Action ["sqs:SendMessage"]
-     :Resource (get-att :ErasureDlq :Arn)}]))
-
-(defn resource-erasure-function [code-uri]
-  {:Type "AWS::Serverless::Function"
-   :DependsOn ["ErasureLogGroup"]
-   :Properties
-   {:FunctionName erasure-function-name
-    :LoggingConfig {:LogFormat "JSON"}
-    :Runtime "nodejs24.x"
-    :Architectures ["x86_64"]
-    :Handler "erasure.handler"
-    :CodeUri code-uri
-    :Timeout erasure-timeout-sec
-    :MemorySize erasure-memory-mb
-    :Role (get-att :ErasureFunctionRole :Arn)
-    :Environment
-    {:Variables
-     {:USERS_TABLE {:Ref :AccountsTable}
-      :CUSTOMER_INDEX customer-index
-      :USAGE_TABLE {:Ref :UsageTable}
-      :JOBS_TABLE {:Ref :JobsTable}
-      :UPLOADS_BUCKET {:Ref :UploadsBucket}
-      :AUDIT_TABLE {:Ref :AuditTable}
-      :ERASURE_FUNCTION erasure-function-name}}
-    ;; Lambda は約 16 回続いた自己起動の連鎖を止めて次のイベントを DLQ に送る (運営が再実行する)。
-    ;; Terminate で暴走した連鎖に上限を置く
-    :RecursiveLoop "Terminate"
-    :EventInvokeConfig
-    {:MaximumRetryAttempts erasure-max-retries
-     :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :ErasureDlq :Arn)}}}}})
-
 ;; --- Lambda ---
 
 (defn- stripe-api-env
@@ -547,6 +400,15 @@
    :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")
    ;; 契約の管理画面の設定 (Stripe のアカウントは sanplan と共用なので、sanrecap 用の設定を明示する)
    :STRIPE_PORTAL_CONFIG (stripe-ref "stripe-portal-config")})
+
+(defn- streaming-api-event [path method auth]
+  {:Type "Api"
+   :Properties (cond-> {:RestApiId {:Ref :Api}
+                        :Path path
+                        :Method method
+                        :ResponseTransferMode "RESPONSE_STREAM"
+                        :TimeoutInMillis (* api-timeout-sec 1000)}
+                 auth (assoc :Auth auth))})
 
 (defn resource-api-function [code-uri stripe?]
   {:Type "AWS::Serverless::Function"
@@ -566,80 +428,34 @@
     {:Variables
      (merge
       {:AI_GATEWAY_MODEL {:Ref :AiGatewayModel}
-      :SPEECH_MODEL {"Fn::If" ["HasSpeechModel" {:Ref :SpeechModel} {:Ref "AWS::NoValue"}]}
-      :SPEECH_VOICE {"Fn::If" ["HasSpeechVoice" {:Ref :SpeechVoice} {:Ref "AWS::NoValue"}]}
-      :ALLOWED_ORIGINS (str/join "," (c.sanrecap-extension/origins))
-      ;; アカウントページ (GET /account)。ログインの戻り先と課金の戻り先を兼ねる
-      :ACCOUNT_URL {"Fn::If" ["UseApiDomain" {"Fn::Sub" "https://${ApiDomainName}/account"} {:Ref "AWS::NoValue"}]}
-      :AUTH_DOMAIN (import-value "UserPoolDomain")
-      ;; ID トークンの aud がこのクライアントのものか、API で確かめる
-      :COGNITO_CLIENT_ID (import-value "SanrecapUserPoolClient")
-      :USERS_TABLE {:Ref :AccountsTable}
-      :CUSTOMER_INDEX customer-index
-      :USAGE_TABLE {:Ref :UsageTable}
-      :CLIPS_TABLE {:Ref :ClipsTable}
-      :CLIPS_INDEX clips-index
-      :JOBS_TABLE {:Ref :JobsTable}
-      :JOBS_TOPIC_ARN {:Ref :JobsTopic}
-      :UPLOADS_BUCKET {:Ref :UploadsBucket}
-      :AUDIT_TABLE {:Ref :AuditTable}
-      :ERASURE_FUNCTION {:Ref :ErasureFunction}}
-      (role-model-env :TurnModel)
+       :SPEECH_MODEL {"Fn::If" ["HasSpeechModel" {:Ref :SpeechModel} {:Ref "AWS::NoValue"}]}
+       :SPEECH_VOICE {"Fn::If" ["HasSpeechVoice" {:Ref :SpeechVoice} {:Ref "AWS::NoValue"}]}
+       :ALLOWED_ORIGINS (str/join "," (c.sanrecap-extension/origins))
+       ;; アカウントページ (GET /account)。ログインの戻り先と課金の戻り先を兼ねる
+       :ACCOUNT_URL {"Fn::If" ["UseApiDomain" {"Fn::Sub" "https://${ApiDomainName}/account"} {:Ref "AWS::NoValue"}]}
+       :AUTH_DOMAIN (import-value "UserPoolDomain")
+       ;; ID トークンの aud がこのクライアントのものか、API で確かめる
+       :COGNITO_CLIENT_ID (import-value "SanrecapUserPoolClient")
+       :USERS_TABLE {:Ref :AccountsTable}
+       :CUSTOMER_INDEX customer-index
+       :USAGE_TABLE {:Ref :UsageTable}
+       :CLIPS_TABLE {:Ref :ClipsTable}
+       :CLIPS_INDEX clips-index
+       :UPLOADS_BUCKET {:Ref :UploadsBucket}
+       :AUDIT_TABLE {:Ref :AuditTable}}
+      (role-model-env :TurnModel :SessionModel :DebriefModel)
       (secret-env :api stripe?)
       (when stripe? (stripe-api-env)))}
     :Events
     {;; /healthz と /account (アカウントページの HTML) と /operator/users (運営の利用者一覧の HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。
      ;; それ以外のパス (/v1/... の JSON) は /{proxy+} の既定のオーソライザー (Cognito) で守る
-     :Health {:Type "Api"
-              :Properties {:RestApiId {:Ref :Api} :Path "/healthz" :Method "GET"
-                           :Auth {:Authorizer "NONE"}}}
-     :Account {:Type "Api"
-               :Properties {:RestApiId {:Ref :Api} :Path "/account" :Method "GET"
-                            :Auth {:Authorizer "NONE"}}}
-     :OperatorUsers {:Type "Api"
-                     :Properties {:RestApiId {:Ref :Api} :Path "/operator/users" :Method "GET"
-                                  :Auth {:Authorizer "NONE"}}}
-     :Root {:Type "Api"
-            :Properties {:RestApiId {:Ref :Api} :Path "/" :Method "GET"
-                         :Auth {:Authorizer "NONE"}}}
+     :Health (streaming-api-event "/healthz" "GET" {:Authorizer "NONE"})
+     :Account (streaming-api-event "/account" "GET" {:Authorizer "NONE"})
+     :OperatorUsers (streaming-api-event "/operator/users" "GET" {:Authorizer "NONE"})
+     :Root (streaming-api-event "/" "GET" {:Authorizer "NONE"})
      ;; CORS のプリフライトはトークンを持たないので、認証なしで Hono (cors) に通す
-     :Preflight {:Type "Api"
-                 :Properties {:RestApiId {:Ref :Api} :Path "/{proxy+}" :Method "OPTIONS"
-                              :Auth {:Authorizer "NONE"}}}
-     :Proxy {:Type "Api"
-             :Properties {:RestApiId {:Ref :Api} :Path "/{proxy+}" :Method "ANY"}}}}})
-
-(defn resource-worker-function [code-uri]
-  {:Type "AWS::Serverless::Function"
-   :DependsOn ["WorkerLogGroup"]
-   :Properties
-   {:FunctionName (prefix-name "worker")
-    ;; 1 行 1 JSON のログ (アプリの構造化ログを Logs Insights で event ごとに集計できる)
-    :LoggingConfig {:LogFormat "JSON"}
-    :Runtime "nodejs24.x"
-    :Architectures ["x86_64"]
-    :Handler "worker.handler"
-    :CodeUri code-uri
-    :Timeout worker-timeout-sec
-    :MemorySize 512
-    ;; LLM への同時リクエストの上限
-    :ReservedConcurrentExecutions 5
-    :EventInvokeConfig
-    {:MaximumRetryAttempts 2
-     :MaximumEventAgeInSeconds 3600
-     :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :JobsDlq :Arn)}}}
-    :Role (get-att :WorkerFunctionRole :Arn)
-    :Environment
-    {:Variables
-     (merge
-      {:AI_GATEWAY_MODEL {:Ref :AiGatewayModel}
-       :JOBS_TABLE {:Ref :JobsTable}
-       :UPLOADS_BUCKET {:Ref :UploadsBucket}}
-      (secret-env :worker false)
-      (role-model-env :SessionModel :DebriefModel))}
-    :Events
-    {:JobsNotification {:Type "SNS"
-                        :Properties {:Topic {:Ref :JobsTopic}}}}}})
+     :Preflight (streaming-api-event "/{proxy+}" "OPTIONS" {:Authorizer "NONE"})
+     :Proxy (streaming-api-event "/{proxy+}" "ANY" nil)}}})
 
 ;; --- API Gateway (REST API) ---
 
@@ -815,41 +631,27 @@
     :Resources
     (merge
      {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-api"))
-     :WorkerLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-worker"))
-     :ApiAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanrecap-api-access"))
+      :ApiAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanrecap-api-access"))
 
-     :AccountsTable (resource-accounts-table)
-     :UsageTable (resource-usage-table)
-     :ClipsTable (resource-clips-table)
-     :AuditTable (resource-audit-table)
-     :UploadsBucket (resource-uploads-bucket)
-     :UploadsBucketPolicy (resource-uploads-bucket-policy)
+      :AccountsTable (resource-accounts-table)
+      :UsageTable (resource-usage-table)
+      :ClipsTable (resource-clips-table)
+      :AuditTable (resource-audit-table)
+      :UploadsBucket (resource-uploads-bucket)
+      :UploadsBucketPolicy (resource-uploads-bucket-policy)
 
-     :JobsTable (resource-jobs-table)
-     :JobsTopic (resource-jobs-topic)
-     :JobsDlq (resource-jobs-dlq)
-     :JobsDlqPolicy (resource-jobs-dlq-policy)
+      :ApiFunctionRole (resource-api-function-role (:stripe? param))
+      :ApiFunction (resource-api-function (:code-uri param) (:stripe? param))
 
-     :ApiFunctionRole (resource-api-function-role (:stripe? param))
-     :WorkerFunctionRole (resource-worker-function-role)
-     :ApiFunction (resource-api-function (:code-uri param) (:stripe? param))
-     :WorkerFunction (resource-worker-function (:code-uri param))
+      :ApiGatewayAccountRole (resource-api-gateway-account-role)
+      :ApiGatewayAccount (resource-api-gateway-account)
+      :Api (resource-api (:cloudflare-only? param))
 
-     :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-erasure"))
-     :ErasureDlq (resource-erasure-dlq)
-     :ErasureDlqPolicy (resource-erasure-dlq-policy)
-     :ErasureFunctionRole (resource-erasure-function-role)
-     :ErasureFunction (resource-erasure-function (:code-uri param))
+      :ApiDomain (resource-api-domain-name)
+      :ApiBasePathMapping (resource-api-base-path-mapping)
 
-     :ApiGatewayAccountRole (resource-api-gateway-account-role)
-     :ApiGatewayAccount (resource-api-gateway-account)
-     :Api (resource-api (:cloudflare-only? param))
-
-     :ApiDomain (resource-api-domain-name)
-     :ApiBasePathMapping (resource-api-base-path-mapping)
-
-     :WebAcl (resource-web-acl)
-     :WebAclAssociation (resource-web-acl-association)}
+      :WebAcl (resource-web-acl)
+      :WebAclAssociation (resource-web-acl-association)}
     ;; Stripe の設定 (SSM) が揃っているときだけ、契約イベントの経路を作る
     (when (:stripe? param)
       {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-billing"))
@@ -864,18 +666,13 @@
     :Outputs
     (merge
      (a.cfn/list-outputs
-     {:SanrecapApiUrl (sub (str "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Api.Stage}"))
-      :SanrecapApiFunction {:Ref :ApiFunction}
-      :SanrecapWorkerFunction {:Ref :WorkerFunction}
-      :SanrecapAccountsTable {:Ref :AccountsTable}
-      :SanrecapUsageTable {:Ref :UsageTable}
-      :SanrecapClipsTable {:Ref :ClipsTable}
-      :SanrecapAuditTable {:Ref :AuditTable}
-      :SanrecapErasureFunction {:Ref :ErasureFunction}
-      :SanrecapErasureDlqUrl {:Ref :ErasureDlq}
-      :SanrecapUploadsBucket {:Ref :UploadsBucket}
-      :SanrecapJobsTable {:Ref :JobsTable}
-      :SanrecapJobsDlqUrl {:Ref :JobsDlq}})
+      {:SanrecapApiUrl (sub (str "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Api.Stage}"))
+       :SanrecapApiFunction {:Ref :ApiFunction}
+       :SanrecapAccountsTable {:Ref :AccountsTable}
+       :SanrecapUsageTable {:Ref :UsageTable}
+       :SanrecapClipsTable {:Ref :ClipsTable}
+       :SanrecapAuditTable {:Ref :AuditTable}
+       :SanrecapUploadsBucket {:Ref :UploadsBucket}})
      ;; Stripe の契約イベントの DLQ (stripe? のときだけ)
      (when (:stripe? param)
        {:SanrecapBillingDlqUrl {:Value {:Ref :StripeDlq}}
