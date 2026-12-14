@@ -25,7 +25,7 @@
 ;; Plan の retentionDays の最大 (infra/plans.json)
 (def record-retention-days 90)
 ;; records バケットの staging/ (control plane が確認する前のアップロード) を消すまでの日数。
-;; staging/ の後始末は関数でなくこの規則が行う (削除権限は退会の処理を担う worker だけが持つ)
+;; staging/ の後始末は関数でなくこの規則が行う
 (def staging-prefix "staging/")
 (def staging-retention-days 1)
 ;; 非現行バージョンを消すまでの日数。どちらのバケットもバージョニングは無効なので、有効にしたときに古い版が溜まり続けないための備え
