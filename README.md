@@ -231,9 +231,9 @@ bin/k8s-local down
 | `github-oidc-provider` | GitHub Actions OIDC provider only, for the per-product roles (optional, one per account) |
 | `sanplan-resources` | Sanplan CodeBuild + Step Functions (optional) |
 | `cli-proxy-api-resources` | CLIProxyAPI CodeBuild + Step Functions (optional) |
-| `sanrecap` | sanrecap backend: API Gateway + Lambda + SNS/SQS + DynamoDB + S3, optional AWS WAF (off by default, ~$7/month) (optional, needs `cognito`, not in `all`) |
+| `sanrecap` | sanrecap backend: API Gateway REST streaming + Lambda + DynamoDB + S3 + Stripe events through an EventBridge rule invoking a billing Lambda with a DLQ, optional AWS WAF (off by default, ~$7/month) (optional, needs `cognito`, not in `all`) |
 | `sanchoris` | sanchoris: HTTP API + Lambda + DynamoDB + S3 (SSE-S3) + SQS FIFO + EventBridge Scheduler + ECS Fargate for Workspaces (optional, needs `cognito`, not in `all`) |
-| `sanimmerse` | sanimmerse: HTTP API + Lambda (web app and API) + DynamoDB + S3 downloads, Stripe events through an EventBridge rule invoking a billing Lambda when the SSM settings exist, and an erasure Lambda that the API invokes asynchronously (optional, needs `cognito`, not in `all`) |
+| `sanimmerse` | sanimmerse: HTTP API + Lambda (web app and API) + DynamoDB + S3 downloads, Stripe events through an EventBridge rule invoking a billing Lambda with a DLQ when the SSM settings exist (optional, needs `cognito`, not in `all`) |
 | `sanimmerse-agent-upload` | IAM role the sanimmerse `Deploy agent executables` workflow assumes to put the agent executables in the downloads bucket (optional, needs `github-oidc-provider` and `sanimmerse`, not in `all`) |
 | `sanpitch` | sanpitch: HTTP API + JVM Clojure Lambda + DynamoDB + S3 assets, Stripe events through an EventBridge rule invoking a billing Lambda when the SSM settings exist; separate `sanpitch-certificate` stack, needs `cognito`, not in `all`. See [021-sanpitch.md](docs/021-sanpitch.md). |
 | `sanlang` | Optional Sanlang server inference: regional REST streaming API, x86_64 container/zip Lambdas and DynamoDB usage and users, Stripe events through an EventBridge rule invoking a billing Lambda when the SSM settings exist; separate `sanlang-repository` and `sanlang-certificate` stacks, needs `cognito`, not in `all`. See [017-sanlang.md](docs/017-sanlang.md). |

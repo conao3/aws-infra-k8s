@@ -47,9 +47,9 @@ This deploys:
 - `sanplan-resources` - Sanplan CodeBuild and Step Functions
 - `cli-proxy-api-resources` - CLIProxyAPI CodeBuild and Step Functions
 - `certificate` - ACM certificate (us-east-1) for the Cognito custom domain; `sanrecap-certificate` - ACM certificate (ap-northeast-1) for the sanrecap API custom domain. Both are DNS-validated: add the validation CNAME in Cloudflare (DNS only) while the stack is creating
-- `sanrecap` - sanrecap backend (API Gateway + Lambda + SNS/SQS + DynamoDB + S3; AWS WAF only with `SANRECAP_ENABLE_WAF=true`). Requires `cognito` first; not included in `deploy all`. See [013-sanrecap.md](013-sanrecap.md)
+- `sanrecap` - sanrecap backend (API Gateway REST streaming + Lambda + DynamoDB + S3 + Stripe events through EventBridge to a billing Lambda with a DLQ; AWS WAF only with `SANRECAP_ENABLE_WAF=true`). Requires `cognito` first; not included in `deploy all`. See [013-sanrecap.md](013-sanrecap.md)
 - `sanfreceipt-repository`, `sanfreceipt-certificate`, `sanfreceipt` - sanfreceipt backend (ECR, ACM, API Gateway HTTP API + container image Lambda + DynamoDB + Stripe events through EventBridge to a billing Lambda with a DLQ). Requires `cognito` first; not included in `deploy all`. See [015-sanfreceipt.md](015-sanfreceipt.md)
-- `sanimmerse-certificate`, `sanimmerse` - sanimmerse cloud (ACM, API Gateway HTTP API + Lambda + DynamoDB + S3 downloads + an erasure Lambda with its DLQ + Stripe events through EventBridge and SQS when the SSM settings exist). Requires `cognito` first; not included in `deploy all`. See [016-sanimmerse.md](016-sanimmerse.md)
+- `sanimmerse-certificate`, `sanimmerse` - sanimmerse cloud (ACM, API Gateway HTTP API + Lambda + DynamoDB + S3 downloads + Stripe events through EventBridge to a billing Lambda with a DLQ when the SSM settings exist). Requires `cognito` first; not included in `deploy all`. See [016-sanimmerse.md](016-sanimmerse.md)
 - `ssh-tunnel` - SSH tunnel instance (not included in `deploy all`)
 - `ami-builder` - Custom NixOS AMI builder: CodeBuild + Lambda (VM Import) + Step Functions; needs `s3` and `vm-import` (not included in `deploy all`). See [004-nixos-ami.md](004-nixos-ami.md)
 
