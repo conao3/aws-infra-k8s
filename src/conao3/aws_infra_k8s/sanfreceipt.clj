@@ -7,7 +7,8 @@
   データは単一の DynamoDB 表 (PITR、TTL。暗号化は DynamoDB 既定の保存時暗号化だけで、KMS の鍵を持たない)。
   設定と秘密は SSM パラメータ (String) `/<prefix>/sanfreceipt/*` をバージョン付きの動的参照で Lambda の環境変数に渡す。
   監視は運用者の毎日の確認 (DLQ の深さ、Lambda の Errors・Throttles、HTTP API の 5xx、エラーのログ) で行う。k8s には載せない。
-  イメージの置き場の ECR は別スタック (`deploy sanfreceipt-repository`)。Lambda を作る前にイメージが要るため。"
+  イメージの置き場の ECR は別スタック (`deploy sanfreceipt-repository`)。Lambda を作る前にイメージが要るため。
+  ログインは共有の Cognito ユーザープール (`deploy cognito`、アプリクライアント `SanfreceiptUserPoolClient`) で、freee は別の OAuth 連携。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -79,6 +80,10 @@
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
 (defn- prefix-name [suffix] (sub (str "${Prefix}-sanfreceipt-" suffix)))
+
+;; 共有の Cognito ユーザープール (`cognito` スタック) のエクスポート。sanfreceipt を消してから cognito を消す
+(defn- import-value [export-suffix]
+  {"Fn::ImportValue" (sub (str "${Prefix}-" export-suffix))})
 
 (defn- ssm-ref
   "SSM パラメータの動的参照。versions にバージョンがあれば固定する (値を変えるとテンプレートが変わり、次の deploy で Lambda に届く)。"
@@ -339,6 +344,10 @@
        :SANFRECEIPT_ERASURE_FUNCTION {:Ref :ErasureFunction}
        ;; カスタムドメインがあるとき、Cloudflare の IP 範囲の外からの要求をアプリが 403 で拒む
        :SANFRECEIPT_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}
+       ;; Sancode アカウント (共有の Cognito、Google でサインイン) でログインする。freee は別の OAuth 連携
+       :COGNITO_USER_POOL_ID (import-value "UserPool")
+       :COGNITO_CLIENT_ID (import-value "SanfreceiptUserPoolClient")
+       :AUTH_DOMAIN (import-value "UserPoolDomain")
        :FREEE_ACCOUNTS_BASE freee-accounts-base
        :FREEE_API_BASE freee-api-base
        :NTA_API_BASE nta-api-base

@@ -300,6 +300,40 @@
     :AccessTokenValidity 60
     :RefreshTokenValidity 30}})
 
+(defn- sanfreceipt-urls
+  "Sanfreceipt web origins (prd sanfreceipt.sancode.dev, non-prd <env>-sanfreceipt.sancode.dev plus localhost dev servers) with path appended."
+  [path]
+  {"Fn::If" ["IsPrd"
+             [(str "https://sanfreceipt.sancode.dev" path)]
+             [{"Fn::Sub" (str "https://${Env}-sanfreceipt.sancode.dev" path)}
+              (str "http://localhost:5173" path)
+              (str "http://localhost:5183" path)
+              (str "http://localhost:8787" path)
+              (str "http://localhost:8797" path)]]})
+
+(defn resource-user-pool-client-sanfreceipt
+  "sanfreceipt web client (Authorization Code + PKCE, Google IdP only). freee stays a separate OAuth connection in the app."
+  []
+  {:Type "AWS::Cognito::UserPoolClient"
+   :DependsOn ["UserPoolIdentityProviderGoogle"]
+   :Properties
+   {:ClientName (a.cfn/prefix "user-pool-client-sanfreceipt")
+    :UserPoolId {:Ref :UserPool}
+    :GenerateSecret false
+    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :PreventUserExistenceErrors "ENABLED"
+    :EnableTokenRevocation true
+    :CallbackURLs (sanfreceipt-urls "/auth/callback")
+    :LogoutURLs (sanfreceipt-urls "/")
+    :AllowedOAuthFlows ["code"]
+    :AllowedOAuthScopes ["email" "openid" "profile"]
+    :AllowedOAuthFlowsUserPoolClient true
+    :SupportedIdentityProviders ["Google"]
+    :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
+    :IdTokenValidity 60
+    :AccessTokenValidity 60
+    :RefreshTokenValidity 30}})
+
 (defn- sanpdf-urls
   "Sanpdf web origins (prd sanpdf.sancode.dev, non-prd <env>-sanpdf.sancode.dev plus localhost dev servers) with path appended."
   [path]
@@ -429,6 +463,7 @@
      :UserPoolClientSanlang (resource-user-pool-client-sanlang)
      :UserPoolClientSanmemory (resource-user-pool-client-sanmemory)
      :UserPoolClientSanlab (resource-user-pool-client-sanlab)
+     :UserPoolClientSanfreceipt (resource-user-pool-client-sanfreceipt)
      :UserPoolClientSanpdf (resource-user-pool-client-sanpdf)
      :UserPoolClientSanpitch (resource-user-pool-client-sanpitch)
      :IdentityPool (resource-identity-pool)
@@ -449,6 +484,7 @@
       :SanlangUserPoolClient {:Ref :UserPoolClientSanlang}
       :SanmemoryUserPoolClient {:Ref :UserPoolClientSanmemory}
       :SanlabUserPoolClient {:Ref :UserPoolClientSanlab}
+      :SanfreceiptUserPoolClient {:Ref :UserPoolClientSanfreceipt}
       :SanpdfUserPoolClient {:Ref :UserPoolClientSanpdf}
       :SanpitchUserPoolClient {:Ref :UserPoolClientSanpitch}
       :IdentityPool {:Ref :IdentityPool}})}))

@@ -1,6 +1,6 @@
 # 015: sanfreceipt
 
-The `sanfreceipt` module builds the AWS side of [sanfreceipt](https://github.com/sancode-org/sanfreceipt): an API Gateway HTTP API behind Cloudflare in front of one container image Lambda that serves both the API and the web app, a second Lambda from the same image for Stripe subscription events, a third for account erasures, and one DynamoDB table. It does not run on k8s and is not part of `deploy all`. It does not use Cognito: users sign in with freee OAuth and the app keeps its own sessions.
+The `sanfreceipt` module builds the AWS side of [sanfreceipt](https://github.com/sancode-org/sanfreceipt): an API Gateway HTTP API behind Cloudflare in front of one container image Lambda that serves both the API and the web app, a second Lambda from the same image for Stripe subscription events, a third for account erasures, and one DynamoDB table. It does not run on k8s and is not part of `deploy all`. Users sign in with their Sancode account through the shared Cognito user pool (Google only, app client `SanfreceiptUserPoolClient`); freee is a separate OAuth connection that the signed-in user grants to a company. The app keeps its own sessions.
 
 Three stacks per environment:
 
@@ -9,6 +9,8 @@ Three stacks per environment:
 | `<prefix>-sanfreceipt-repository` | `deploy sanfreceipt-repository` | ECR repository `<prefix>-sanfreceipt` (export `<prefix>-SanfreceiptRepositoryUri`). Separate because a Lambda function needs its image to exist when it is created |
 | `<prefix>-sanfreceipt-certificate` | `deploy sanfreceipt-certificate` | ACM certificate in ap-northeast-1 for `<env>-sanfreceipt.sancode.dev` (prd `sanfreceipt.sancode.dev`), export `<prefix>-SanfreceiptCertificateArn` |
 | `<prefix>-sanfreceipt` | `deploy sanfreceipt` | Everything else (below) |
+
+The stack imports the shared `<prefix>-cognito` stack's exports, so deploy `cognito` first and delete `sanfreceipt` before `cognito`.
 
 ## Resources
 
@@ -28,7 +30,7 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 
 | Function | Trigger | Image command | Timeout / memory | Environment | Table permissions |
 |----------|---------|---------------|------------------|-------------|-------------------|
-| `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `SANFRECEIPT_ALLOWED_SOURCES`, `SANFRECEIPT_ADMIN_COMPANY_IDS`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`, `STRIPE_PORTAL_CONFIG`, `SANFRECEIPT_ERASURE_FUNCTION` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem`; `Query` on the table's indexes; also `lambda:InvokeFunction` on the erasure function |
+| `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `SANFRECEIPT_ALLOWED_SOURCES`, `SANFRECEIPT_ADMIN_COMPANY_IDS`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`, `STRIPE_PORTAL_CONFIG`, `SANFRECEIPT_ERASURE_FUNCTION` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem`; `Query` on the table's indexes; also `lambda:InvokeFunction` on the erasure function |
 | `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` | Same as `api`, without `lambda:InvokeFunction` |
 | `erasure` | Asynchronous invocations only (`InvocationType: Event`): the `api` for an operator's erasure, and the function itself for the rest of a long erasure. No event source and no schedule | `lambda/erasure.handler` | 120 s / 256 MB | `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `SANFRECEIPT_ERASURE_FUNCTION` (its own name) | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`; `lambda:InvokeFunction` on itself; `sqs:SendMessage` on its DLQ |
 
@@ -40,7 +42,19 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 - The sizes and the timeout of `api` follow sanfreceipt README "Deployment (AWS Lambda)": a reading with a Claude subscription runs Claude Code in the function. The HTTP API answers the browser within 30 s; a reading takes 5 to 10 s.
 - The app writes items in transactions (`TransactWriteItems`); IAM authorizes a transaction through the item actions above.
 - `AI_GATEWAY_MODEL` is the stack parameter `AiGatewayModel` (default `anthropic/claude-opus-5.5`, `SANFRECEIPT_AI_GATEWAY_MODEL` overrides it).
+- `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` import the `cognito` stack's exports `<prefix>-UserPool`, `<prefix>-SanfreceiptUserPoolClient` and `<prefix>-UserPoolDomain` (the hosted UI domain, `<env>-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - The other values come from SSM (next section).
+
+## Cognito app client
+
+`<prefix>-user-pool-client-sanfreceipt` (export `<prefix>-SanfreceiptUserPoolClient`): Authorization Code + PKCE, `GenerateSecret: false`, `ExplicitAuthFlows: ["ALLOW_REFRESH_TOKEN_AUTH"]`, `SupportedIdentityProviders: ["Google"]`, `EnableTokenRevocation: true`, `PreventUserExistenceErrors: ENABLED`, scopes `email`, `openid`, `profile`, ID/access tokens 60 minutes, refresh token 30 days.
+
+| | dev | prd |
+|---|---|---|
+| Callback URLs | `https://dev-sanfreceipt.sancode.dev/auth/callback`, `http://localhost:5173/auth/callback`, `http://localhost:5183/auth/callback`, `http://localhost:8787/auth/callback`, `http://localhost:8797/auth/callback` | `https://sanfreceipt.sancode.dev/auth/callback` |
+| Logout URLs | The same origins with `/` | `https://sanfreceipt.sancode.dev/` |
+
+The prd `cognito` stack is shared across all `san*` products. Update prd via a CloudFormation change set and confirm that only `Add AWS::Cognito::UserPoolClient (UserPoolClientSanfreceipt)` appears before executing it (the procedure is in [019](019-sanlab.md), "Update Shared Cognito Stack").
 
 ## Interface with the application
 
@@ -88,7 +102,7 @@ aws ssm put-parameter --type String --name /dev-k8s/sanfreceipt/freee-client-sec
 export AWS_PROFILE=conao3.dev.k8s AWS_REGION=ap-northeast-1   # prd: DEPLOY_ENV=prd AWS_PROFILE=conao3.prd.k8s
 ```
 
-Steps for a new environment, in order:
+Steps for a new environment, in order. Steps 1 to 8 assume the `cognito` stack already has the app client `SanfreceiptUserPoolClient` (`deploy cognito`; prd through a change set, "Cognito app client" above).
 
 1. Repository: `nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanfreceipt-repository`.
 2. Image, in sanfreceipt:
@@ -131,7 +145,7 @@ nix develop --command sam validate --lint --template-file target/cfn/sanfreceipt
 - Data: restore the table to a new table with point-in-time recovery (`aws dynamodb restore-table-to-point-in-time --source-table-name <prefix>-sanfreceipt --target-table-name <prefix>-sanfreceipt-restore --restore-date-time <time>`, up to 35 days back) and copy the items that are needed back into the stack's table. The restored table is outside the stack; delete it afterwards.
 - Billing: events that failed 5 times are in `<prefix>-sanfreceipt-billing-dlq` (output `SanfreceiptBillingDlqUrl`); after fixing the cause, move them back with `aws sqs start-message-move-task --source-arn <dlq arn>`.
 - Erasure: a run that failed after 2 retries or that the recursive-loop detection stopped is in `<prefix>-sanfreceipt-erasure-dlq` (output `SanfreceiptErasureDlqUrl`). Each message is the failed invocation record; after fixing the cause, invoke `<prefix>-sanfreceipt-erasure` asynchronously with its `requestPayload`, then delete the message.
-- Removal: delete `<prefix>-sanfreceipt` (deletion protection off first), then `-certificate`, then `-repository` after emptying the repository (`aws ecr batch-delete-image`). Remove the Cloudflare records, the Access applications, the Stripe event destination, and the freee callback URL.
+- Removal: delete `<prefix>-sanfreceipt` (deletion protection off first; before `cognito`), then `-certificate`, then `-repository` after emptying the repository (`aws ecr batch-delete-image`). Remove the Cloudflare records, the Access applications, the Stripe event destination, and the freee callback URL.
 
 ## Monitoring
 
