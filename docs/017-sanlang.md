@@ -222,8 +222,11 @@ cross-account trial card fingerprints (SHA-256 of Stripe's card `fingerprint`,
 excluding wallet cards, stored under `STRIPE#TRIAL#<digest>` in `USERS_TABLE`),
 cancels duplicate or unsupported trial subscriptions in Stripe, and applies the
 event. The payload is the EventBridge event of one Stripe event (`detail` is the
-Stripe event object). An event it cannot apply (unknown price or payment method
-not yet attached) must throw, so that Lambda retries it twice and then sends it to the DLQ. Billing
+Stripe event object). A subscription with an unlisted price ID is not an error;
+billing stores it with no plan (`plan: "none"`). An event it cannot apply (such as
+a trial whose payment method is not yet attached within the first hour, or a
+Stripe/DynamoDB failure) throws, so that Lambda retries it twice and then sends it
+to the DLQ. Billing
 receives `USERS_TABLE`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
