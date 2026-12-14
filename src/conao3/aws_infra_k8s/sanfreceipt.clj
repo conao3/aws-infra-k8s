@@ -65,7 +65,6 @@
    ["freee-client-secret" "FREEE_CLIENT_SECRET" #{:api}]
    ["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api}]
    ["nta-application-id" "NTA_APPLICATION_ID" #{:api}]
-   ["admin-company-ids" "SANFRECEIPT_ADMIN_COMPANY_IDS" #{:api}]
    ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICES_PRO" #{:api :billing}]
    ["stripe-price-max" "STRIPE_PRICES_MAX" #{:api :billing}]
