@@ -54,7 +54,9 @@
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangUserPoolClient"}} (:COGNITO_CLIENT_ID env)))))
     (is (= {:Ref :WebOrigin} (get-in translate [:Environment :Variables :ALLOWED_ORIGINS])))
-    (is (= {"Fn::Join" ["," [{:Ref :WebOrigin} "chrome-extension://gdjafpocijdmcebaadglhmefbmnpfggh"]]}
+    (is (= {"Fn::Join" ["," [{:Ref :WebOrigin}
+                             "chrome-extension://gdjafpocijdmcebaadglhmefbmnpfggh"
+                             "chrome-extension://hlnfdmnapjijebpoogagpbeodnieggkg"]]}
            (get-in api [:Environment :Variables :ALLOWED_ORIGINS])))
     (is (= {:Ref :WebOrigin} (get-in api [:Environment :Variables :PUBLIC_URL])))
     (is (not-any? (set (keys (get-in translate [:Environment :Variables]))) [:PUBLIC_URL :AUDIT_TABLE]))
@@ -306,7 +308,9 @@
     (is (= ["email" "openid" "profile"] (:AllowedOAuthScopes client)))
     (is (= (:CallbackURLs client) (:LogoutURLs client)))
     (is (= "${SanlangWebOrigin}/" (get-in client [:CallbackURLs 0 "Fn::If" 1 "Fn::Sub"])))
-    (is (= ["https://gdjafpocijdmcebaadglhmefbmnpfggh.chromiumapp.org/"] (subvec (:CallbackURLs client) 1)))
+    (is (= ["https://gdjafpocijdmcebaadglhmefbmnpfggh.chromiumapp.org/"
+            "https://hlnfdmnapjijebpoogagpbeodnieggkg.chromiumapp.org/"]
+           (subvec (:CallbackURLs client) 1)))
     (is (true? (:EnableTokenRevocation client)))
     (is (= {:Ref :UserPoolClientSanlang} (get-in template [:Outputs :SanlangUserPoolClient :Value])))
     (is (= "" (get-in template [:Parameters :SanlangWebOrigin :Default])))))

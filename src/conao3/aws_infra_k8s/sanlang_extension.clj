@@ -2,7 +2,8 @@
   "IDs of the Sanlang Chrome extension. cognito (app client callback URLs) and sanlang (API origins) share this list.")
 
 (def extension-ids
-  ["gdjafpocijdmcebaadglhmefbmnpfggh"])
+  ["gdjafpocijdmcebaadglhmefbmnpfggh"
+   "hlnfdmnapjijebpoogagpbeodnieggkg"])
 
 (defn callback-urls []
   (mapv #(format "https://%s.chromiumapp.org/" %) extension-ids))
