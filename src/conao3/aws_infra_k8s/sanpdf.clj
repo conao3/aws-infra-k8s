@@ -34,13 +34,14 @@
 ;; Required entries in the Lambda bundle directory.
 (def dist-entries ["bootstrap" "web"])
 
+;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
 (def item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
+  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem"
+   "dynamodb:Query" "dynamodb:ConditionCheckItem"])
 
+;; Billing reads users by customer or id, lists customers, claims card fingerprints, and writes profiles.
 (def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
-   "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
+  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem"])
 
 ;; --- SSM parameters (`/<prefix>/sanpdf/<name>`) ---
 ;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<ENV>_SSM_PARAM`
