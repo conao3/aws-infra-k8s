@@ -101,10 +101,8 @@
                                 :when (or (str/starts-with? action "ecs:") (= "iam:PassRole" action))]
                             action))]
     (is (= #{:SANCHORIS_ECS_CLUSTER :SANCHORIS_ECS_TASK_DEFINITION_X86_64 :SANCHORIS_ECS_CONTAINER
-             :SANCHORIS_ECS_SUBNETS :SANCHORIS_ECS_SECURITY_GROUPS :SANCHORIS_ECS_BUCKET
-             :SANCHORIS_ECS_ASSIGN_PUBLIC_IP}
+             :SANCHORIS_ECS_SUBNETS :SANCHORIS_ECS_SECURITY_GROUPS :SANCHORIS_ECS_ASSIGN_PUBLIC_IP}
            (ecs-env :WorkerFunction)))
-    (is (= {:Ref :RecordsBucket} (:SANCHORIS_ECS_BUCKET (env :WorkerFunction))))
     (is (= "workspace" (:SANCHORIS_ECS_CONTAINER (env :WorkerFunction))))
     (is (= "ENABLED" (:SANCHORIS_ECS_ASSIGN_PUBLIC_IP (env :WorkerFunction))))
     (is (= #{"ecs:RunTask" "ecs:DescribeTaskDefinition" "ecs:ListTasks" "ecs:StopTask" "ecs:DescribeTasks"
