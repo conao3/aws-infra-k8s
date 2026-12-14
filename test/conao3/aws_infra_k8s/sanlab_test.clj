@@ -54,5 +54,28 @@
                     (filter #(= "lambda:InvokeFunction" (:Action %)))
                     (map :Resource))))))))
 
+(deftest dynamodb-least-privilege
+  (doseq [stripe? [true false]
+          :let [template (template stripe?)
+                table-actions (fn [role]
+                                (->> (statements template role)
+                                     (filter #(= {"Fn::GetAtt" [:SanlabTable :Arn]} (:Resource %)))
+                                     (mapcat (fn [s]
+                                               (let [a (:Action s)]
+                                                 (if (string? a) [a] a))))
+                                     vec))]]
+    (testing (str "stripe? " stripe?)
+      (is (= ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
+              "dynamodb:Query" "dynamodb:ConditionCheckItem"]
+             (table-actions :ApiFunctionRole)))
+      (when stripe?
+        (is (= ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+               (table-actions :BillingFunctionRole))))
+      (doseq [role (cond-> [:ApiFunctionRole :ErasureFunctionRole]
+                     stripe? (conj :BillingFunctionRole))
+              forbidden ["dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"]]
+        (is (not (some #{forbidden} (table-actions role)))
+            (str role " must not allow " forbidden))))))
+
 (deftest erasure-bundle-entry
   (is (some #{"erasure.mjs"} sanlab/dist-entries)))

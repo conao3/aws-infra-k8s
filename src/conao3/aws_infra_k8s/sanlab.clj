@@ -40,17 +40,16 @@
 ;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
 (def item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"
-   "dynamodb:ConditionCheckItem"])
+   "dynamodb:Query" "dynamodb:ConditionCheckItem"])
 
 ;; Erasure reads items and owner copies, deletes them one DeleteItem each, and rewrites audit entries
 ;; and the user record with PutItem. It sends no TransactWriteItems.
 (def erasure-item-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 
+;; Billing reads users by customer or id, claims card fingerprints, updates subscriptions, and appends audit entries.
 (def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:Scan" "dynamodb:PutItem" "dynamodb:UpdateItem"
-   "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"])
+  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"])
 
 ;; --- SSM parameters (`/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
 ;; [param-name env-var-name target-functions]. nil env-var-name is passed as a stack parameter.

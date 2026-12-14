@@ -47,8 +47,8 @@ Two stacks per environment, plus the shared `cognito` stack:
 
 | Function | Permissions |
 |---|---|
-| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `Scan`, `BatchGetItem`, `BatchWriteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; `lambda:InvokeFunction` on `<prefix>-sanlab-erasure`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
-| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `Scan`, `PutItem`, `UpdateItem`, `DeleteItem`, `ConditionCheckItem` on `<prefix>-sanlab`; `sqs:SendMessage` on `<prefix>-sanlab-billing-dlq`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
+| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; `lambda:InvokeFunction` on `<prefix>-sanlab-erasure`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
+| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem` on `<prefix>-sanlab`; `sqs:SendMessage` on `<prefix>-sanlab-billing-dlq`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
 | `erasure` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-erasure`; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on `<prefix>-sanlab`; `lambda:InvokeFunction` on `<prefix>-sanlab-erasure` (itself); `sqs:SendMessage` on `<prefix>-sanlab-erasure-dlq` |
 
 ## SSM Parameters and Secrets Manager Inventory
