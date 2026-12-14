@@ -44,4 +44,7 @@
       (t/is (= {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}} (get-in erasure [:Environment :Variables]))
             "the erasure reads no Stripe or other secret")
       (t/is (not-any? #(re-find #"ssm:" (str (:Action %))) (statements :ErasureFunctionRole)))
-      (t/is (nil? (:Events erasure)) "no schedule invokes it"))))
+      (t/is (nil? (:Events erasure)) "no schedule invokes it")
+      (t/is (not (contains? (get-in resources [:ApiFunction :Properties :Environment :Variables])
+                            :SANPDF_ADMIN_EMAILS))
+            "no address list grants Admin"))))
