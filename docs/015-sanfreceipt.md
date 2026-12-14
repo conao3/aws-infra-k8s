@@ -20,7 +20,7 @@ The stack imports the shared `<prefix>-cognito` stack's exports, so deploy `cogn
 | Entry | API Gateway HTTP API `<prefix>-sanfreceipt-http` with one `$default` route (no authorizer) to the `api` function (payload 2.0, integration timeout 30 s, the HTTP API maximum), stage `$default` (20 requests/s, burst 40, JSON access logs without cookies, query strings or bodies). With the certificate: regional custom domain and API mapping, and the `execute-api` endpoint disabled |
 | Compute | Lambda `<prefix>-sanfreceipt-api` and `<prefix>-sanfreceipt-billing`, both `PackageType: Image` from the same image tag, `x86_64`, JSON logs, one IAM role each |
 | Data | DynamoDB table `<prefix>-sanfreceipt`: on-demand, key `pk` (S) + `sk` (S), TTL on `ttl`, point-in-time recovery, deletion protection. Encryption at rest is DynamoDB's default (AWS owned key); the stack has no KMS key |
-| Billing | `AWS::Events::EventBus` named after the Stripe partner event source, a rule (`source` prefix `aws.partner/stripe.com`) to SQS `<prefix>-sanfreceipt-billing` (visibility timeout 180 s = 6 x the function timeout, `maxReceiveCount` 5) and DLQ `-billing-dlq` (14 days), both with TLS only and no SSE (queue policy in 012-security.md); the queue policy allows only this rule |
+| Billing | `AWS::Events::EventBus` named after the Stripe partner event source and rule `<prefix>-sanfreceipt-stripe` (`source` prefix `aws.partner/stripe.com`) that invokes the `billing` function asynchronously once per event (`RetryPolicy.MaximumEventAgeInSeconds` 86400, `DeadLetterConfig` to the DLQ; an `AWS::Lambda::Permission` lets `events.amazonaws.com` invoke the function only from this rule). `billing` has reserved concurrency 1 and `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to SQS DLQ `<prefix>-sanfreceipt-billing-dlq` (14 days, no SSE). The DLQ policy enforces TLS and allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule (012-security.md) |
 | Logs | `/aws/lambda/<prefix>-sanfreceipt-api`, `/aws/lambda/<prefix>-sanfreceipt-billing`, `/aws/apigateway/<prefix>-sanfreceipt-http-access`, 30 days |
 
 The browser talks to freee's API directly for deals, partners and receipt metadata; those requests never reach AWS. The backend calls freee only for OAuth and for the receipt file it reads, Vercel AI Gateway for paid readings, Claude Code with the user's own subscription token for subscription readings, and the National Tax Agency Web-API for registration numbers. Lambda reaches them over the internet (no VPC).
@@ -30,7 +30,7 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 | Function | Trigger | Image command | Timeout / memory | Environment | Table permissions |
 |----------|---------|---------------|------------------|-------------|-------------------|
 | `api` | HTTP API `$default` | `lambda/index.handler` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `SANFRECEIPT_ALLOWED_SOURCES`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem`; `Query` on the table's indexes |
-| `billing` | Billing queue (batch 1, `ReportBatchItemFailures`) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` | Same as `api` |
+| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1) | `lambda/billing.handler` | 30 s / 256 MB | `SANFRECEIPT_TABLE`, `SANFRECEIPT_CUSTOMER_INDEX` (`customer`), `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` | Same as `api` |
 
 - `SANFRECEIPT_APP_ORIGIN` is `https://<custom domain>` with the certificate and the HTTP API's `execute-api` URL without it.
 - `SANFRECEIPT_ALLOWED_SOURCES` is `cloudflare` with the custom domain and `any` without it. HTTP APIs take neither resource policies nor AWS WAF, so the app answers 403 to a request whose source address (`requestContext.http.sourceIp`) is outside Cloudflare's published ranges, as sanchoris does ([014](014-sanchoris.md), "Custom domains behind Cloudflare").
@@ -61,7 +61,7 @@ The stack fixes these names; the app (sanfreceipt `apps/api`, its DynamoDB store
 | Image | Built by sanfreceipt `scripts/build-image.sh <image>`: `linux/amd64`, base `public.ecr.aws/lambda/nodejs:24`, the bundles in `/var/task/lambda` (`index.mjs`, `billing.mjs`, `owner.mjs`), the web app in `/var/task/web`, and Claude Code of the installed Agent SDK version in `/var/task/claude-code/claude`. The image sets `SANFRECEIPT_WEB_DIR` and `SANFRECEIPT_CLAUDE_PATH` itself; the stack sets the command of each function with `ImageConfig.Command` |
 | Image tag | `git-<first 12 hex digits of the commit>`, pushed to `<account>.dkr.ecr.ap-northeast-1.amazonaws.com/<prefix>-sanfreceipt`. Tags are immutable, so build a new commit for a new image |
 | `lambda/index.handler` | HTTP API payload 2.0 for every path (the API under `/api`: `/api/graphql`, `/api/oauth/*`, `/api/cli/*`; the web app for every other path, `/cli` included). Logs one JSON object per line to stdout |
-| `lambda/billing.handler` | SQS event whose record body is the EventBridge envelope of one Stripe event (`detail` is the Stripe event object); returns `{ batchItemFailures }`. An event it cannot apply (unknown price) must fail so that it ends up in the DLQ |
+| `lambda/billing.handler` | Invoked asynchronously by the Stripe rule with the EventBridge event of one Stripe event (`detail` is the Stripe event object). An event it cannot apply (unknown price) must throw; Lambda retries it twice and then sends it to the DLQ |
 | Table | Name in `SANFRECEIPT_TABLE`. Key attributes `pk` and `sk`, both strings. One global secondary index, `customer` (`SANFRECEIPT_CUSTOMER_INDEX`): partition key `customerIndex`, sort key `stripeCustomerId`, both strings, projection `KEYS_ONLY`. It is sparse: only an open company record with a Stripe customer has `customerIndex` (`C`), and the app reads only `pk` from it, to find a company by its customer and to list the companies with a customer. Other lookups (Cognito `sub` to user via `IDENT#<sub>/LINK`) are items of their own or `Query` on a `pk`. TTL attribute `ttl` (a reserved word: `#ttl` in expressions) in epoch seconds (a number) on OAuth states, device codes, CLI tokens, read marks and Stripe event IDs, apart from the app's own `expiresAt` values in milliseconds; items that must stay (users, identity links, freee tokens, settings) have no `ttl`. The item layout is in sanfreceipt README "Deployment (AWS Lambda)". DynamoDB deletes expired items within about two days, so reads also check the expiry |
 | Store selection | The Lambda entry points build the DynamoDB store from `SANFRECEIPT_TABLE`; `SANFRECEIPT_STORE_FILE` and `SANFRECEIPT_API_PORT` are not set in Lambda |
 | Stripe | Checkout puts the freee company ID in `client_reference_id` and in `subscription_data.metadata.company_id`, so the subscription events carry it. The portal session names `STRIPE_PORTAL_CONFIG` (the Stripe account is shared with other products) |
@@ -138,7 +138,13 @@ nix develop --command sam validate --lint --template-file target/cfn/sanfreceipt
 - Code: run `deploy sanfreceipt` with an earlier `SANFRECEIPT_IMAGE_TAG`. The repository keeps the last 5 images; the image of the running functions must stay among them, so do not push more than 4 images without deploying one.
 - A failed stack update rolls back by itself. A failed first creation is deleted (`--on-failure DELETE`) but stops at `ROLLBACK_FAILED` because of the table's deletion protection: turn it off (`aws dynamodb update-table --table-name <prefix>-sanfreceipt --no-deletion-protection-enabled`), delete the stack, and deploy again.
 - Data: restore the table to a new table with point-in-time recovery (`aws dynamodb restore-table-to-point-in-time --source-table-name <prefix>-sanfreceipt --target-table-name <prefix>-sanfreceipt-restore --restore-date-time <time>`, up to 35 days back) and copy the items that are needed back into the stack's table. The restored table is outside the stack; delete it afterwards.
-- Billing: events that failed 5 times are in `<prefix>-sanfreceipt-billing-dlq` (output `SanfreceiptBillingDlqUrl`); after fixing the cause, move them back with `aws sqs start-message-move-task --source-arn <dlq arn>`.
+- Billing: `<prefix>-sanfreceipt-billing-dlq` (output `SanfreceiptBillingDlqUrl`) holds events that failed three invocations (Lambda failure records, the event in `requestPayload`) or that the rule could not deliver within 24 hours (the event is the message body). After fixing the cause, replay each event and delete its message:
+  ```bash
+  aws sqs receive-message --queue-url <dlq-url>
+  aws lambda invoke --function-name <prefix>-sanfreceipt-billing --invocation-type Event \
+    --cli-binary-format raw-in-base64-out --payload file://event.json /dev/null
+  aws sqs delete-message --queue-url <dlq-url> --receipt-handle <receipt-handle>
+  ```
 - Removal: delete `<prefix>-sanfreceipt` (deletion protection off first; before `cognito`), then `-certificate`, then `-repository` after emptying the repository (`aws ecr batch-delete-image`). Remove the Cloudflare records, the Access applications, the Stripe event destination, and the freee callback URL.
 
 ## Monitoring
@@ -149,7 +155,7 @@ External services that email operational notices about sanfreceipt (Stripe, free
 
 ## Lambda concurrency
 
-The dev and prd accounts allow 1000 concurrent Lambda executions in total, shared with the other products, and both functions draw from it; a burst of readings that hits the account limit shows as `api` Throttles in the daily check.
+The dev and prd accounts allow 1000 concurrent Lambda executions in total, shared with the other products. `billing` reserves 1 of them so that Stripe events apply one at a time, and `api` draws from the rest; a burst of readings that hits the account limit shows as `api` Throttles in the daily check.
 
 ## Environments
 
@@ -169,10 +175,9 @@ Monthly USD in ap-northeast-1, before tax, per environment. Unit prices as in [0
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.04 |
 | Lambda (ARM) | $0.20 per million requests, $0.0000133334 per GB-s (1 million requests and 400,000 GB-s free) | 0 | 0 (about 20,000 GB-s) |
 | DynamoDB on-demand | $0.715 per million WRU, $0.1425 per million RRU, 25 GB free, PITR $0.228 per GB-month | 0 | 0.02 |
-| SQS standard | $0.40 per million requests (1 million free) | 0 to 0.2 (Lambda polling the empty billing queue) | 0 to 0.2 |
 | ECR | $0.10 per GB-month | 0.05 to 0.25 (one to five images of about 0.5 GB) | 0.05 to 0.25 |
 | CloudWatch Logs | $0.76 per GB ingested (5 GB free) | 0 | 0 |
-| EventBridge, SSM standard parameters, ACM | Free at this volume | 0 | 0 |
-| **Total** | | **about 0.05 to 0.45** | **about 0.1 to 0.5** |
+| EventBridge, SQS (DLQ only), SSM standard parameters, ACM | Free at this volume | 0 | 0 |
+| **Total** | | **about 0.05 to 0.25** | **about 0.1 to 0.3** |
 
 Outside AWS: Vercel AI Gateway bills the model tokens of paid readings (Claude Opus 5.5 at $4 / $20 per million input / output tokens; a measured reading takes 5,300 input tokens for a one-page PDF and 8,300 for the largest image, with up to 300 output tokens, so USD 0.02 to 0.04 per receipt; the plans count USD 0.05 a reading); readings on a user's own Claude subscription cost Sancode nothing. Cloudflare (Free plan, Access for fewer than 50 users) adds nothing. Traffic out to the internet stays within the 100 GB a month that AWS does not charge.

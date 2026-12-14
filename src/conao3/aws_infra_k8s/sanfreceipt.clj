@@ -1,7 +1,7 @@
 (ns conao3.aws-infra-k8s.sanfreceipt
   "sanfreceipt (sancode-org/sanfreceipt) のバックエンド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
   コンテナイメージ (x86_64、ECR) の Lambda `api` (Hono。API と SPA の静的ファイルを両方返す) を呼ぶ。
-  Stripe の契約イベントは、Stripe のイベント送信先 (EventBridge のパートナーイベントソース) → SQS (+DLQ) → 同じイメージの別ハンドラの Lambda `billing`。スケジュールで動く Lambda はない。
+  Stripe の契約イベントは、Stripe のイベント送信先 (EventBridge のパートナーイベントソース) → ルール → 同じイメージの別ハンドラの Lambda `billing` (非同期で起動、失敗は DLQ)。スケジュールで動く Lambda はない。
   データは単一の DynamoDB 表 (PITR、TTL。暗号化は DynamoDB 既定の保存時暗号化だけで、KMS の鍵を持たない)。
   設定と秘密は SSM パラメータ (String) `/<prefix>/sanfreceipt/*` をバージョン付きの動的参照で Lambda の環境変数に渡す。
   監視は運用者の毎日の確認 (DLQ の深さ、Lambda の Errors・Throttles、HTTP API の 5xx、エラーのログ) で行う。k8s には載せない。
@@ -22,8 +22,9 @@
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
 (def billing-memory-mb 256)
-;; SQS の可視性タイムアウトは関数のタイムアウトの 6 倍
-(def billing-visibility-timeout-sec (* 6 billing-timeout-sec))
+;; ルールが配送を再試行する時間と、billing の非同期起動の再試行の回数。どちらも尽きたイベントは billing-dlq に置く
+(def billing-rule-max-event-age-sec 86400)
+(def billing-max-retries 2)
 (def log-retention-days 30)
 (def default-ai-gateway-model "anthropic/claude-opus-5.5")
 (def freee-accounts-base "https://accounts.secure.freee.co.jp")
@@ -160,7 +161,8 @@
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true}})
 
-;; --- Stripe の契約イベント (イベント送信先 → EventBridge のバス → ルール → SQS → billing) ---
+;; --- Stripe の契約イベント (イベント送信先 → EventBridge のバス → ルール → billing) ---
+;; ルールが billing をイベントごとに非同期で起動する (同時実行 1、失敗は 2 回再試行して billing-dlq)
 
 (defn resource-billing-dlq []
   {:Type "AWS::SQS::Queue"
@@ -168,16 +170,6 @@
    {:QueueName (prefix-name "billing-dlq")
     :MessageRetentionPeriod 1209600
     :SqsManagedSseEnabled false}})
-
-(defn resource-billing-queue []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "billing")
-    :VisibilityTimeout billing-visibility-timeout-sec
-    :MessageRetentionPeriod 345600
-    :SqsManagedSseEnabled false
-    :RedrivePolicy {:deadLetterTargetArn (get-att :BillingDlq :Arn)
-                    :maxReceiveCount 5}}})
 
 (defn resource-stripe-event-bus []
   {:Type "AWS::Events::EventBus"
@@ -191,22 +183,19 @@
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
-    :Targets [{:Id "BillingQueue" :Arn (get-att :BillingQueue :Arn)}]}})
+    :Targets [{:Id "BillingFunction"
+               :Arn (get-att :BillingFunction :Arn)
+               ;; 配送できないあいだは 24 時間まで再試行し、諦めたイベントは DLQ に置く
+               :RetryPolicy {:MaximumEventAgeInSeconds billing-rule-max-event-age-sec}
+               :DeadLetterConfig {:Arn (get-att :BillingDlq :Arn)}}]}})
 
-(defn resource-billing-queue-policy []
-  {:Type "AWS::SQS::QueuePolicy"
+(defn resource-billing-invoke-permission []
+  {:Type "AWS::Lambda::Permission"
    :Properties
-   {:Queues [{:Ref :BillingQueue}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement
-     [{:Sid "AllowStripeRule"
-       :Effect "Allow"
-       :Principal {:Service "events.amazonaws.com"}
-       :Action "sqs:SendMessage"
-       :Resource (get-att :BillingQueue :Arn)
-       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
-      (secure-transport-deny (get-att :BillingQueue :Arn))]}}})
+   {:Action "lambda:InvokeFunction"
+    :FunctionName {:Ref :BillingFunction}
+    :Principal "events.amazonaws.com"
+    :SourceArn (get-att :StripeRule :Arn)}})
 
 (defn resource-billing-dlq-policy []
   {:Type "AWS::SQS::QueuePolicy"
@@ -214,7 +203,14 @@
    {:Queues [{:Ref :BillingDlq}]
     :PolicyDocument
     {:Version "2012-10-17"
-     :Statement [(secure-transport-deny (get-att :BillingDlq :Arn))]}}})
+     :Statement
+     [{:Sid "AllowStripeRuleDeadLetters"
+       :Effect "Allow"
+       :Principal {:Service "events.amazonaws.com"}
+       :Action "sqs:SendMessage"
+       :Resource (get-att :BillingDlq :Arn)
+       :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
+      (secure-transport-deny (get-att :BillingDlq :Arn))]}}})
 
 ;; --- IAM (関数ごと。ロググループと表は自分のものだけ) ---
 
@@ -261,8 +257,8 @@
            :Action "dynamodb:Query"
            :Resource customer-index-arn}
           {:Effect "Allow"
-           :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes"]
-           :Resource (get-att :BillingQueue :Arn)}]
+           :Action ["sqs:SendMessage"]
+           :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing))))
 
 ;; --- Lambda (同じイメージ、ハンドラだけ違う) ---
@@ -325,11 +321,12 @@
        :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
        :STRIPE_API_BASE stripe-api-base}
       (ssm-env versions :billing))}
-    :Events
-    {:Stripe {:Type "SQS"
-              :Properties {:Queue (get-att :BillingQueue :Arn)
-                           :BatchSize 1
-                           :FunctionResponseTypes ["ReportBatchItemFailures"]}}}}})
+    ;; Stripe のイベントを 1 件ずつ順に適用する
+    :ReservedConcurrentExecutions 1
+    :EventInvokeConfig
+    {:MaximumRetryAttempts billing-max-retries
+     :DestinationConfig {:OnFailure {:Type "SQS"
+                                     :Destination (get-att :BillingDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` の 1 ルート。認証はアプリのセッション Cookie) ---
 
@@ -434,11 +431,10 @@
      :Table (resource-table)
 
      :BillingDlq (resource-billing-dlq)
-     :BillingQueue (resource-billing-queue)
-     :BillingQueuePolicy (resource-billing-queue-policy)
      :BillingDlqPolicy (resource-billing-dlq-policy)
      :StripeEventBus (resource-stripe-event-bus)
      :StripeRule (resource-stripe-rule)
+     :BillingInvokePermission (resource-billing-invoke-permission)
 
      :ApiFunctionRole (resource-api-function-role)
      :BillingFunctionRole (resource-billing-function-role)

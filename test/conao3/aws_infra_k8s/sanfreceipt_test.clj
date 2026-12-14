@@ -26,6 +26,60 @@
       (doseq [role [:ApiFunctionRole :BillingFunctionRole]]
         (is (not-any? #(= "lambda:InvokeFunction" (:Action %)) (statements template role)))))))
 
+(deftest stripe-rule-invokes-billing-directly
+  (let [template (template)
+        resources (:Resources template)
+        dlq-arn {"Fn::GetAtt" [:BillingDlq :Arn]}
+        rule-arn {"Fn::GetAtt" [:StripeRule :Arn]}
+        billing (properties template :BillingFunction)]
+    (testing "the rule targets the billing function, retries for a day, then dead-letters to the DLQ"
+      (is (= [{:Id "BillingFunction"
+               :Arn {"Fn::GetAtt" [:BillingFunction :Arn]}
+               :RetryPolicy {:MaximumEventAgeInSeconds 86400}
+               :DeadLetterConfig {:Arn dlq-arn}}]
+             (:Targets (properties template :StripeRule)))))
+    (testing "only this rule may invoke the billing function"
+      (is (= "AWS::Lambda::Permission" (get-in resources [:BillingInvokePermission :Type])))
+      (is (= {:Action "lambda:InvokeFunction"
+              :FunctionName {:Ref :BillingFunction}
+              :Principal "events.amazonaws.com"
+              :SourceArn rule-arn}
+             (properties template :BillingInvokePermission))))
+    (testing "billing applies one event at a time and sends failed invocations to the DLQ after 2 retries"
+      (is (= 1 (:ReservedConcurrentExecutions billing)))
+      (is (= {:MaximumRetryAttempts 2
+              :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
+             (:EventInvokeConfig billing)))
+      (is (not (contains? billing :Events))))
+    (testing "the DLQ keeps 14 days without SSE"
+      (is (= {:QueueName {"Fn::Sub" "${Prefix}-sanfreceipt-billing-dlq"}
+              :MessageRetentionPeriod 1209600
+              :SqsManagedSseEnabled false}
+             (properties template :BillingDlq))))
+    (testing "the DLQ policy lets only the rule send dead letters, over TLS"
+      (let [policy (properties template :BillingDlqPolicy)
+            [allow deny] (get-in policy [:PolicyDocument :Statement])]
+        (is (= [{:Ref :BillingDlq}] (:Queues policy)))
+        (is (= {:Sid "AllowStripeRuleDeadLetters"
+                :Effect "Allow"
+                :Principal {:Service "events.amazonaws.com"}
+                :Action "sqs:SendMessage"
+                :Resource dlq-arn
+                :Condition {:ArnEquals {"aws:SourceArn" rule-arn}}}
+               allow))
+        (is (= {:Bool {"aws:SecureTransport" "false"}} (:Condition deny)))
+        (is (= "Deny" (:Effect deny)))))
+    (testing "billing may send to the DLQ and has no other SQS access"
+      (let [sqs (filter #(some (fn [a] (re-find #"^sqs:" a)) (flatten [(:Action %)]))
+                        (statements template :BillingFunctionRole))]
+        (is (= [{:Effect "Allow" :Action ["sqs:SendMessage"] :Resource dlq-arn}] sqs))))
+    (testing "there is no billing queue and no SQS event source"
+      (is (= #{:BillingDlq} (set (keep (fn [[id r]] (when (= "AWS::SQS::Queue" (:Type r)) id)) resources))))
+      (is (not-any? #(= "AWS::Lambda::EventSourceMapping" (:Type %)) (vals resources)))
+      (is (not (re-find #"BillingQueue" (pr-str template)))))
+    (testing "the DLQ URL is an output"
+      (is (= {:Ref :BillingDlq} (get-in template [:Outputs :SanfreceiptBillingDlqUrl :Value]))))))
+
 (deftest api-and-billing-get-what-the-app-reads-at-start
   (let [template (template)
         table (properties template :Table)
