@@ -15,7 +15,7 @@ The `sanrecap` module builds the backend of [sanrecap](https://github.com/sancod
 | Uploads | S3 bucket for transcripts: public access blocked, SSE-S3, TLS only, `uploads/` expires in 1 day, CORS allows POST from the extension origins only |
 | IAM | One role per Lambda, scoped to its own log group, tables and `uploads/*` |
 
-Transcripts do not pass through API Gateway (or WAF, when enabled). The extension gets a presigned POST from `POST /v1/uploads` (key pinned to `uploads/<userId>/<uploadId>.json`, 1 byte to 2 MB, `application/json`, 5 minutes) and posts the file to S3 directly.
+Clients send the transcript JSON (up to 2 MB, bounded by Hono's `bodyLimit`) to `POST /v1/uploads`. The API validates the transcript, writes `uploads/<userId>/<uploadId>.json` to S3, verifies with a consistent read that the owning account is still open (deleting the object and returning 404 if closed or replaced), and returns `{ uploadId }`. `POST /v1/sessions` reads the object by the authenticated user's `userId` and deletes it once the session opens or fails.
 
 Cognito is shared and lives in the `cognito` stack. The `cognito` stack adds an app client for the extension and the iPhone app (authorization code + PKCE, no secret, callbacks `https://<extension id>.chromiumapp.org/` and `sanrecap://auth`, the app's URL scheme, in both dev and prd; providers Google and COGNITO) and exports `UserPoolArn` and `SanrecapUserPoolClient`. The `sanrecap` stack imports them (authorizer, and the client ID that the API compares with the token `aud`). The extension IDs and the iPhone app's callback URL live in `src/conao3/aws_infra_k8s/sanrecap_extension.clj`. The same client also serves the account page that the API itself serves at `GET /account` (`https://sanrecap.sancode.dev/account` in prd, `https://dev-sanrecap.sancode.dev/account` in dev): that URL is a callback and logout URL of the client. `GET /account`, `GET /operator/users` (the operator's user list page, HTML), `GET /healthz`, `GET /` (a redirect to the product page https://sancode.dev/services/sanrecap) and `OPTIONS` (CORS preflight) are the only routes that skip the authorizer: each is an explicit API Gateway route with `Authorizer: NONE`. Every other path, including the JSON routes under `/v1/` (for example `GET /v1/account`, `GET /v1/audit-events`, `GET /v1/operator/users`, `POST /v1/operator/users/{userId}/suspended` and `POST /v1/operator/users/{userId}/delete`), reaches the API through `/{proxy+}` (`ANY`) with the default Cognito authorizer; the API gets `ACCOUNT_URL` and `AUTH_DOMAIN` so it can render the page and accept the URL as the Stripe return URL.
 
@@ -45,7 +45,7 @@ Both commands run `sam validate --lint` first. Delete in the reverse order (sanr
 
 ## Register a user
 
-Users are registered by the administrator with `pnpm admin:add-user` in sanrecap, which calls `aws dynamodb put-item` on the `accounts` table (`SanrecapAccountsTable` output).
+Accounts are created automatically in the `accounts` table on the user's first authenticated request (`user#<userId>` and the Cognito `sub` identity link in one conditional transaction). A verified `@sancode.dev` email grants Admin automatically; `operator` access is set directly on the user record as documented in sanrecap `README.md`.
 
 ## Write the clips
 
@@ -79,7 +79,7 @@ The Google OAuth client ("Sancode Auth") must list `https://<cognito domain>/oau
 
 The API accepts only Cloudflare source IPs. When the custom domain exists, the REST API gets a resource policy (`Auth.ResourcePolicy.IpRangeWhitelist` in SAM: Allow all, then an explicit Deny for sources not in the Cloudflare ranges) built from `resources/cloudflare-ips.edn`. Refresh that file with `bin/update-cloudflare-ips` when Cloudflare changes the ranges (https://www.cloudflare.com/ips/), then redeploy. Without the custom domain no policy is added, so the default endpoint stays testable. Checked on dev: a request sent straight to the regional endpoint with the right `Host` gets `403 ... explicit deny in a resource-based policy`, and the same request through Cloudflare gets 200.
 
-All Lambdas log in JSON (`LoggingConfig.LogFormat: JSON`), so the application's structured logs can be queried in CloudWatch Logs Insights by `message.event` (event list in sanrecap `README.md`, section "ログ").
+All Lambdas log in JSON (`LoggingConfig.LogFormat: JSON`), so the application's structured logs can be queried in CloudWatch Logs Insights by `message.event` (event list in sanrecap `README.md`, section "Logs").
 
 ## Monitoring
 
