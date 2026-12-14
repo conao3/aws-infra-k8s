@@ -30,14 +30,13 @@
 (deftest api-environment-contract
   (testing "without Stripe"
     (is (= #{:SANPITCH_PUBLIC_URL :SANPITCH_AUTH_DOMAIN :SANPITCH_COGNITO_USER_POOL_ID :SANPITCH_COGNITO_CLIENT_ID
-             :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES :SANPITCH_REDIRECT_ORIGINS
-             :SANPITCH_ERASE_FUNCTION}
+             :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES :SANPITCH_REDIRECT_ORIGINS}
            (set (keys (env (cfn false) :ApiFunction))))))
   (let [api-env (env (cfn true) :ApiFunction)]
     (testing "with Stripe"
       (is (= #{:SANPITCH_PUBLIC_URL :SANPITCH_AUTH_DOMAIN :SANPITCH_COGNITO_USER_POOL_ID :SANPITCH_COGNITO_CLIENT_ID
                :SANPITCH_TABLE :SANPITCH_ASSETS_BUCKET :SANPITCH_ALLOWED_SOURCES :SANPITCH_REDIRECT_ORIGINS
-               :SANPITCH_ERASE_FUNCTION :STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PRICE_MAX :STRIPE_PRICE_ULTRA :STRIPE_PORTAL_CONFIG}
+               :STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PRICE_MAX :STRIPE_PRICE_ULTRA :STRIPE_PORTAL_CONFIG}
              (set (keys api-env)))))
     (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-UserPoolDomain"}} (:SANPITCH_AUTH_DOMAIN api-env)))
     (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-UserPool"}} (:SANPITCH_COGNITO_USER_POOL_ID api-env)))
@@ -83,6 +82,7 @@
         api (statements template :ApiFunctionRole)
         all-actions (set (mapcat actions api))]
     (is (not (contains? all-actions "dynamodb:Scan")))
+    (is (not (contains? all-actions "lambda:InvokeFunction")))
     (is (= (set sanpitch/api-item-actions) (set (filter #(str/starts-with? % "dynamodb:") all-actions))))
     (is (= #{"s3:GetObject" "s3:ListBucket"} (set (filter #(str/starts-with? % "s3:") all-actions))))
     (is (= [{"Fn::Sub" "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/sanpitch/stripe-secret-key"}]
@@ -104,37 +104,10 @@
           :let [template (cfn stripe?)
                 roles (filter #(= "AWS::IAM::Role" (:Type (val %))) (:Resources template))]]
     (testing "CloudFormation names the roles, so the stack deploys with CAPABILITY_IAM"
-      (is (= (cond-> #{:ApiFunctionRole :EraseFunctionRole} stripe? (conj :BillingFunctionRole))
+      (is (= (cond-> #{:ApiFunctionRole} stripe? (conj :BillingFunctionRole))
              (set (keys roles))))
       (doseq [[id role] roles]
         (is (nil? (get-in role [:Properties :RoleName])) (name id))))))
-
-(deftest erase-function
-  (doseq [stripe? [false true]
-          :let [template (cfn stripe?)
-                erase (properties template :EraseFunction)
-                arn {"Fn::Sub" "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanpitch-erase"}]]
-    (testing "the erase handler runs the same zip, only on asynchronous invocations from api"
-      (is (= ["provided.al2023" ["x86_64"] "erase" "dist/api.zip" 1024 120]
-             ((juxt :Runtime :Architectures :Handler :CodeUri :MemorySize :Timeout) erase)))
-      (is (= {"Fn::Sub" "${Prefix}-sanpitch-erase"} (:FunctionName erase)) "the name the api role's ARN names")
-      (is (= {:SANPITCH_TABLE {:Ref :MainTable}} (env template :EraseFunction)))
-      (is (= {:Ref :EraseFunction} (:SANPITCH_ERASE_FUNCTION (env template :ApiFunction))))
-      (is (= {:MaximumRetryAttempts 2
-              :DestinationConfig {:OnFailure {:Type "SQS" :Destination {"Fn::GetAtt" [:EraseDlq :Arn]}}}}
-             (:EventInvokeConfig erase)))
-      (is (false? (get-in template [:Resources :EraseDlq :Properties :SqsManagedSseEnabled])))
-      (is (nil? (:Events erase)) "no event source and no schedule"))
-    (testing "api may invoke only the erase function"
-      (is (= [{:Effect "Allow" :Action ["lambda:InvokeFunction"] :Resource arn}]
-             (filter #(some (fn [a] (str/starts-with? a "lambda:")) (actions %))
-                     (statements template :ApiFunctionRole)))))
-    (testing "the erase role reads, puts and deletes table items and sends only to its DLQ"
-      (let [erase-statements (statements template :EraseFunctionRole)]
-        (is (= (set sanpitch/erase-item-actions)
-               (set (filter #(str/starts-with? % "dynamodb:") (mapcat actions erase-statements)))))
-        (is (= #{"logs:CreateLogStream" "logs:PutLogEvents" "sqs:SendMessage"}
-               (set (remove #(str/starts-with? % "dynamodb:") (mapcat actions erase-statements)))))))))
 
 (deftest data-resources
   (let [template (cfn false)
@@ -161,7 +134,8 @@
       (is (= 1 (:ReservedConcurrentExecutions billing)))
       (is (= 2 (get-in billing [:EventInvokeConfig :MaximumRetryAttempts])))
       (is (= "dist/api.zip" (:CodeUri billing)))
-      (is (not-any? #(str/starts-with? (name %) "SANPITCH_COGNITO") (keys (env with :BillingFunction)))))
+      (is (= #{:SANPITCH_TABLE :STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PRICE_MAX :STRIPE_PRICE_ULTRA}
+             (set (keys (env with :BillingFunction))))))
     (is (= {:Arn {"Fn::GetAtt" [:BillingDlq :Arn]}}
            (:DeadLetterConfig (first (:Targets (properties with :StripeRule))))))))
 
