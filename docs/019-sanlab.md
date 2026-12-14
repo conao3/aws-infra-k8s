@@ -1,6 +1,6 @@
 # 019: sanlab
 
-The `sanlab` module provisions the serverless AWS infrastructure for [sancode-org/sanlab](https://github.com/sancode-org/sanlab) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Node.js Lambda (`api`) that serves the web SPA, GraphQL API, and `/distros/alpine.erofs`, backed by one DynamoDB single-table (`<prefix>-sanlab`) and the shared Cognito User Pool. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event, and a DLQ for failed events. An `erasure` Lambda erases a closed account's data when `api` invokes it asynchronously for an operator's erasure request; a run that nears its deadline invokes it again, and failed runs go to its own DLQ. No Lambda runs on a schedule. It does not run on k8s and is excluded from `deploy all`.
+The `sanlab` module provisions the serverless AWS infrastructure for [sancode-org/sanlab](https://github.com/sancode-org/sanlab) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Node.js Lambda (`api`) that serves the web SPA, GraphQL API, and `/distros/alpine.erofs`, backed by one DynamoDB single-table (`<prefix>-sanlab`) and the shared Cognito User Pool. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event, and a DLQ for failed events. No Lambda runs on a schedule. It does not run on k8s and is excluded from `deploy all`.
 
 ## Architecture Diagram
 
@@ -16,10 +16,6 @@ flowchart LR
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanlab-billing (nodejs24.x, x86_64, 256 MB, 30 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanlab-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
-  ApiFn -- "async Invoke per erasure request" --> ErasureFn["Lambda: <prefix>-sanlab-erasure (nodejs24.x, x86_64, 256 MB, 120 s)"]
-  ErasureFn -- "async Invoke of the next run near its deadline" --> ErasureFn
-  ErasureFn -- "on failure after 2 retries" --> ErasureDlq["SQS: <prefix>-sanlab-erasure-dlq (14 d, no SSE)"]
-  ErasureFn <--> Table
 ```
 
 ## Stacks
@@ -30,26 +26,25 @@ Two stacks per environment, plus the shared `cognito` stack:
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with app client `<prefix>-user-pool-client-sanlab` (export `<prefix>-SanlabUserPoolClient`) |
 | `<prefix>-sanlab-certificate` | `deploy sanlab-certificate` | Regional ACM certificate in `ap-northeast-1` for `<env>-sanlab.sancode.dev` (prd `sanlab.sancode.dev`), export `<prefix>-SanlabCertificateArn` |
-| `<prefix>-sanlab` | `deploy sanlab` | HTTP API v2, `api` and `erasure` Lambdas, the erasure DLQ, DynamoDB `<prefix>-sanlab`, CloudWatch LogGroups, and (when all Stripe SSM parameters exist) EventBridge bus/rule invoking the `billing` Lambda, and the billing DLQ |
+| `<prefix>-sanlab` | `deploy sanlab` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanlab`, CloudWatch LogGroups, and (when all Stripe SSM parameters exist) EventBridge bus/rule invoking the `billing` Lambda, and the billing DLQ |
 
 ## AWS Resources
 
 | Group | Resources |
 |---|---|
 | Entry | API Gateway HTTP API `<prefix>-sanlab-http` with one `$default` route (`AuthorizationType: NONE`) to `api` (`AWS_PROXY`, payload 2.0, integration timeout 30 s), stage `$default` (auto-deploy, 20 req/s, burst 40, JSON access logs excluding headers, cookies, query strings, and bodies). With the certificate: regional custom domain (`TLS_1_2`), API mapping, and `DisableExecuteApiEndpoint: true` |
-| Compute | Lambda `<prefix>-sanlab-api` (29 s, 1024 MB, `index.handler`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 256 MB, `billing.handler`, invoked asynchronously by the Stripe rule, reserved concurrency 1): `nodejs24.x`, `x86_64`, JSON logs, shared code bundle, dedicated least-privilege IAM role each. `<prefix>-sanlab-erasure` (120 s, 256 MB, `erasure.handler`) runs only when invoked asynchronously by `api` or by itself, with `EventInvokeConfig` `MaximumRetryAttempts: 2` and `OnFailure` to DLQ `<prefix>-sanlab-erasure-dlq` (`MessageRetentionPeriod: 1209600`, `SqsManagedSseEnabled: false`, TLS-only policy); it has no event source and no schedule. `RecursiveLoop: Terminate`: Lambda stops a chain of about 16 self-invocations and sends the next event to the DLQ |
+| Compute | Lambda `<prefix>-sanlab-api` (29 s, 1024 MB, `index.handler`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 256 MB, `billing.handler`, invoked asynchronously by the Stripe rule, reserved concurrency 1): `nodejs24.x`, `x86_64`, JSON logs, shared code bundle, dedicated least-privilege IAM role each |
 | Data | Single DynamoDB table `<prefix>-sanlab` (`pk` HASH String, `sk` RANGE String, `PAY_PER_REQUEST`, PITR enabled, `DeletionProtectionEnabled: true`, TTL enabled on `ttl`). Default DynamoDB encryption at rest (no KMS CMK) |
 | Assets | S3 bucket `AssetsBucket` (export `<prefix>-SanlabAssetsBucket`): private (`PublicAccessBlockConfiguration` all true), `BucketOwnerEnforced`, SSE-S3, TLS-only policy, CORS allowing `GET`/`HEAD` + `Range` header and exposing `Accept-Ranges`/`Content-Range`/`Content-Length`/`ETag`. Stores large binaries (`assets/*.wasm`, `distros/*.erofs`) that exceed API Gateway/Lambda 6 MB payload limits; `api` redirects those paths via 302 presigned URLs |
 | Billing (Stripe only) | `AWS::Events::EventBus` named after `StripeEventSourceName`, rule `<prefix>-sanlab-stripe` (`source` prefix `aws.partner/stripe.com`) targeting the `billing` Lambda (`RetryPolicy.MaximumEventAgeInSeconds: 86400`, `DeadLetterConfig` to the DLQ; `AWS::Lambda::Permission` for `events.amazonaws.com` from this rule only). `billing` has `EventInvokeConfig` `MaximumRetryAttempts: 2` with `OnFailure` to DLQ `<prefix>-sanlab-billing-dlq` (`MessageRetentionPeriod: 1209600`, `SqsManagedSseEnabled: false`); the DLQ policy enforces TLS-only (`aws:SecureTransport`) and allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule |
-| Logs | `/aws/lambda/<prefix>-sanlab-api`, `/aws/lambda/<prefix>-sanlab-erasure`, `/aws/lambda/<prefix>-sanlab-billing` (with Stripe), `/aws/apigateway/<prefix>-sanlab-http-access` (30-day retention). Zero CloudWatch Alarms and zero notification SNS topics |
+| Logs | `/aws/lambda/<prefix>-sanlab-api`, `/aws/lambda/<prefix>-sanlab-billing` (with Stripe), `/aws/apigateway/<prefix>-sanlab-http-access` (30-day retention). Zero CloudWatch Alarms and zero notification SNS topics |
 
 ### Lambda IAM Permissions
 
 | Function | Permissions |
 |---|---|
-| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; `lambda:InvokeFunction` on `<prefix>-sanlab-erasure`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
+| `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
 | `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem` on `<prefix>-sanlab`; `sqs:SendMessage` on `<prefix>-sanlab-billing-dlq`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
-| `erasure` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-erasure`; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on `<prefix>-sanlab`; `lambda:InvokeFunction` on `<prefix>-sanlab-erasure` (itself); `sqs:SendMessage` on `<prefix>-sanlab-erasure-dlq` |
 
 ## SSM Parameters and Secrets Manager Inventory
 
@@ -70,8 +65,7 @@ Billing resources and Stripe environment variables are included **only when all 
 
 | Variable | Value | Consuming Lambda Function(s) |
 |---|---|---|
-| `SANLAB_TABLE_NAME` | `<prefix>-sanlab` (`Ref: SanlabTable`) | `api`, `billing`, `erasure` |
-| `SANLAB_ERASURE_FUNCTION` | `<prefix>-sanlab-erasure` (`Ref: ErasureFunction`) | `api` |
+| `SANLAB_TABLE_NAME` | `<prefix>-sanlab` (`Ref: SanlabTable`) | `api`, `billing` |
 | `SANLAB_ASSETS_BUCKET` | `Ref: AssetsBucket` | `api` |
 | `COGNITO_USER_POOL_ID` | Export `<prefix>-UserPool` | `api` |
 | `COGNITO_CLIENT_ID` | Export `<prefix>-SanlabUserPoolClient` | `api` |
@@ -83,10 +77,9 @@ Billing resources and Stripe environment variables are included **only when all 
 
 | Item | Contract |
 |---|---|
-| Code bundle | `~/ghq/github.com/sancode-org/sanlab/apps/api/dist/lambda` (overridable via `SANLAB_DIST`) containing `index.mjs`, `billing.mjs`, `erasure.mjs`, `schema.graphql`, and `web/` (including `web/distros/alpine.erofs`). `deploy sanlab` aborts if any of the five entries is missing |
+| Code bundle | `~/ghq/github.com/sancode-org/sanlab/apps/api/dist/lambda` (overridable via `SANLAB_DIST`) containing `index.mjs`, `billing.mjs`, `schema.graphql`, and `web/` (including `web/distros/alpine.erofs`). `deploy sanlab` aborts if any of the four entries is missing |
 | `index.handler` | HTTP API payload 2.0 serving the SPA, `/api/graphql`, `/embed/*`, `/invite/*`, `/distros/alpine.erofs`, and billing endpoints. Logs single-line JSON to stdout. Enforces Cloudflare source IP filtering when `SANLAB_ALLOWED_SOURCES=cloudflare` |
 | `billing.handler` | Invoked asynchronously by the Stripe rule with the EventBridge event of one Stripe subscription event (`detail` is the Stripe event object). Throws on failure; Lambda retries twice, then sends the event to the DLQ |
-| `erasure.handler` | Invoked asynchronously (InvocationType `Event`) with `{"userId":"…"}` by `api`, by the owner, or by its own run that stops before its deadline (`{"userId":"…","auditAfter":"…"}`; the runtime's `AWS_LAMBDA_FUNCTION_NAME` names the function to invoke). Throws on failure; Lambda retries twice, then sends the invocation record to the erasure DLQ |
 | DynamoDB table | `<prefix>-sanlab` with string keys `pk` (HASH) and `sk` (RANGE), and TTL attribute `ttl` |
 
 ## Cognito App Client
@@ -179,7 +172,7 @@ Run in Stripe **test mode** for `dev` and **live mode** for `prd`. Register `ale
 
 ### 4. Build Lambda Bundle and Deploy `sanlab`
 
-1. Build `apps/api/dist/lambda` in `~/ghq/github.com/sancode-org/sanlab` so `index.mjs`, `billing.mjs`, `erasure.mjs`, `schema.graphql`, and `web/` exist.
+1. Build `apps/api/dist/lambda` in `~/ghq/github.com/sancode-org/sanlab` so `index.mjs`, `billing.mjs`, `schema.graphql`, and `web/` exist.
 2. Deploy the stack:
    ```bash
    nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanlab
@@ -232,15 +225,14 @@ nix develop --command sam validate --lint --template-file target/cfn/sanlab-with
     --cli-binary-format raw-in-base64-out --payload file://event.json /dev/null
   aws sqs delete-message --queue-url <dlq-url> --receipt-handle <receipt-handle>
   ```
-- **Erasure DLQ**: `<prefix>-sanlab-erasure-dlq` (output `SanlabErasureDlqUrl`) holds erasure runs that failed three invocations and the next run of a chain that Lambda's recursive loop detection stopped (the event in `requestPayload`, or the message body). Fix the root cause and invoke `<prefix>-sanlab-erasure` again with that payload (`--invocation-type Event`); a run is idempotent. Then delete the message.
 - **Teardown**: disable deletion protection on `<prefix>-sanlab`, delete `<prefix>-sanlab`, then delete `<prefix>-sanlab-certificate`. Remove Cloudflare CNAME/Access rules and the Stripe EventBridge destination.
 
 ## Daily Monitoring Checklist
 
 Per `san-products.md`, no CloudWatch Alarms or notification SNS topics are deployed. Run the following daily active checks on both dev and prd:
 
-1. **DLQ depth**: confirm `ApproximateNumberOfMessagesVisible` is `0` on `<prefix>-sanlab-billing-dlq` and `<prefix>-sanlab-erasure-dlq`.
-2. **Lambda Errors & Throttles**: check `Errors` and `Throttles` metrics for `<prefix>-sanlab-api`, `<prefix>-sanlab-billing` and `<prefix>-sanlab-erasure`.
+1. **DLQ depth**: confirm `ApproximateNumberOfMessagesVisible` is `0` on `<prefix>-sanlab-billing-dlq`.
+2. **Lambda Errors & Throttles**: check `Errors` and `Throttles` metrics for `<prefix>-sanlab-api` and `<prefix>-sanlab-billing`.
 3. **HTTP API 5xx**: check `5xx` count on `<prefix>-sanlab-http`.
 4. **Error logs**: query `/aws/lambda/<prefix>-sanlab-api` and `/aws/lambda/<prefix>-sanlab-billing` in CloudWatch Logs Insights for `ERROR`-level entries.
 5. **External alerts**: check `alerm+sanlab@sancode.dev` for Stripe or AWS notices.
@@ -265,7 +257,6 @@ Estimated baseline monthly AWS cost in `ap-northeast-1` (excluding Cloudflare an
 | API Gateway HTTP API v2 | ~$0.00 | ~$0.10 | $1.00 / 1M requests |
 | Lambda `api` (x86_64, 1024 MB) | ~$0.00 | ~$0.50–$2.00 | Free tier covers 400k GB-s/mo |
 | Lambda `billing` (x86_64, 256 MB, one invocation per Stripe event) | ~$0.00 | ~$0.00 | Runs only when Stripe sends a subscription event |
-| Lambda `erasure` (x86_64, 256 MB) and its DLQ | ~$0.00 | ~$0.00 | Runs only for an erasure request |
 | DynamoDB (`PAY_PER_REQUEST`, PITR) | ~$0.05–$0.25 | ~$0.50–$2.00 | On-demand RCU/WCU + ~$0.20/GB-mo PITR storage |
 | SQS DLQ + EventBridge Partner Bus | ~$0.00 | ~$0.00 | The DLQ is only written on failures; minimal Stripe events |
 | CloudWatch Logs (30-day retention) | ~$0.05 | ~$0.50 | $0.76/GB ingestion in `ap-northeast-1` |

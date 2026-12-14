@@ -6,11 +6,9 @@
    When all six Stripe SSM parameters under `/<prefix>/sanlab/stripe-*` exist,
    the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda
    asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`),
-   and the `billing` Lambda. The `erasure` Lambda erases a closed account's data; the `api` Lambda invokes it
-   asynchronously for an operator's erasure request, and a run that nears its deadline invokes it again
-   (failures -> `erasure-dlq`). No Lambda runs on a schedule.
+   and the `billing` Lambda. No Lambda runs on a schedule.
    Not deployed on k8s and excluded from `deploy all`.
-   Code bundle: `apps/api/dist/lambda` (`index.mjs`, `billing.mjs`, `erasure.mjs`, `schema.graphql`, `web/`)."
+   Code bundle: `apps/api/dist/lambda` (`index.mjs`, `billing.mjs`, `schema.graphql`, `web/`)."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -28,24 +26,15 @@
 ;; Lambda retries for the asynchronous billing invocation, and how long the rule retries delivery.
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
-(def erasure-timeout-sec 120)
-(def erasure-memory-mb 256)
-;; Lambda retries for an asynchronous erasure run; a run is idempotent.
-(def erasure-max-retries 2)
 (def log-retention-days 30)
 (def runtime "nodejs24.x")
 ;; Required entries in the Lambda bundle directory.
-(def dist-entries ["index.mjs" "billing.mjs" "erasure.mjs" "schema.graphql" "web"])
+(def dist-entries ["index.mjs" "billing.mjs" "schema.graphql" "web"])
 
 ;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
 (def item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
    "dynamodb:Query" "dynamodb:ConditionCheckItem"])
-
-;; Erasure reads items and owner copies, deletes them one DeleteItem each, and rewrites audit entries
-;; and the user record with PutItem. It sends no TransactWriteItems.
-(def erasure-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 
 ;; Billing reads users by customer or id, claims card fingerprints, updates subscriptions, and appends audit entries.
 (def billing-item-actions
@@ -195,27 +184,6 @@
        :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
       (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
-;; --- Account erasure (asynchronous invocations only; failures -> DLQ) ---
-
-(defn resource-erasure-dlq []
-  {:Type "AWS::SQS::Queue"
-   :Properties
-   {:QueueName (prefix-name "erasure-dlq")
-    :MessageRetentionPeriod 1209600
-    :SqsManagedSseEnabled false}})
-
-(defn resource-erasure-dlq-policy []
-  {:Type "AWS::SQS::QueuePolicy"
-   :Properties
-   {:Queues [{:Ref :ErasureDlq}]
-    :PolicyDocument
-    {:Version "2012-10-17"
-     :Statement [(secure-transport-deny "sqs:*" (get-att :ErasureDlq :Arn))]}}})
-
-;; The function's ARN from its name, so that a role can name it without a dependency cycle.
-(def erasure-function-arn
-  (sub "arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${Prefix}-sanlab-erasure"))
-
 ;; --- IAM (least privilege per function) ---
 
 (defn- lambda-role [policy-name log-group statements]
@@ -255,10 +223,7 @@
            :Resource (sub "${AssetsBucket.Arn}/*")}
           {:Effect "Allow"
            :Action "s3:ListBucket"
-           :Resource (get-att :AssetsBucket :Arn)}
-          {:Effect "Allow"
-           :Action "lambda:InvokeFunction"
-           :Resource erasure-function-arn}]
+           :Resource (get-att :AssetsBucket :Arn)}]
          (secret-statements :api stripe?))))
 
 (defn resource-billing-function-role []
@@ -272,20 +237,6 @@
            :Action ["sqs:SendMessage"]
            :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing true))))
-
-(defn resource-erasure-function-role []
-  (lambda-role
-   "sanlab-erasure"
-   :ErasureLogGroup
-   [{:Effect "Allow"
-     :Action erasure-item-actions
-     :Resource (get-att :SanlabTable :Arn)}
-    {:Effect "Allow"
-     :Action "lambda:InvokeFunction"
-     :Resource erasure-function-arn}
-    {:Effect "Allow"
-     :Action ["sqs:SendMessage"]
-     :Resource (get-att :ErasureDlq :Arn)}]))
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -312,7 +263,6 @@
      (merge
       {:SANLAB_TABLE_NAME {:Ref :SanlabTable}
        :SANLAB_ASSETS_BUCKET {:Ref :AssetsBucket}
-       :SANLAB_ERASURE_FUNCTION {:Ref :ErasureFunction}
        :COGNITO_USER_POOL_ID (import-value "UserPool")
        :COGNITO_CLIENT_ID (import-value "SanlabUserPoolClient")
        :AUTH_DOMAIN (import-value "UserPoolDomain")
@@ -345,28 +295,6 @@
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
                                      :Destination (get-att :BillingDlq :Arn)}}}}})
-
-(defn resource-erasure-function [code-uri]
-  {:Type "AWS::Serverless::Function"
-   :DependsOn ["ErasureLogGroup"]
-   :Properties
-   {:FunctionName (prefix-name "erasure")
-    :Runtime runtime
-    :Architectures ["x86_64"]
-    :Handler "erasure.handler"
-    :CodeUri code-uri
-    :LoggingConfig {:LogFormat "JSON"}
-    :Timeout erasure-timeout-sec
-    :MemorySize erasure-memory-mb
-    :Role (get-att :ErasureFunctionRole :Arn)
-    :Environment {:Variables {:SANLAB_TABLE_NAME {:Ref :SanlabTable}}}
-    ;; Lambda stops a chain of about 16 self-invocations and sends the next event to the DLQ,
-    ;; where the operator replays it; Terminate keeps that bound on a run-away chain.
-    :RecursiveLoop "Terminate"
-    :EventInvokeConfig
-    {:MaximumRetryAttempts erasure-max-retries
-     :DestinationConfig {:OnFailure {:Type "SQS"
-                                     :Destination (get-att :ErasureDlq :Arn)}}}}})
 
 ;; --- API Gateway: HTTP API (`$default` route, application-level auth) ---
 
@@ -497,12 +425,6 @@
       :ApiFunctionRole (resource-api-function-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
 
-      :ErasureLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanlab-erasure"))
-      :ErasureDlq (resource-erasure-dlq)
-      :ErasureDlqPolicy (resource-erasure-dlq-policy)
-      :ErasureFunctionRole (resource-erasure-function-role)
-      :ErasureFunction (resource-erasure-function code-uri)
-
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpDefaultRoute (resource-http-route)
@@ -528,9 +450,7 @@
       {:SanlabPublicUrl (public-url)
        :SanlabTable {:Ref :SanlabTable}
        :SanlabAssetsBucket {:Ref :AssetsBucket}
-       :SanlabApiFunction {:Ref :ApiFunction}
-       :SanlabErasureFunction {:Ref :ErasureFunction}
-       :SanlabErasureDlqUrl {:Ref :ErasureDlq}})
+       :SanlabApiFunction {:Ref :ApiFunction}})
      (when stripe?
        {:SanlabBillingFunction {:Value {:Ref :BillingFunction}}
         :SanlabBillingDlqUrl {:Value {:Ref :BillingDlq}}})
