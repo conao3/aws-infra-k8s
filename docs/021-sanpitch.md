@@ -12,7 +12,7 @@ flowchart LR
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanpitchUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanpitch-main (pk/sk + gsi1, TTL ttl, PITR, DeletionProtection)"]
   ApiFn -- "GetObject, ListBucket; /api/assets/<key> -> presigned URL" --> S3["S3: AssetsBucket (private, SSE-S3 AES256, TLS-only, CORS)"]
-  Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule (metadata.app = sanpitch)"]
+  Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule (aws.partner/stripe.com)"]
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanpitch-billing (same zip, 1024 MB, 60 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanpitch-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
@@ -40,7 +40,7 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 | `ApiFunction` | Lambda `<prefix>-sanpitch-api` | `provided.al2023`, x86_64, handler `api`, 1024 MB, 29 s, JSON log format, log group `/aws/lambda/<prefix>-sanpitch-api` |
 | `MainTable` | DynamoDB `<prefix>-sanpitch-main` | On-demand, `pk`/`sk` strings, GSI `gsi1` (`gsi1pk`/`gsi1sk`, projection ALL), TTL attribute `ttl`, PITR, deletion protection, default AWS owned key (`SSESpecification: {SSEEnabled: false}`), `DeletionPolicy`/`UpdateReplacePolicy` `Retain` |
 | `AssetsBucket`, `AssetsBucketPolicy` | S3 bucket (generated name, output `SanpitchAssetsBucket`) | Block Public Access, bucket owner enforced, SSE-S3 AES256, policy denying non-TLS requests, incomplete multipart uploads aborted after 1 day, `Retain`. CORS rule `app-download`: `GET` and `HEAD` from `SANPITCH_PUBLIC_URL`, plus `http://localhost:4173` on dev; exposes `Content-Length` and `ETag`; `MaxAge` 3600 |
-| `StripeEventBus`, `StripeRule` | EventBridge bus on the Stripe partner event source, rule `<prefix>-sanpitch-stripe` | Stripe only. Pattern `source` prefix `aws.partner/stripe.com` and `detail.data.object.metadata.app = ["sanpitch"]`; target `billing` with `MaximumEventAgeInSeconds` 86400 and a dead-letter queue |
+| `StripeEventBus`, `StripeRule` | EventBridge bus on the Stripe partner event source, rule `<prefix>-sanpitch-stripe` | Stripe only. Pattern `source` prefix `aws.partner/stripe.com`; the billing handler ignores customers that no open Sanpitch user stores; target `billing` with `MaximumEventAgeInSeconds` 86400 and a dead-letter queue |
 | `BillingFunction` | Lambda `<prefix>-sanpitch-billing` | Stripe only. Same zip as `api`, handler `billing`, 1024 MB, 60 s, reserved concurrency 1, `EventInvokeConfig` 2 retries with on-failure destination `billing-dlq` |
 | `BillingDlq`, `BillingDlqPolicy` | SQS `<prefix>-sanpitch-billing-dlq` | Stripe only. 14 days retention, `SqsManagedSseEnabled: false`, `sqs:SendMessage` allowed only from the rule, non-TLS denied |
 | `EraseFunction` | Lambda `<prefix>-sanpitch-erase` | Same zip as `api`, handler `erase`, 1024 MB, 120 s, log group `/aws/lambda/<prefix>-sanpitch-erase`. No event source and no schedule: only `api` invokes it, asynchronously, for an operator's erasure (contract P11). `EventInvokeConfig` 2 retries (a run is idempotent) with on-failure destination `erase-dlq` |
@@ -95,7 +95,7 @@ Secrets Manager is not used (`0` secrets). Parameters are SSM Parameter Store St
 | `/<prefix>/sanpitch/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Stripe Customer Portal configuration ID (`bpc_...`) scoped to the sanpitch prices |
 | `/<prefix>/sanpitch/stripe-event-source` | Stack parameter `StripeEventSourceName` | EventBridge bus and rule | Stripe EventBridge destination partner source (`aws.partner/stripe.com/ed_...`) |
 
-`deploy sanpitch` stops unless all six Stripe parameters exist, because the app refuses to start without its Stripe settings (the template generator still renders a stack without them for review), and the event source name always comes from `stripe-event-source` (not from `STRIPE_EVENT_SOURCE_NAME`). Stripe objects for sanpitch must carry `metadata.app = sanpitch` to reach `billing`. Write values without leading or trailing whitespace (`deploy sanpitch` stops on such values and on `SecureString` parameters).
+`deploy sanpitch` stops unless all six Stripe parameters exist, because the app refuses to start without its Stripe settings (the template generator still renders a stack without them for review), and the event source name always comes from `stripe-event-source` (not from `STRIPE_EVENT_SOURCE_NAME`). The billing handler matches events by stored customer and ignores other products' customers. Write values without leading or trailing whitespace (`deploy sanpitch` stops on such values and on `SecureString` parameters).
 
 ## Cognito App Client
 
@@ -168,7 +168,7 @@ After a deploy:
 - The `execute-api` endpoint (output `SanpitchApiEndpoint`) refuses requests once the custom domain exists.
 - Sign-in through `dev-auth-k8s.sancode.dev` returns to `/auth/callback`.
 - `aws lambda get-function-configuration --function-name <prefix>-sanpitch-api --query Environment.Variables` shows the variables above.
-- With Stripe: `aws events list-event-sources` shows the partner source `ACTIVE`, and a test-mode subscription event with `metadata.app = sanpitch` invokes `<prefix>-sanpitch-billing`.
+- With Stripe: `aws events list-event-sources` shows the partner source `ACTIVE`, and a test-mode Stripe event invokes `<prefix>-sanpitch-billing`.
 
 ## Monitoring
 

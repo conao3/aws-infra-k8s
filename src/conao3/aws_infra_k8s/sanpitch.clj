@@ -5,7 +5,7 @@
    - DynamoDB on-demand `<prefix>-sanpitch-main` (pk/sk + gsi1 + TTL `ttl`)
    - S3 private `assets` bucket (SSE-S3 AES256, TLS-only, CORS GET/HEAD from the app origin); `api` answers
      /api/assets/<key> with a presigned GET URL that the browser downloads
-   - Optional Stripe EventBridge rule (`metadata.app = sanpitch`) -> Lambda `billing` (same zip as `api`), invoked
+   - Optional Stripe EventBridge rule (`source` prefix `aws.partner/stripe.com`) -> Lambda `billing` (same zip as `api`), invoked
      asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`).
    - Lambda `erase` (same zip) does the work of an operator's account erasure (contract P11); `api` invokes it
      asynchronously (failures -> `erase-dlq`). No Lambda runs on a schedule.
@@ -205,8 +205,7 @@
    :Properties
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
-    :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]
-                   :detail {:data {:object {:metadata {:app ["sanpitch"]}}}}}
+    :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
     :Targets [{:Id "BillingFunction"
                :Arn (get-att :BillingFunction :Arn)
                :RetryPolicy {:MaximumEventAgeInSeconds billing-rule-max-event-age-sec}

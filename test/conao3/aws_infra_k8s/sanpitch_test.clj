@@ -155,8 +155,7 @@
     (is (empty? (filter #(contains? (:Resources without) %)
                         [:BillingFunction :BillingDlq :StripeEventBus :StripeRule :BillingFunctionRole])))
     (is (not (contains? (:Parameters without) :StripeEventSourceName)))
-    (is (= {:source [{:prefix "aws.partner/stripe.com"}]
-            :detail {:data {:object {:metadata {:app ["sanpitch"]}}}}}
+    (is (= {:source [{:prefix "aws.partner/stripe.com"}]}
            (:EventPattern (properties with :StripeRule))))
     (let [billing (properties with :BillingFunction)]
       (is (= 1 (:ReservedConcurrentExecutions billing)))
