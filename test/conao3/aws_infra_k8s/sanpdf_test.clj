@@ -56,3 +56,48 @@
               forbidden ["dynamodb:Scan" "dynamodb:UpdateItem" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"]]
         (t/is (not (some #{forbidden} (table-actions role)))
               (str role " must not allow " forbidden))))))
+
+(t/deftest images-bucket-security-and-least-privilege
+  (doseq [stripe? [true false]
+          :let [tmpl (template stripe?)
+                bucket (get-in tmpl [:Resources :ImagesBucket])
+                bucket-props (:Properties bucket)
+                policy-stmts (get-in tmpl [:Resources :ImagesBucketPolicy :Properties :PolicyDocument :Statement])
+                api-stmts (statements tmpl :ApiFunctionRole)
+                s3-actions-for (fn [stmts resource]
+                                 (->> stmts
+                                      (filter #(= resource (:Resource %)))
+                                      (mapcat (fn [s]
+                                                (let [a (:Action s)]
+                                                  (if (string? a) [a] a))))
+                                      vec))]]
+    (t/testing (str "stripe? " stripe?)
+      (t/is (= "Retain" (:DeletionPolicy bucket)))
+      (t/is (= "Retain" (:UpdateReplacePolicy bucket)))
+      (t/is (= {:BlockPublicAcls true
+                :BlockPublicPolicy true
+                :IgnorePublicAcls true
+                :RestrictPublicBuckets true}
+               (:PublicAccessBlockConfiguration bucket-props)))
+      (t/is (= [{:ObjectOwnership "BucketOwnerEnforced"}]
+               (get-in bucket-props [:OwnershipControls :Rules])))
+      (t/is (= "AES256"
+               (get-in bucket-props [:BucketEncryption :ServerSideEncryptionConfiguration 0
+                                     :ServerSideEncryptionByDefault :SSEAlgorithm])))
+      (t/is (= 1 (get-in bucket-props [:LifecycleConfiguration :Rules 0
+                                       :AbortIncompleteMultipartUpload :DaysAfterInitiation])))
+      (t/is (= "DenyInsecureTransport" (:Sid (first policy-stmts))))
+      (t/is (= {:Ref :ImagesBucket}
+               (get-in tmpl [:Resources :ApiFunction :Properties :Environment :Variables :SANPDF_IMAGES_BUCKET])))
+      (t/is (= {:Ref :ImagesBucket}
+               (get-in tmpl [:Outputs :SanpdfImagesBucket :Value])))
+      (t/is (= ["s3:GetObject" "s3:PutObject"]
+               (s3-actions-for api-stmts {"Fn::Sub" "${ImagesBucket.Arn}/*"})))
+      (t/is (= ["s3:ListBucket"]
+               (s3-actions-for api-stmts {"Fn::GetAtt" [:ImagesBucket :Arn]})))
+      (t/is (not-any? #{"s3:DeleteObject" "s3:*"}
+                      (mapcat (fn [s] (let [a (:Action s)] (if (string? a) [a] a))) api-stmts)))
+      (when stripe?
+        (t/is (empty? (filter #(some (fn [a] (re-find #"^s3:" a))
+                                     (let [act (:Action %)] (if (string? act) [act] act)))
+                              (statements tmpl :BillingFunctionRole))))))))

@@ -1,8 +1,9 @@
 (ns conao3.aws-infra-k8s.sanpdf
   "sanpdf (sancode-org/sanpdf) serverless AWS infrastructure in ap-northeast-1.
    Cloudflare (proxied) fronts an API Gateway HTTP API v2 that invokes Lambda `api`
-   (SPA, GraphQL API, and stateless non-kintone SaaS connector proxy), backed by a
-   single DynamoDB table `<prefix>-sanpdf` and the shared Cognito User Pool (`cognito` stack).
+   (SPA, GraphQL API, template image store, and stateless non-kintone SaaS connector proxy),
+   backed by a single DynamoDB table `<prefix>-sanpdf`, a private S3 bucket for template images,
+   and the shared Cognito User Pool (`cognito` stack).
    When all six Stripe SSM parameters under `/<prefix>/sanpdf/stripe-*` exist,
    the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda
    asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`),
@@ -42,6 +43,10 @@
 ;; Billing reads users by customer or id, lists customers, claims card fingerprints, and writes profiles.
 (def billing-item-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem"])
+
+;; Object-level S3 actions for user template images (HeadObject is authorized by s3:GetObject).
+(def image-object-actions
+  ["s3:GetObject" "s3:PutObject"])
 
 ;; --- SSM parameters (`/<prefix>/sanpdf/<name>`) ---
 ;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<ENV>_SSM_PARAM`
@@ -109,6 +114,32 @@
     :DeletionProtectionEnabled true
     :TimeToLiveSpecification {:AttributeName "ttl"
                               :Enabled true}}})
+
+(defn resource-images-bucket []
+  {:Type "AWS::S3::Bucket"
+   :DeletionPolicy "Retain"
+   :UpdateReplacePolicy "Retain"
+   :Properties
+   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+                                     :BlockPublicPolicy true
+                                     :IgnorePublicAcls true
+                                     :RestrictPublicBuckets true}
+    :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
+    :BucketEncryption {:ServerSideEncryptionConfiguration
+                       [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
+    :LifecycleConfiguration
+    {:Rules [{:Id "abort-incomplete-uploads"
+              :Status "Enabled"
+              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}]}}})
+
+(defn resource-images-bucket-policy []
+  {:Type "AWS::S3::BucketPolicy"
+   :Properties
+   {:Bucket {:Ref :ImagesBucket}
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "s3:*" [(get-att :ImagesBucket :Arn)
+                                                (sub "${ImagesBucket.Arn}/*")])]}}})
 
 ;; --- Stripe billing events (Partner Event Source -> EventBridge Bus -> Rule -> billing, failures -> DLQ) ---
 
@@ -192,7 +223,14 @@
    :ApiLogGroup
    (into [{:Effect "Allow"
            :Action item-actions
-           :Resource (get-att :SanpdfTable :Arn)}]
+           :Resource (get-att :SanpdfTable :Arn)}
+          {:Effect "Allow"
+           :Action image-object-actions
+           :Resource (sub "${ImagesBucket.Arn}/*")}
+          ;; Lets GET/HEAD of a missing template image key answer 404 instead of 403.
+          {:Effect "Allow"
+           :Action ["s3:ListBucket"]
+           :Resource (get-att :ImagesBucket :Arn)}]
          (secret-statements :api stripe?))))
 
 (defn resource-billing-function-role []
@@ -231,6 +269,7 @@
     {:Variables
      (merge
       {:SANPDF_TABLE_NAME {:Ref :SanpdfTable}
+       :SANPDF_IMAGES_BUCKET {:Ref :ImagesBucket}
        :COGNITO_USER_POOL_ID (import-value "UserPool")
        :COGNITO_CLIENT_ID (import-value "SanpdfUserPoolClient")
        :AUTH_DOMAIN (import-value "UserPoolDomain")
@@ -361,6 +400,8 @@
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanpdf-http-access"))
 
       :SanpdfTable (resource-table)
+      :ImagesBucket (resource-images-bucket)
+      :ImagesBucketPolicy (resource-images-bucket-policy)
 
       :ApiFunctionRole (resource-api-function-role stripe?)
       :ApiFunction (resource-api-function code-uri stripe? ssm-versions)
@@ -387,6 +428,7 @@
      (a.cfn/list-outputs
       {:SanpdfPublicUrl (public-url)
        :SanpdfTable {:Ref :SanpdfTable}
+       :SanpdfImagesBucket {:Ref :ImagesBucket}
        :SanpdfApiFunction {:Ref :ApiFunction}})
      (when stripe?
        {:SanpdfBillingFunction {:Value {:Ref :BillingFunction}}
