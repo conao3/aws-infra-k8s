@@ -61,7 +61,10 @@
    ["apple-team-id" "APPLE_TEAM_ID" #{:api}]
    ["apple-private-key" "APPLE_PRIVATE_KEY" #{:api}]])
 
-(def secret-parameters #{"credential-key" "stripe-secret-key" "apple-private-key"})
+(def license-parameters
+  [["license-signing-key" "SANMEMORY_LICENSE_SIGNING_KEY" #{:api}]])
+
+(def secret-parameters #{"credential-key" "stripe-secret-key" "apple-private-key" "license-signing-key"})
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
@@ -79,10 +82,13 @@
 
 (defn- secret-statements
   "Read access (`ssm:GetParameters`) to the secret parameters function reads."
-  [function stripe? apple?]
+  [function stripe? apple? license?]
   (c.util/ssm-secret-statements
    "sanmemory"
-   (c.util/ssm-secret-names (concat core-parameters (when stripe? stripe-parameters) (when apple? apple-parameters))
+   (c.util/ssm-secret-names (concat core-parameters
+                                    (when stripe? stripe-parameters)
+                                    (when apple? apple-parameters)
+                                    (when license? license-parameters))
                             secret-parameters function)))
 
 (defn- cloudflare-ipv4-csv []
@@ -239,7 +245,7 @@
                 :Principal {:Service "lambda.amazonaws.com"}
                 :Action "sts:AssumeRole"}]})
 
-(defn resource-api-role [stripe? apple?]
+(defn resource-api-role [stripe? apple? license?]
   {:Type "AWS::IAM::Role"
    :Properties
    {:RoleName (prefix-name "api-role")
@@ -272,7 +278,7 @@
         {:Effect "Allow"
          :Action ["lambda:InvokeFunction"]
          :Resource (purge-function-arn)}]
-       (secret-statements :api stripe? apple?))}}]}})
+       (secret-statements :api stripe? apple? license?))}}]}})
 
 (defn resource-purge-role []
   {:Type "AWS::IAM::Role"
@@ -330,14 +336,14 @@
         {:Effect "Allow"
          :Action ["sqs:SendMessage"]
          :Resource (get-att :BillingDlq :Arn)}]
-       (secret-statements :billing true false))}}]}})
+       (secret-statements :billing true false false))}}]}})
 
 (defn- public-url []
   {"Fn::If" ["UseApiDomain"
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
-(defn resource-api-function [api-code-uri stripe? apple? versions]
+(defn resource-api-function [api-code-uri stripe? apple? license? versions]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["ApiLogGroup"]
    :Properties
@@ -367,7 +373,8 @@
        {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
       (ssm-env core-parameters versions :api)
       (when stripe? (ssm-env stripe-parameters versions :api))
-      (when apple? (ssm-env apple-parameters versions :api)))}}})
+      (when apple? (ssm-env apple-parameters versions :api))
+      (when license? (ssm-env license-parameters versions :api)))}}})
 
 (defn resource-billing-function [billing-code-uri versions]
   {:Type "AWS::Serverless::Function"
@@ -496,9 +503,10 @@
     :Stage "$default"}})
 
 (defn cfn
-  "stripe? adds the billing path; apple? gives `api` the Sign in with Apple key. ssm-versions maps SSM parameter
-   names to the versions their dynamic references pin (none when nil)."
-  [{:keys [api-code-uri billing-code-uri purge-code-uri stripe? apple? ssm-versions]}]
+  "stripe? adds the billing path; apple? gives `api` the Sign in with Apple key; license? gives `api`
+   the Ed25519 self-host license signing key. ssm-versions maps SSM parameter names to the versions
+   their dynamic references pin (none when nil)."
+  [{:keys [api-code-uri billing-code-uri purge-code-uri stripe? apple? license? ssm-versions]}]
   (a.cfn/template
    {:Parameters
     (merge
@@ -518,8 +526,8 @@
       :AuditTable (resource-audit-table)
       :DataBucket (resource-data-bucket)
       :DataBucketPolicy (resource-data-bucket-policy)
-      :ApiFunctionRole (resource-api-role stripe? apple?)
-      :ApiFunction (resource-api-function api-code-uri stripe? apple? ssm-versions)
+      :ApiFunctionRole (resource-api-role stripe? apple? license?)
+      :ApiFunction (resource-api-function api-code-uri stripe? apple? license? ssm-versions)
       :PurgeLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-purge"))
       :PurgeDlq (resource-purge-dlq)
       :PurgeFunctionRole (resource-purge-role)
@@ -573,6 +581,7 @@
              :purge-code-uri "placeholder/purge.zip"
              :stripe? ssm?
              :apple? ssm?
+             :license? ssm?
              :ssm-versions {}})
        w))))
 
@@ -617,7 +626,8 @@
         _ (when (and stripe? (not (fs/exists? billing-zip)))
             (throw (ex-info "Missing sanmemory-billing bootstrap.zip" {:path (str billing-zip)})))
         apple-ssm (fetch-ssm-group prefix apple-parameters)
-        versions (merge (:versions core-ssm) (:versions stripe-ssm) (:versions apple-ssm))
+        license-ssm (fetch-ssm-group prefix license-parameters)
+        versions (merge (:versions core-ssm) (:versions stripe-ssm) (:versions apple-ssm) (:versions license-ssm))
         cert-arn (find-certificate-arn prefix)
         file (fs/file "target/cfn/sanmemory.json")]
     (fs/create-dirs (fs/parent file))
@@ -628,6 +638,7 @@
              :purge-code-uri (str purge-zip)
              :stripe? stripe?
              :apple? (boolean apple-ssm)
+             :license? (boolean license-ssm)
              :ssm-versions versions})
        w))
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))

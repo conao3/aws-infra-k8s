@@ -58,7 +58,7 @@
                  :let [suffix (if stripe? "" "-without-ssm")]
                  [module template]
                  [["sanmemory" (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing"
-                                               :stripe? stripe? :apple? stripe? :ssm-versions nil})]
+                                               :stripe? stripe? :apple? stripe? :license? stripe? :ssm-versions nil})]
                   ["sanpdf" (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanpitch" (sanpitch/cfn {:code-uri "dist/api.zip" :stripe? stripe? :ssm-versions nil})]
                   ["sanlab" (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
@@ -84,10 +84,10 @@
 
 ;; Secrets that must reach a Lambda only as `<NAME>_SSM_PARAM` (a String parameter read at cold start), never as a value.
 (def plaintext-secret-names
-  #{"STRIPE_SECRET_KEY" "SANMEMORY_CREDENTIAL_KEY" "SANPDF_ENTITLEMENT_SECRET" "SANPDF_ENTITLEMENT_PRIVATE_KEY"
-    "AI_GATEWAY_API_KEY" "APPLE_PRIVATE_KEY" "FREEE_CLIENT_SECRET" "GITHUB_APP_PRIVATE_KEY" "GITHUB_APP_CLIENT_SECRET"
-    "GITHUB_WEBHOOK_SECRET" "SANCHORIS_CREDENTIAL_KEY" "SANCHORIS_STRIPE_SECRET_KEY"
-    "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
+  #{"STRIPE_SECRET_KEY" "SANMEMORY_CREDENTIAL_KEY" "SANMEMORY_LICENSE_SIGNING_KEY" "SANPDF_ENTITLEMENT_SECRET"
+    "SANPDF_ENTITLEMENT_PRIVATE_KEY" "AI_GATEWAY_API_KEY" "APPLE_PRIVATE_KEY" "FREEE_CLIENT_SECRET"
+    "GITHUB_APP_PRIVATE_KEY" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET" "SANCHORIS_CREDENTIAL_KEY"
+    "SANCHORIS_STRIPE_SECRET_KEY" "SANCHORIS_STRIPE_WEBHOOK_SECRET"})
 
 (deftest covers-every-san-stack
   (is (= #{"cognito" "sanmemory" "sanpdf" "sanpitch" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"}

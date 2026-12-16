@@ -36,3 +36,18 @@
           (is (empty? on-audit))
           (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"}
                  main-actions)))))))
+
+(deftest license-signing-key-wiring
+  (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
+    (let [with-key (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing" :purge-code-uri "dist/purge"
+                                   :stripe? true :apple? false :license? true :ssm-versions nil})
+          without-key (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing" :purge-code-uri "dist/purge"
+                                      :stripe? true :apple? false :license? false :ssm-versions nil})
+          api-env (get-in (properties with-key :ApiFunction) [:Environment :Variables])
+          billing-env (get-in (properties with-key :BillingFunction) [:Environment :Variables])
+          api-env-off (get-in (properties without-key :ApiFunction) [:Environment :Variables])]
+      (is (= {"Fn::Sub" "/${Prefix}/sanmemory/license-signing-key"}
+             (:SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM api-env)))
+      (is (not (contains? api-env :SANMEMORY_LICENSE_SIGNING_KEY)))
+      (is (not (contains? billing-env :SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM)))
+      (is (not (contains? api-env-off :SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM))))))

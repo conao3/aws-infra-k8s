@@ -37,7 +37,7 @@ flowchart LR
 
 Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter Store Standard under `/<prefix>/sanmemory/`.
 
-- `credential-key`, `stripe-secret-key` and `apple-private-key` are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
+- `credential-key`, `stripe-secret-key`, `apple-private-key` and `license-signing-key` are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
 - The others are injected with version-pinned dynamic references `{{resolve:ssm:/<prefix>/sanmemory/<name>:<version>}}`, so a new value reaches the functions on the next `deploy sanmemory`.
 
 | SSM Parameter | App Environment Variable | Lambda Functions | Source / Origin |
@@ -52,8 +52,9 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 | `/<prefix>/sanmemory/apple-key-id` | `APPLE_KEY_ID` | `api` | Key ID of the Sign in with Apple key (below) |
 | `/<prefix>/sanmemory/apple-team-id` | `APPLE_TEAM_ID` | `api` | Team ID `Z4383RWSA2` |
 | `/<prefix>/sanmemory/apple-private-key` (String) | `APPLE_PRIVATE_KEY_SSM_PARAM` | `api` | The `.p8` file of the Sign in with Apple key as it is (PKCS #8 PEM, several lines) |
+| `/<prefix>/sanmemory/license-signing-key` (String) | `SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM` | `api` | Base64-encoded 32-byte Ed25519 seed (`sanmemory license keygen`) for signing Ultra/Admin offline self-host `smlic1.` keys (separate keypairs for dev and prd) |
 
-The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters are optional as a group too.
+The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too.
 
 ## Sign in with Apple
 
