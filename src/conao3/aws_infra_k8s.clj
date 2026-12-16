@@ -149,7 +149,9 @@
         sanimmerse-domain (if (= env "prd") "sanimmerse.sancode.dev" (format "%s-sanimmerse.sancode.dev" env))
         sanmemory-domain (if (= env "prd") "sanmemory.sancode.dev" (format "%s-sanmemory.sancode.dev" env))
         sanlab-domain (if (= env "prd") "sanlab.sancode.dev" (format "%s-sanlab.sancode.dev" env))
-        sanlab-preview-domain (if (= env "prd") "preview-sanlab.sancode.dev" (format "%s-preview-sanlab.sancode.dev" env))
+        sanlab-preview-domain (if (= env "prd")
+                                "*.sanlab.sancodeusercontent.dev"
+                                (format "*.%s-sanlab.sancodeusercontent.dev" env))
         sanpdf-domain (if (= env "prd") "sanpdf.sancode.dev" (format "%s-sanpdf.sancode.dev" env))
         sanpitch-domain (if (= env "prd") "sanpitch.sancode.dev" (format "%s-sanpitch.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")

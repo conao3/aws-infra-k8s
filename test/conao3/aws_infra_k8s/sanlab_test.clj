@@ -51,3 +51,15 @@
               forbidden ["dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"]]
         (is (not (some #{forbidden} (table-actions role)))
             (str role " must not allow " forbidden))))))
+
+(deftest preview-wildcard-domain-wired
+  (let [tpl (template false)
+        api-env (get-in (properties tpl :ApiFunction) [:Environment :Variables])]
+    (is (= {"Fn::If" ["UsePreviewDomain" {"Fn::Sub" "https://${PreviewDomainName}"} ""]}
+           (:SANLAB_PREVIEW_ORIGIN api-env)))
+    (is (= {:Ref :PreviewDomainName}
+           (:DomainName (properties tpl :PreviewHttpDomain))))
+    (is (= {:Ref :PreviewCertificateArn}
+           (-> (properties tpl :PreviewHttpDomain) :DomainNameConfigurations first :CertificateArn)))
+    (is (= "UsePreviewDomain"
+           (get-in tpl [:Outputs :SanlabPreviewDomainTarget :Condition])))))

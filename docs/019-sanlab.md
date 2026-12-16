@@ -26,6 +26,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with app client `<prefix>-user-pool-client-sanlab` (export `<prefix>-SanlabUserPoolClient`) |
 | `<prefix>-sanlab-certificate` | `deploy sanlab-certificate` | Regional ACM certificate in `ap-northeast-1` for `<env>-sanlab.sancode.dev` (prd `sanlab.sancode.dev`), export `<prefix>-SanlabCertificateArn` |
+| `<prefix>-sanlab-preview-certificate` | `deploy sanlab-preview-certificate` | Regional ACM wildcard certificate in `ap-northeast-1` for `*.<env>-sanlab.sancodeusercontent.dev` (prd `*.sanlab.sancodeusercontent.dev`), export `<prefix>-SanlabPreviewCertificateArn` |
 | `<prefix>-sanlab` | `deploy sanlab` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanlab`, CloudWatch LogGroups, and (when all Stripe SSM parameters exist) EventBridge bus/rule invoking the `billing` Lambda, and the billing DLQ |
 
 ## AWS Resources
@@ -71,6 +72,7 @@ Billing resources and Stripe environment variables are included **only when all 
 | `COGNITO_CLIENT_ID` | Export `<prefix>-SanlabUserPoolClient` | `api` |
 | `AUTH_DOMAIN` | Export `<prefix>-UserPoolDomain` (`dev-auth-k8s.sancode.dev` / `auth-k8s.sancode.dev`) | `api` |
 | `SANLAB_PUBLIC_URL` | `https://<ApiDomainName>` with custom domain, else HTTP API `ApiEndpoint` | `api` |
+| `SANLAB_PREVIEW_ORIGIN` | `https://<PreviewDomainName>` (`https://*.<env>-sanlab.sancodeusercontent.dev` on dev, `https://*.sanlab.sancodeusercontent.dev` on prd) | `api` |
 | `SANLAB_ALLOWED_SOURCES` | `cloudflare` with custom domain, `any` without | `api` |
 
 ## Interface with the Application
@@ -187,7 +189,8 @@ Run in Stripe **test mode** for `dev` and **live mode** for `prd`. Register `ale
 ### 5. Configure Cloudflare DNS and Dev Access
 
 1. In the `sancode.dev` Cloudflare zone, add a **proxied** (orange cloud) CNAME record pointing `dev-sanlab` (or `sanlab` on prd) to `SanlabApiDomainTarget`, with SSL/TLS encryption mode set to **Full (strict)**.
-2. On **dev**, configure Cloudflare Access:
+2. In the `sancodeusercontent.dev` Cloudflare zone, add a **DNS-only** (grey cloud) wildcard CNAME record pointing `*.dev-sanlab` (or `*.sanlab` on prd) to `SanlabPreviewDomainTarget` (served directly by API Gateway HTTP API v2 with the regional ACM wildcard certificate).
+3. On **dev**, configure Cloudflare Access:
    - Protect `dev-sanlab.sancode.dev` with an Access Allow policy for internal users.
    - Add Access **Bypass** policies for the public/token-authenticated paths:
      - `dev-sanlab.sancode.dev/embed/*`
@@ -243,6 +246,7 @@ Per `san-products.md`, no CloudWatch Alarms or notification SNS topics are deplo
 |---|---|---|
 | `DEPLOY_ENV`, prefix, AWS profile | `dev`, `dev-k8s`, `conao3.dev.k8s` | `prd`, `prd-k8s`, `conao3.prd.k8s` |
 | Host | `https://dev-sanlab.sancode.dev` (Cloudflare Access with bypass on `/embed/*`, `/invite/*`, `/api/graphql`) | `https://sanlab.sancode.dev` |
+| Preview host | `https://*.dev-sanlab.sancodeusercontent.dev` (DNS-only to API Gateway v2) | `https://*.sanlab.sancodeusercontent.dev` (DNS-only to API Gateway v2) |
 | Cognito hosted UI | `dev-auth-k8s.sancode.dev` | `auth-k8s.sancode.dev` |
 | SSM prefix | `/dev-k8s/sanlab/` | `/prd-k8s/sanlab/` |
 | Stripe mode | Test mode | Live mode |
