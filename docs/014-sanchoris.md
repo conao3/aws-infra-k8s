@@ -23,9 +23,11 @@ The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.cl
 
 | Function | Artifact | Trigger | Timeout / memory | Reserved concurrency |
 |----------|----------|---------|------------------|----------------------|
-| `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API | 29 s / 512 MB | 50 |
-| `worker` | the same | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 512 MB | `WorkerMaxConcurrency` |
-| `dispatcher` | the same | The stream of `main` | 60 s / 512 MB | 10 |
+| `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API | 29 s / 1769 MB | 50 |
+| `worker` | the same | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 1024 MB | `WorkerMaxConcurrency` |
+| `dispatcher` | the same | The stream of `main` | 60 s / 1024 MB | 10 |
+
+[Lambda allocates CPU in proportion to memory](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html). The API gets one vCPU equivalent for JVM startup and interactive requests. The worker and dispatcher get about 0.58 vCPU each to limit the cost of waiting for ECS, the channel and other services.
 
 Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (65 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
 - `api`: the HTTP API stage throttle (50 requests per second) at one second a request is 50; the p99 duration of the api in prd is about 0.2 s (two weeks of December 2026), so the margin covers slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx.
@@ -228,7 +230,7 @@ Monthly USD of the AWS resources in ap-northeast-1, before tax; the Worker chann
 |------|------------|----------|-----------|----------|
 | EventBridge Scheduler | 14 million invocations free, then $1.00 per million | 0 (one-time schedules only for deadlines) | 0 | 0 |
 | SQS FIFO | $0.50 per million requests (1 million free) | 0 to 0.50 (Lambda polling of an idle queue) | 0.50 | 0 |
-| Lambda (x86_64) | $0.20 per million requests, $0.0000166667 per GB-s (1 million requests and 400,000 GB-s free) | 0 (only requests, stream records and deadlines invoke it) | 0 | 0 |
+| Lambda (x86_64) | $0.20 per million requests, $0.0000166667 per GB-s (1 million requests and 400,000 GB-s free) | 0 | 0 with free tier ($0.33 gross, example below) | 0 with free tier |
 | DynamoDB on-demand | $0.715 per million WRU, $0.1425 per million RRU, $0.285 per GB-month after 25 GB, PITR $0.228 per GB-month | 0.05 | 1.00 (1 million WRU, 2 million RRU) | 0 |
 | API Gateway HTTP API | $1.29 per million requests | 0 | 0.07 (50,000 requests) | 0 |
 | S3 Standard | $0.025 per GB-month, $0.0047 per 1,000 PUT and COPY, $0.00037 per 1,000 GET and HEAD | 0 | 0.15 (5 GB) | 0 to 0.08 (attachments, at most 1 GiB a thread kept 90 days) |
@@ -246,6 +248,8 @@ Workspace prices per hour in ap-northeast-1 (the dev estimate above uses Pro's S
 | Fargate On-Demand | $0.05056 per vCPU-hour, $0.00553 per GB-hour | $0.07268 | $0.12324 |
 
 The 30 GiB of ephemeral storage add $0.00133 per hour (10 GiB over the included 20 GiB at $0.000133 per GB-hour). The On-Demand prices are from the Price List API. The Price List API has no Fargate Spot SKU, so the Spot prices are from `https://dftu77xade0tc.cloudfront.net/fargate-spot-prices.json`, the file the [Fargate pricing page](https://aws.amazon.com/fargate/pricing/) reads, which AWS does not guarantee.
+
+The Lambda estimate assumes 50,000 API calls at 200 ms and 2,000 combined worker and dispatcher invocations at 1 s each, using mean billed durations including initialization. That is about 19,275 GB-s and 52,000 requests. The light-use total assumes enough free tier remains across the account. Without it, each additional 1,000 billed seconds costs about $0.0288 for the API or $0.0167 for either background function, excluding request fees.
 
 Light use means about 20 threads a month with one 30 minute Workspace each and a few people on the screens. Traffic out to the internet is within the 100 GB a month that AWS does not charge.
 

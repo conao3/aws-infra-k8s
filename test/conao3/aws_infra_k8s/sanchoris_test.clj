@@ -114,6 +114,13 @@
     (is (= #{"iam:PassRole"} (ecs-actions :DispatcherFunctionRole)) "the scheduler role only")
     (is (not-any? #(contains? (:Parameters t) %) [:RuntimeImageTag]))))
 
+(deftest lambda-memory-by-role
+  (let [resources (:Resources (template))
+        memory #(get-in resources [% :Properties :MemorySize])]
+    (is (= 1769 (memory :ApiFunction)))
+    (is (= 1024 (memory :WorkerFunction)))
+    (is (= 1024 (memory :DispatcherFunction)))))
+
 (deftest functions-reserve-their-concurrency
   (let [resources (:Resources (template))
         reserved #(get-in resources [% :Properties :ReservedConcurrentExecutions])]

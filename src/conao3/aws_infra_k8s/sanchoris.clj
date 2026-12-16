@@ -56,18 +56,18 @@
 (def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"])
 
 (def functions
-  [{:id "Api" :name "api" :timeout http-timeout-sec :memory 512
+  [{:id "Api" :name "api" :timeout http-timeout-sec :memory 1769
     :env (into common-env [:cognito :frontend :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
                                    "SANCHORIS_CHANNEL_KEY"])
     :grants [:tables :docs :records :delete-store-objects]
     :reserved 50}
-   {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 512
+   {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 1024
     :env (into common-env [:ecs])
     :secrets common-secrets
     :grants [:tables :docs :records :delete-objects :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
-   {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 512
+   {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 1024
     :env (into common-env [:scheduler])
     :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
     :grants [:tables :docs :records :delete-store-objects :stream :work-send :schedules]
