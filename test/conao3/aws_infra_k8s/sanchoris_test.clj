@@ -114,6 +114,28 @@
     (is (= #{"iam:PassRole"} (ecs-actions :DispatcherFunctionRole)) "the scheduler role only")
     (is (not-any? #(contains? (:Parameters t) %) [:RuntimeImageTag]))))
 
+(deftest lambda-runtime-and-publication
+  (let [{:keys [Globals Resources]} (template)]
+    (is (= {:Runtime "java21"
+            :Handler "sanchoris.lambda.Handler::handleRequest"
+            :Architectures ["x86_64"]
+            :LoggingConfig {:LogFormat "JSON"}}
+           (:Function Globals)))
+    (doseq [function [:ApiFunction :WorkerFunction :DispatcherFunction]]
+      (let [props (get-in Resources [function :Properties])]
+        (is (= "live" (:AutoPublishAlias props)) function)
+        (is (= {:ApplyOn "PublishedVersions"} (:SnapStart props)) function)))
+    (is (not (contains? (get-in Resources [:ApiFunction :Properties :Environment :Variables])
+                        :SANCHORIS_FRONTEND_DIR)))))
+
+(deftest lambda-invocations-use-live-aliases
+  (let [resources (:Resources (template))
+        target #(get-in resources [%1 :Properties %2])]
+    (is (= {:Ref :ApiFunction.Alias} (target :HttpIntegration :IntegrationUri)))
+    (is (= {:Ref :ApiFunction.Alias} (target :HttpInvokePermission :FunctionName)))
+    (is (= {:Ref :WorkerFunction.Alias} (target :WorkEventSource :FunctionName)))
+    (is (= {:Ref :DispatcherFunction.Alias} (target :MainTableStreamEventSource :FunctionName)))))
+
 (deftest lambda-memory-by-role
   (let [resources (:Resources (template))
         memory #(get-in resources [% :Properties :MemorySize])]

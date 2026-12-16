@@ -19,6 +19,8 @@ The `worker` function has the Fargate target in its environment (group `ecs`): `
 
 ## Lambda functions
 
+All three functions run on `java21` with the handler `sanchoris.lambda.Handler::handleRequest`. SAM publishes each function with `AutoPublishAlias: live` and SnapStart (`PublishedVersions`). The HTTP integration, its invoke permission, and both event source mappings reference the respective `live` aliases. The API serves the web UI from the classpath under `resources/public/` in `control.zip`.
+
 The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.clj`): each entry has a name, the artifact (`code`), timeout, memory, the environment groups (`env-vars`), the SSM values it needs (`secrets`), and the permission groups (`grant-statements`).
 
 | Function | Artifact | Trigger | Timeout / memory | Reserved concurrency |

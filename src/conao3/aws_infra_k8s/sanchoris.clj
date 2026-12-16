@@ -57,7 +57,7 @@
 
 (def functions
   [{:id "Api" :name "api" :timeout http-timeout-sec :memory 1769
-    :env (into common-env [:cognito :frontend :allowed-sources])
+    :env (into common-env [:cognito :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
                                    "SANCHORIS_CHANNEL_KEY"])
     :grants [:tables :docs :records :delete-store-objects]
@@ -461,7 +461,7 @@
 (defn- function-log-group-id [f] (keyword (str (:id f) "LogGroup")))
 (defn- function-role-id [f] (keyword (str (:id f) "FunctionRole")))
 (defn- function-id [f] (keyword (str (:id f) "Function")))
-(defn- function-arn [id] (get-att (keyword (str id "Function")) :Arn))
+(defn- function-alias [id] {:Ref (keyword (str id "Function.Alias"))})
 
 (defn- public-url []
   {"Fn::If" ["UseApiDomains"
@@ -489,7 +489,6 @@
     ;; カスタムドメインがあるとき、Cloudflare の IPv4 からだけ受ける (リージョナルのエンドポイントは IPv4 だけ)
     :allowed-sources {:SANCHORIS_ALLOWED_SOURCES
                       {"Fn::If" ["UseApiDomains" (str/join "," (:ipv4 (edn/read-string (slurp (io/resource "cloudflare-ips.edn"))))) ""]}}
-    :frontend {:SANCHORIS_FRONTEND_DIR "/var/task/apps/frontend/dist"}
     :github-api {:GITHUB_URL "https://github.com"
                  :GITHUB_API_URL "https://api.github.com"}
     ;; Worker channel の URL と環境名。URL と鍵 (SANCHORIS_CHANNEL_KEY) がそろった関数だけが Worker を使う
@@ -592,9 +591,9 @@
 (def function-globals
   "全 Lambda に共通の設定。SAM の Globals に置く。"
   {:LoggingConfig {:LogFormat "JSON"}
-   :Runtime "provided.al2023"
+   :Runtime "java21"
    :Architectures ["x86_64"]
-   :Handler "bootstrap"})
+   :Handler "sanchoris.lambda.Handler::handleRequest"})
 
 (defn resource-function [f table-spec code-zip]
   {:Type "AWS::Serverless::Function"
@@ -602,6 +601,8 @@
    :Properties
    {:FunctionName (prefix-name (:name f))
     :CodeUri code-zip
+    :AutoPublishAlias "live"
+    :SnapStart {:ApplyOn "PublishedVersions"}
     :Timeout (:timeout f)
     :MemorySize (:memory f)
     :ReservedConcurrentExecutions (:reserved f)
@@ -618,7 +619,7 @@
 (defn resource-work-event-source []
   {:Type "AWS::Lambda::EventSourceMapping"
    :Properties
-   {:FunctionName {:Ref (keyword (str work-function "Function"))}
+   {:FunctionName (function-alias work-function)
     :EventSourceArn (get-att :WorkQueue :Arn)
     :BatchSize 1
     :FunctionResponseTypes ["ReportBatchItemFailures"]
@@ -627,7 +628,7 @@
 (defn resource-stream-event-source [table]
   {:Type "AWS::Lambda::EventSourceMapping"
    :Properties
-   {:FunctionName {:Ref (keyword (str stream-function "Function"))}
+   {:FunctionName (function-alias stream-function)
     :EventSourceArn (get-att (table-id table) :StreamArn)
     :StartingPosition "LATEST"
     :BatchSize 100
@@ -655,7 +656,7 @@
    :Properties
    {:ApiId {:Ref :HttpApi}
     :IntegrationType "AWS_PROXY"
-    :IntegrationUri (function-arn api-function)
+    :IntegrationUri (function-alias api-function)
     :PayloadFormatVersion "2.0"
     :TimeoutInMillis (* 1000 http-timeout-sec)}})
 
@@ -693,7 +694,7 @@
   {:Type "AWS::Lambda::Permission"
    :Properties
    {:Action "lambda:InvokeFunction"
-    :FunctionName {:Ref (keyword (str function-id "Function"))}
+    :FunctionName (function-alias function-id)
     :Principal "apigateway.amazonaws.com"
     :SourceArn (sub (str "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${" (name api) "}/" source-path))}})
 
