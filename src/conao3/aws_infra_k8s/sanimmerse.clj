@@ -128,7 +128,9 @@
 
 ;; 端末トークン。キーはトークンの SHA-256。属性は userId・name・createdAt
 (defn resource-tokens-table []
-  (table "tokens" [["tokenHash" "HASH"]] :protect? true))
+  (assoc (table "tokens" [["tokenHash" "HASH"]] :protect? true)
+         :DeletionPolicy "Retain"
+         :UpdateReplacePolicy "Retain"))
 
 ;; --- 配布物 (エージェントの実行ファイル)。api が署名付き URL へ転送する ---
 
