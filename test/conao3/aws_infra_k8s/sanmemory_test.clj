@@ -51,3 +51,37 @@
       (is (not (contains? api-env :SANMEMORY_LICENSE_SIGNING_KEY)))
       (is (not (contains? billing-env :SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM)))
       (is (not (contains? api-env-off :SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM))))))
+
+(deftest publish-cli-binary-verifies-sha256
+  (let [tmp (java.io.File/createTempFile "sanmemory-cli-test" ".bin")
+        calls (atom [])]
+    (try
+      (spit tmp "fake-elf-binary")
+      (let [expected-sha (sanmemory/file-sha256-hex tmp)]
+        (with-redefs [util/eshell (fn [& args]
+                                    (swap! calls conj args)
+                                    (cond
+                                      (some #{"describe-stacks"} args)
+                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDataBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
+                                      (some #{"put-object"} args)
+                                      {:out ""}
+                                      (some #{"head-object"} args)
+                                      {:out (str "{\"Metadata\":{\"sha256\":\"" expected-sha "\"}}")}))]
+          (let [res (sanmemory/publish-cli-binary! "dev-k8s-sanmemory" tmp)]
+            (is (= {:bucket "test-bucket"
+                    :key "releases/sanmemory-linux-x64"
+                    :sha256 expected-sha}
+                   res))
+            (is (= 3 (count @calls)))))
+        (with-redefs [util/eshell (fn [& args]
+                                    (cond
+                                      (some #{"describe-stacks"} args)
+                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDataBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
+                                      (some #{"put-object"} args)
+                                      {:out ""}
+                                      (some #{"head-object"} args)
+                                      {:out "{\"Metadata\":{\"sha256\":\"0000\"}}"}))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"SHA-256 mismatch"
+                                (sanmemory/publish-cli-binary! "dev-k8s-sanmemory" tmp)))))
+      (finally
+        (.delete tmp)))))

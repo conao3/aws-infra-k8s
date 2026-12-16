@@ -54,7 +54,7 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 | `/<prefix>/sanmemory/apple-private-key` (String) | `APPLE_PRIVATE_KEY_SSM_PARAM` | `api` | The `.p8` file of the Sign in with Apple key as it is (PKCS #8 PEM, several lines) |
 | `/<prefix>/sanmemory/license-signing-key` (String) | `SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM` | `api` | Base64-encoded 32-byte Ed25519 seed (`sanmemory license keygen`) for signing Ultra/Admin offline self-host `smlic1.` keys (separate keypairs for dev and prd) |
 
-The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too.
+The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too. When `license-signing-key` exists, `deploy sanmemory` requires `target/lambda/sanmemory/bootstrap` (built by `nix develop .#lambda --command make lambda`) and uploads it to `s3://<DataBucket>/releases/sanmemory-linux-x64` with `sha256` metadata right after `sam deploy` (set `SANMEMORY_SKIP_CLI_UPLOAD=1` only during `--no-execute-changeset` dry runs).
 
 ## Sign in with Apple
 

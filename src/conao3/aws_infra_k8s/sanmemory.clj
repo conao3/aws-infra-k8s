@@ -17,7 +17,10 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.util :as c.util]
-   [conao3.aws-infra.cfn :as a.cfn]))
+   [conao3.aws-infra.cfn :as a.cfn])
+  (:import
+   [java.nio.file Files]
+   [java.security MessageDigest]))
 
 (def api-timeout-sec 29)
 (def api-memory-mb 512)
@@ -606,6 +609,49 @@
         (some #(when (= (:Name %) export-name) (:Value %)) exports))
       ""))
 
+(def self-host-cli-s3-key "releases/sanmemory-linux-x64")
+
+(defn file-sha256-hex [path]
+  (let [digest (MessageDigest/getInstance "SHA-256")
+        bytes (Files/readAllBytes (.toPath (fs/file path)))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) (.digest digest bytes)))))
+
+(defn- stack-output [stack-name output-key]
+  (let [stacks (-> (c.util/eshell {:out :string}
+                                  "aws" "cloudformation" "describe-stacks"
+                                  "--stack-name" stack-name)
+                   :out
+                   (json/parse-string keyword)
+                   :Stacks)]
+    (some #(when (= (:OutputKey %) output-key) (:OutputValue %))
+          (:Outputs (first stacks)))))
+
+(defn publish-cli-binary!
+  "Uploads the statically linked Linux x86-64 CLI binary to DataBucket and verifies its SHA-256 metadata."
+  [stack-name cli-bin]
+  (when-not (fs/exists? cli-bin)
+    (throw (ex-info "Missing sanmemory CLI binary" {:path (str cli-bin)})))
+  (let [bucket (or (stack-output stack-name "SanmemoryDataBucket")
+                   (throw (ex-info "Missing SanmemoryDataBucket stack output" {:stack-name stack-name})))
+        sha256 (file-sha256-hex cli-bin)]
+    (c.util/eshell "aws" "s3api" "put-object"
+                   "--bucket" bucket
+                   "--key" self-host-cli-s3-key
+                   "--body" (str cli-bin)
+                   "--content-type" "application/octet-stream"
+                   "--metadata" (str "sha256=" sha256))
+    (let [head (-> (c.util/eshell {:out :string}
+                                  "aws" "s3api" "head-object"
+                                  "--bucket" bucket
+                                  "--key" self-host-cli-s3-key)
+                   :out
+                   (json/parse-string keyword))
+          remote-sha (get-in head [:Metadata :sha256])]
+      (when-not (= sha256 remote-sha)
+        (throw (ex-info "Uploaded CLI binary SHA-256 mismatch"
+                        {:bucket bucket :key self-host-cli-s3-key :expected sha256 :actual remote-sha})))
+      {:bucket bucket :key self-host-cli-s3-key :sha256 sha256})))
+
 (defn deploy [param]
   (let [prefix (:prefix param)
         stack-name (str prefix "-sanmemory")
@@ -615,6 +661,7 @@
         api-zip (fs/file dist-root "sanmemory-api" "bootstrap.zip")
         billing-zip (fs/file dist-root "sanmemory-billing" "bootstrap.zip")
         purge-zip (fs/file dist-root "sanmemory-purge" "bootstrap.zip")
+        cli-bin (fs/file dist-root "sanmemory" "bootstrap")
         _ (doseq [[label zip] [["sanmemory-api" api-zip] ["sanmemory-purge" purge-zip]]]
             (when-not (fs/exists? zip)
               (throw (ex-info (format "Missing %s bootstrap.zip" label) {:path (str zip)}))))
@@ -627,6 +674,10 @@
             (throw (ex-info "Missing sanmemory-billing bootstrap.zip" {:path (str billing-zip)})))
         apple-ssm (fetch-ssm-group prefix apple-parameters)
         license-ssm (fetch-ssm-group prefix license-parameters)
+        license? (boolean license-ssm)
+        _ (when (and license? (not (fs/exists? cli-bin)))
+            (throw (ex-info "Missing sanmemory CLI binary (run `nix develop .#lambda --command make lambda`)"
+                            {:path (str cli-bin)})))
         versions (merge (:versions core-ssm) (:versions stripe-ssm) (:versions apple-ssm) (:versions license-ssm))
         cert-arn (find-certificate-arn prefix)
         file (fs/file "target/cfn/sanmemory.json")]
@@ -638,7 +689,7 @@
              :purge-code-uri (str purge-zip)
              :stripe? stripe?
              :apple? (boolean apple-ssm)
-             :license? (boolean license-ssm)
+             :license? license?
              :ssm-versions versions})
        w))
     (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
@@ -658,4 +709,7 @@
                      "--parameter-overrides"
                      (->> overrides
                           (map (fn [[k v]] (format "%s=\"%s\"" (name k) v)))
-                          (str/join " "))))))
+                          (str/join " ")))
+      (when (and license? (not= "1" (System/getenv "SANMEMORY_SKIP_CLI_UPLOAD")))
+        (let [{:keys [bucket key sha256]} (publish-cli-binary! stack-name cli-bin)]
+          (c.util/eprintln (format "Published CLI binary s3://%s/%s (sha256=%s)" bucket key sha256)))))))
