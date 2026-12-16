@@ -228,11 +228,80 @@
     (doseq [[module template] templates
             [id table] (tables template)]
       (testing (str module " " (name id))
-        (is (not (true? (get-in table [:Properties :SSESpecification :SSEEnabled]))))
-        (is (not (contains? (get-in table [:Properties :SSESpecification]) :KMSMasterKeyId)))))
-    (testing "sanchoris overrides the KMS encryption that tables.json asks for"
-      (doseq [[id table] (tables (templates "sanchoris"))]
-        (is (= {:SSEEnabled false} (get-in table [:Properties :SSESpecification])) (name id))))))
+        (is (= {:SSEEnabled false} (get-in table [:Properties :SSESpecification])))))))
+
+(defn- allowed-table-actions [template function-id table-id]
+  (let [arn {"Fn::GetAtt" [table-id :Arn]}]
+    (set (for [statement (function-statements template (get-in template [:Resources function-id]))
+               :let [r (:Resource statement)]
+               :when (and (= "Allow" (:Effect statement))
+                          (some #{arn} (if (sequential? r) r [r])))
+               action (actions statement)]
+           action))))
+
+(def product-tables
+  {"sanlab" :SanlabTable "sanpdf" :SanpdfTable "sanpitch" :MainTable
+   "sanfreceipt" :Table "sanmemory" :MainTable "sanchoris" :MainTable
+   "sanrecap" :ControlTable "sanimmerse" :ControlTable "sanlang" :ControlTable})
+
+(deftest transaction-permissions
+  (doseq [[module template] (templates)
+          :let [product (str/replace module #"-without-ssm$" "")
+                table (product-tables product)
+                allowed #(allowed-table-actions template % table)]
+          :when table]
+    (testing module
+      (doseq [id (into [:ApiFunction] (case product
+                                       "sanlang" [:TranslateFunction]
+                                       "sanchoris" [:WorkerFunction :DispatcherFunction]
+                                       []))]
+        (testing (name id)
+          (is (every? (allowed id) ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem"
+                                    "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:ConditionCheckItem"]))))
+      (when (= product "sanmemory")
+        (is (every? (allowed :PurgeFunction) ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem"
+                                              "dynamodb:ConditionCheckItem"])))
+      (when (and (= module product) (not= product "sanchoris"))
+        (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"}
+               (allowed :BillingFunction)))))))
+
+(deftest composite-control-tables
+  (doseq [[module template] (templates)
+          :let [product (str/replace module #"-without-ssm$" "")]
+          :when (= :ControlTable (product-tables product))]
+    (testing module
+      (let [table (get-in template [:Resources :ControlTable])
+            props (:Properties table)
+            output (keyword (str (str/capitalize product) "ControlTable"))]
+        (is (= "AWS::DynamoDB::Table" (:Type table)))
+        (is (= "Retain" (:DeletionPolicy table) (:UpdateReplacePolicy table)))
+        (is (= {"Fn::Sub" (str "${Prefix}-" product "-control")} (:TableName props)))
+        (is (= "PAY_PER_REQUEST" (:BillingMode props)))
+        (is (true? (:DeletionProtectionEnabled props)))
+        (is (true? (get-in props [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
+        (is (= [{:AttributeName "pk" :AttributeType "S"} {:AttributeName "sk" :AttributeType "S"}]
+               (:AttributeDefinitions props)))
+        (is (= [{:AttributeName "pk" :KeyType "HASH"} {:AttributeName "sk" :KeyType "RANGE"}]
+               (:KeySchema props)))
+        (is (not (contains? props :GlobalSecondaryIndexes)))
+        (is (= {:Ref :ControlTable} (get-in template [:Outputs output :Value]))))
+      (is (not (re-find #"AccountsTable|UsersTable|TokensTable|USERS_TABLE|TOKENS_TABLE|CUSTOMER_INDEX"
+                        (json/generate-string template))))
+      (doseq [[id f] (lambda-functions template)]
+        (is (= {:Ref :ControlTable} (get-in f [:Properties :Environment :Variables :CONTROL_TABLE])) (name id))))))
+
+(deftest event-driven-x86-lambdas-without-scans
+  (doseq [[module template] (templates)]
+    (testing module
+      (is (not (re-find #"(?i)SecureString|ScheduleExpression|AWS::Scheduler::Schedule\""
+                        (json/generate-string template))))
+      (doseq [[id f] (lambda-functions template)]
+        (testing (name id)
+          (is (= ["x86_64"] (or (get-in f [:Properties :Architectures])
+                                (get-in template [:Globals :Function :Architectures]))))
+          (is (not-any? #{"Schedule" "ScheduleV2"} (map :Type (vals (get-in f [:Properties :Events])))))
+          (is (not-any? #(re-matches #"(?i)dynamodb:(Scan|.*[*].*)" %)
+                        (mapcat actions (filter #(= "Allow" (:Effect %)) (function-statements template f))))))))))
 
 (deftest no-secrets-manager-dynamic-references
   (doseq [[module template] (templates)]

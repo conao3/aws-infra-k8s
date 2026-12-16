@@ -14,6 +14,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -30,15 +31,6 @@
 (def runtime "nodejs24.x")
 ;; Required entries in the Lambda bundle directory.
 (def dist-entries ["index.mjs" "billing.mjs" "schema.graphql" "web"])
-
-;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
-(def item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:ConditionCheckItem"])
-
-;; Billing reads users by customer or id, claims card fingerprints, updates subscriptions, and appends audit entries.
-(def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"])
 
 ;; --- SSM parameters (`/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
 ;; [param-name env-var-name target-functions]. nil env-var-name is passed as a stack parameter.
@@ -95,6 +87,7 @@
    :Properties
    {:TableName (sub "${Prefix}-sanlab")
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
@@ -216,7 +209,7 @@
    "sanlab-api"
    :ApiLogGroup
    (into [{:Effect "Allow"
-           :Action item-actions
+           :Action control/api-actions
            :Resource (get-att :SanlabTable :Arn)}
           {:Effect "Allow"
            :Action "s3:GetObject"
@@ -231,7 +224,7 @@
    "sanlab-billing"
    :BillingLogGroup
    (into [{:Effect "Allow"
-           :Action billing-item-actions
+           :Action control/billing-actions
            :Resource (get-att :SanlabTable :Arn)}
           {:Effect "Allow"
            :Action ["sqs:SendMessage"]

@@ -32,8 +32,8 @@
     (is (= 1 (:ReservedConcurrentExecutions billing)))
     (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
            (:EventInvokeConfig billing)))
-    (is (= {:USERS_TABLE {:Ref :AccountsTable}}
-           (select-keys (env template :BillingFunction) [:USERS_TABLE :BILLING_QUEUE_URL])))
+    (is (= {:CONTROL_TABLE {:Ref :ControlTable}}
+           (select-keys (env template :BillingFunction) [:CONTROL_TABLE :BILLING_QUEUE_URL])))
     (is (= [{:Id "BillingFunction" :Arn {"Fn::GetAtt" [:BillingFunction :Arn]}
              :RetryPolicy {:MaximumEventAgeInSeconds 86400}
              :DeadLetterConfig {:Arn dlq-arn}}]
@@ -58,23 +58,6 @@
                  (when (= resource Resource) (if (string? Action) [Action] Action)))
                (statements template role))))
 
-(deftest customer-index
-  (let [without-stripe (template false)
-        template (template true)
-        table (properties template :AccountsTable)
-        index-arn {"Fn::Sub" "${AccountsTable.Arn}/index/customers"}]
-    (is (= [{:IndexName "customers"
-             :KeySchema [{:AttributeName "hasCustomer" :KeyType "HASH"}]
-             :Projection {:ProjectionType "INCLUDE" :NonKeyAttributes ["userSub" "userId" "customerId"]}}]
-           (:GlobalSecondaryIndexes table)))
-    (is (= [{:AttributeName "sub" :KeyType "HASH"}] (:KeySchema table)))
-    (is (some #{{:AttributeName "hasCustomer" :AttributeType "S"}} (:AttributeDefinitions table)))
-    (doseq [function [:ApiFunction :BillingFunction]]
-      (is (= "customers" (:CUSTOMER_INDEX (env template function))) (name function)))
-    (is (= "customers" (:CUSTOMER_INDEX (env without-stripe :ApiFunction))))
-    (is (= #{"dynamodb:Query"} (actions-on template :BillingFunctionRole index-arn)))
-    (is (= #{"dynamodb:Query"} (actions-on template :ApiFunctionRole index-arn)))))
-
 (deftest clips-index
   (let [template (template true)
         table (properties template :ClipsTable)
@@ -97,15 +80,9 @@
                     (mapcat (fn [{:keys [Action]}] (if (string? Action) [Action] Action))
                             (mapcat #(get-in % [:PolicyDocument :Statement]) (get-in resource [:Properties :Policies]))))))))
 
-(deftest account-store-permissions
-  (let [template (template true)
-        arn (fn [table] {"Fn::GetAtt" [table :Arn]})]
-    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:ConditionCheckItem"}
-           (actions-on template :ApiFunctionRole (arn :AccountsTable))))
-    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"}
-           (actions-on template :ApiFunctionRole (arn :UsageTable))))
-    (is (= #{"dynamodb:GetItem" "dynamodb:PutItem"}
-           (actions-on template :BillingFunctionRole (arn :AccountsTable))))))
+(deftest usage-store-permissions
+  (is (= #{"dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"}
+         (actions-on (template true) :ApiFunctionRole {"Fn::GetAtt" [:UsageTable :Arn]}))))
 
 (deftest without-stripe
   (let [resources (set (keys (:Resources (template false))))]

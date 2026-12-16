@@ -12,6 +12,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -38,9 +39,6 @@
 ;; イメージの CMD を関数ごとに上書きするハンドラ (AWS の Lambda のベースイメージの形式 `<ファイル>.<関数>`、/var/task から)
 (def api-handler "lambda/index.handler")
 (def billing-handler "lambda/billing.handler")
-;; 両方の関数が表に使う操作。TransactWriteItems は中の項目ごとの操作 (PutItem・UpdateItem・DeleteItem・ConditionCheckItem) で許可される
-(def table-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"])
 ;; 顧客 ID の疎な GSI の名前。api・billing に SANFRECEIPT_CUSTOMER_INDEX で渡す (無いとアプリが起動しない)。
 ;; Stripe の顧客を持つ会社の記録だけが customerIndex = "C" を持つ。アプリは GSI から pk だけを読む
 (def customer-index-name "customer")
@@ -146,6 +144,7 @@
    :Properties
    {:TableName (sub "${Prefix}-sanfreceipt")
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
                            {:AttributeName "sk" :AttributeType "S"}
                            {:AttributeName "customerIndex" :AttributeType "S"}
@@ -239,7 +238,7 @@
    "sanfreceipt-api"
    :ApiLogGroup
    (into [{:Effect "Allow"
-           :Action table-actions
+           :Action control/api-actions
            :Resource (get-att :Table :Arn)}
           {:Effect "Allow"
            :Action "dynamodb:Query"
@@ -251,7 +250,7 @@
    "sanfreceipt-billing"
    :BillingLogGroup
    (into [{:Effect "Allow"
-           :Action table-actions
+           :Action control/billing-actions
            :Resource (get-att :Table :Arn)}
           {:Effect "Allow"
            :Action "dynamodb:Query"

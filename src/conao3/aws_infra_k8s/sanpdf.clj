@@ -17,6 +17,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -34,15 +35,6 @@
 (def architecture "x86_64")
 ;; Required entries in the Lambda bundle directory.
 (def dist-entries ["bootstrap" "web"])
-
-;; Item-level DynamoDB actions (TransactWriteItems is authorized via individual item actions).
-(def item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem"
-   "dynamodb:Query" "dynamodb:ConditionCheckItem"])
-
-;; Billing reads users by customer or id, lists customers, claims card fingerprints, and writes profiles.
-(def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem"])
 
 ;; Object-level S3 actions for user template images (HeadObject is authorized by s3:GetObject).
 (def image-object-actions
@@ -106,6 +98,7 @@
    :Properties
    {:TableName (sub "${Prefix}-sanpdf")
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
@@ -222,7 +215,7 @@
    "sanpdf-api"
    :ApiLogGroup
    (into [{:Effect "Allow"
-           :Action item-actions
+           :Action control/api-actions
            :Resource (get-att :SanpdfTable :Arn)}
           {:Effect "Allow"
            :Action image-object-actions
@@ -238,7 +231,7 @@
    "sanpdf-billing"
    :BillingLogGroup
    (into [{:Effect "Allow"
-           :Action billing-item-actions
+           :Action control/billing-actions
            :Resource (get-att :SanpdfTable :Arn)}
           {:Effect "Allow"
            :Action ["sqs:SendMessage"]

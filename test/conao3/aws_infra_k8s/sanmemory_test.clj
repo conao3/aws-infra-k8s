@@ -34,7 +34,7 @@
               on-main (filter #(= main-arn (:Resource %)) stmts)
               main-actions (set (mapcat :Action (filter #(= "Allow" (:Effect %)) on-main)))]
           (is (empty? on-audit))
-          (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"}
+          (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"}
                  main-actions)))))))
 
 (deftest license-signing-key-wiring

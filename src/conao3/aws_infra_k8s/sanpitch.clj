@@ -13,6 +13,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import
@@ -33,17 +34,6 @@
 ;; Lambda handler names (`_HANDLER` in the custom runtime); both functions run the same `bootstrap`.
 (def api-handler "api")
 (def billing-handler "billing")
-
-;; The app calls GetItem, PutItem, Query and TransactWriteItems (sanpitch `sanpitch.dynamo`); IAM authorises each
-;; element of a transaction as PutItem, DeleteItem or ConditionCheckItem. The api reads the users on gsi1 (operator
-;; route), writes users, attempts, usage, reports and audits with conditions, and moves the identity link of an
-;; account on operator deletion.
-(def api-item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"])
-
-;; billing reads the user of a customer and writes the user record and the trial card ledger (conditional PutItem).
-(def billing-item-actions
-  ["dynamodb:GetItem" "dynamodb:PutItem"])
 
 ;; SSM parameters under /<prefix>/sanpitch/<name>
 ;; [ssm-name env-var #{functions}]
@@ -232,13 +222,13 @@
 
 (defn- api-table-statement []
   {:Effect "Allow"
-   :Action api-item-actions
+   :Action control/api-actions
    :Resource [(get-att :MainTable :Arn)
               (sub "${MainTable.Arn}/index/*")]})
 
 (defn- billing-table-statement []
   {:Effect "Allow"
-   :Action billing-item-actions
+   :Action control/billing-actions
    :Resource (get-att :MainTable :Arn)})
 
 (defn resource-api-role [stripe?]

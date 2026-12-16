@@ -2,7 +2,7 @@
   "Optional Sanlang server inference. Repository and regional certificate precede the backend; never part of deploy all.
   Stripe billing (partner event bus → rule → billing Lambda, invoked asynchronously once per Stripe event with reserved
   concurrency 1; failures → DLQ) exists only when the SSM parameters /<prefix>/sanlang/stripe-* all exist.
-  The audit table records operator actions; the users GSI `users` lists accounts.
+  The audit table records operator actions. The control table holds principals, grants and billing records.
   No Lambda runs on a schedule."
   (:refer-clojure :exclude [ref])
   (:require
@@ -14,6 +14,7 @@
    [conao3.aws-infra-k8s.cognito :as c.cognito]
    [conao3.aws-infra-k8s.ecr :as c.ecr]
    [conao3.aws-infra-k8s.sanlang-extension :as c.sanlang-extension]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import [java.math BigInteger]
@@ -65,14 +66,6 @@
 (defn- allow [actions resource-id]
   {:Effect "Allow" :Action actions :Resource (get-att resource-id :Arn)})
 
-(def customers-index
-  "Sparse GSI of the users table: rows with a Stripe customer carry `customerIndex` = `C`."
-  "customers")
-
-(def users-index
-  "Sparse GSI of the users table: every user record carries `userIndex` = `U`, sorted by `createdAt`."
-  "users")
-
 (def audit-index
   "GSI of the audit table: every entry carries `auditIndex` = `A`, sorted by `entryId`."
   "all")
@@ -101,6 +94,7 @@
    {:Type "AWS::DynamoDB::Table"
     :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
     :Properties (cond-> {:TableName (named suffix) :BillingMode "PAY_PER_REQUEST"
+                         :SSESpecification {:SSEEnabled false}
                          :AttributeDefinitions (->> (into keys (mapcat :keys indexes))
                                                     (map first) distinct
                                                     (mapv (fn [attr] {:AttributeName attr :AttributeType "S"})))
@@ -143,7 +137,7 @@
    :COGNITO_CLIENT_ID (imported "SanlangUserPoolClient")
    :AUTH_DOMAIN (imported "UserPoolDomain")
    :USAGE_TABLE (ref :UsageTable)
-   :USERS_TABLE (ref :UsersTable)
+   :CONTROL_TABLE (ref :ControlTable)
    :ALLOWED_SOURCES (ref :AllowedSources)
    :ALLOWED_ORIGINS (ref :WebOrigin)
    :MAX_INPUT_CHARACTERS (ref :MaxInputCharacters)
@@ -270,8 +264,7 @@
                              :Properties {:Action "lambda:InvokeFunction" :FunctionName (ref :BillingFunction)
                                           :Principal "events.amazonaws.com" :SourceArn (get-att :StripeRule :Arn)}}
    :BillingRole (role :BillingLogGroup
-                      (into [(allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
-                             (allow-index ["dynamodb:Query"] :UsersTable customers-index)
+                      (into [(allow control/billing-actions :ControlTable)
                              (allow ["sqs:SendMessage"] :BillingDlq)]
                             (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
@@ -279,7 +272,7 @@
                                   :Architectures ["x86_64"]
                                   :CodeUri (code-uri)
                                   :Role (get-att :BillingRole :Arn) :MemorySize 256 :Timeout 30
-                                  :Environment {:Variables (merge {:USERS_TABLE (ref :UsersTable)}
+                                  :Environment {:Variables (merge {:CONTROL_TABLE (ref :ControlTable)}
                                                                   (ssm-env versions :billing))}
                                   :ReservedConcurrentExecutions 1
                                   :EventInvokeConfig {:MaximumRetryAttempts 2
@@ -310,18 +303,15 @@
       (merge
        api
        {:UsageTable (table "usage" [["userId" "HASH"] ["period" "RANGE"]])
-        :UsersTable (table "users" [["userId" "HASH"]]
-                           [{:name customers-index :keys [["customerIndex" "HASH"] ["stripeCustomerId" "RANGE"]]}
-                            {:name users-index :keys [["userIndex" "HASH"] ["createdAt" "RANGE"]] :projection "ALL"}])
+        :ControlTable (control/table (named "control"))
         :AuditTable (table "audit" [["ownerId" "HASH"] ["entryId" "RANGE"]]
                            [{:name audit-index :keys [["auditIndex" "HASH"] ["entryId" "RANGE"]] :projection "ALL"}])
         :TranslateLogGroup (log-group "translate")
         :ApiLogGroup (log-group "api")
         :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
-                                                 (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)])
+                                                 (allow control/api-actions :ControlTable)])
         :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
-                                           (allow ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
-                                           (allow-index ["dynamodb:Query"] :UsersTable users-index)
+                                           (allow control/api-actions :ControlTable)
                                            (allow ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
                                            (allow-index ["dynamodb:Query"] :AuditTable audit-index)]
                                           (when stripe? (secret-statements :api))))
@@ -366,7 +356,7 @@
         {:SanlangApiUrl (sub "https://${Env}-sanlang-api.sancode.dev")
          :SanlangApiDomainTarget (get-att :ApiDomain :RegionalDomainName)
          :SanlangUsageTable (ref :UsageTable)
-         :SanlangUsersTable (ref :UsersTable)
+         :SanlangControlTable (ref :ControlTable)
          :SanlangAuditTable (ref :AuditTable)
          :SanlangTranslateFunction (ref :TranslateFunction)
          :SanlangApiFunction (ref :ApiFunction)})

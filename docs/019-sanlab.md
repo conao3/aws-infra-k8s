@@ -42,10 +42,12 @@ Two stacks per environment, plus the shared `cognito` stack:
 
 ### Lambda IAM Permissions
 
+The `pk`/`sk` table holds `AUTH#` principals, `AUTHZ#` grants and `BILL#` billing records alongside domain items. Billing commits the subscription and both directions of each grant in one transaction.
+
 | Function | Permissions |
 |---|---|
 | `api` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-api`; `dynamodb:GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on `<prefix>-sanlab`; `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on `AssetsBucket`; with Stripe, `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
-| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `PutItem`, `UpdateItem` on `<prefix>-sanlab`; `sqs:SendMessage` on `<prefix>-sanlab-billing-dlq`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
+| `billing` | `logs:CreateLogStream`, `logs:PutLogEvents` on `/aws/lambda/<prefix>-sanlab-billing`; `dynamodb:GetItem`, `Query`, `PutItem`, `DeleteItem` on `<prefix>-sanlab`; `sqs:SendMessage` on `<prefix>-sanlab-billing-dlq`; `ssm:GetParameters` on exactly the secret parameters the function reads (`stripe-secret-key`), no `kms:` permission |
 
 ## SSM Parameters and Secrets Manager Inventory
 

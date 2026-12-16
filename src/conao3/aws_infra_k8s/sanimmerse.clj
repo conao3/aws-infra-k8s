@@ -2,7 +2,7 @@
   "sanimmerse (sancode-org/sanimmerse) のクラウド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
   Lambda `api` (Hono。Web アプリ・GraphQL・同期・課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
   (cognito スタック。先にデプロイする) の ID トークン、Sign in with Apple の identity トークン、端末トークンで、アプリが検証する。
-  データは DynamoDB の accounts・data・tokens の 3 表、エージェントの配布物は S3 の downloads バケット。
+  データは DynamoDB の control・data の 2 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
   パートナーイベントソースのバス → ルール → 同じ成果物の Lambda `billing` (イベントごとに非同期で起動。
   同時実行 1、失敗は `billing-dlq`)。スケジュールで起動する Lambda は無い。
@@ -13,6 +13,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -92,45 +93,18 @@
 
 ;; --- データ ---
 
-(defn- key-schema [keys]
-  (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys))
-
-(defn- table [suffix keys & {:keys [protect? pitr? indexes]}]
+(defn resource-data-table []
   {:Type "AWS::DynamoDB::Table"
    :Properties
-   (cond-> {:TableName (prefix-name suffix)
-            :BillingMode "PAY_PER_REQUEST"
-            :AttributeDefinitions (->> (into keys (mapcat :keys indexes))
-                                       (map first) distinct
-                                       (mapv (fn [attr] {:AttributeName attr :AttributeType "S"})))
-            :KeySchema (key-schema keys)}
-     (seq indexes) (assoc :GlobalSecondaryIndexes
-                          (mapv (fn [{:keys [name keys]}]
-                                  {:IndexName name :KeySchema (key-schema keys) :Projection {:ProjectionType "KEYS_ONLY"}})
-                                indexes))
-     pitr? (assoc :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true})
-     protect? (assoc :DeletionProtectionEnabled true))})
-
-;; accounts の疎な GSI。Stripe の顧客を持つ行だけが `customerIndex` = `C` を持つ
-(def customers-index "customers")
-
-;; アカウント (サインインのプロバイダ付きの subject がキー)。属性は email・userId・version・plan・admin・Stripe の顧客と契約。
-;; 環境変数 USERS_TABLE で渡す。GSI customers (customerIndex + stripeCustomerId、KEYS_ONLY) で顧客から引く
-(defn resource-accounts-table []
-  (assoc (table "accounts" [["subject" "HASH"]] :protect? true :pitr? true
-                :indexes [{:name customers-index :keys [["customerIndex" "HASH"] ["stripeCustomerId" "RANGE"]]}])
-         :DeletionPolicy "Retain"
-         :UpdateReplacePolicy "Retain"))
-
-;; アカウントの項目。sk は A#<活動 ID>・R#<field>#<service>#<value>・S・O#<端末>#<アプリ>・T#<トークンのハッシュ>
-(defn resource-data-table []
-  (table "data" [["userId" "HASH"] ["sk" "RANGE"]] :protect? true :pitr? true))
-
-;; 端末トークン。キーはトークンの SHA-256。属性は userId・name・createdAt
-(defn resource-tokens-table []
-  (assoc (table "tokens" [["tokenHash" "HASH"]] :protect? true)
-         :DeletionPolicy "Retain"
-         :UpdateReplacePolicy "Retain"))
+   {:TableName (prefix-name "data")
+    :BillingMode "PAY_PER_REQUEST"
+    :AttributeDefinitions [{:AttributeName "userId" :AttributeType "S"}
+                           {:AttributeName "sk" :AttributeType "S"}]
+    :KeySchema [{:AttributeName "userId" :KeyType "HASH"}
+                {:AttributeName "sk" :KeyType "RANGE"}]
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :DeletionProtectionEnabled true
+    :SSESpecification {:SSEEnabled false}}})
 
 ;; --- 配布物 (エージェントの実行ファイル)。api が署名付き URL へ転送する ---
 
@@ -238,10 +212,11 @@
    "sanimmerse-api"
    :ApiLogGroup
    (into [{:Effect "Allow"
+           :Action control/api-actions
+           :Resource (get-att :ControlTable :Arn)}
+          {:Effect "Allow"
            :Action item-actions
-           :Resource [(get-att :AccountsTable :Arn)
-                      (get-att :DataTable :Arn)
-                      (get-att :TokensTable :Arn)]}
+           :Resource (get-att :DataTable :Arn)}
           ;; 署名付き URL の転送先。ListBucket があると無いキーが 404 (NoSuchKey) になる
           {:Effect "Allow"
            :Action "s3:GetObject"
@@ -256,11 +231,8 @@
    "sanimmerse-billing"
    :BillingLogGroup
    (into [{:Effect "Allow"
-           :Action ["dynamodb:GetItem" "dynamodb:UpdateItem"]
-           :Resource (get-att :AccountsTable :Arn)}
-          {:Effect "Allow"
-           :Action ["dynamodb:Query"]
-           :Resource {"Fn::Join" ["/" [(get-att :AccountsTable :Arn) "index" customers-index]]}}
+           :Action control/billing-actions
+           :Resource (get-att :ControlTable :Arn)}
           {:Effect "Allow"
            ;; BatchWriteItem は監査ログの項目 (全体と本人の 2 件) を書く
            :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
@@ -294,9 +266,8 @@
     :Environment
     {:Variables
      (merge
-      {:USERS_TABLE {:Ref :AccountsTable}
+      {:CONTROL_TABLE {:Ref :ControlTable}
        :DATA_TABLE {:Ref :DataTable}
-       :TOKENS_TABLE {:Ref :TokensTable}
        :DOWNLOADS_BUCKET {:Ref :DownloadsBucket}
        :COGNITO_USER_POOL_ID (import-value "UserPool")
        ;; ID トークンの aud がこのクライアントのものか、API で確かめる
@@ -325,7 +296,7 @@
     :Environment
     {:Variables
      (merge
-      {:USERS_TABLE {:Ref :AccountsTable}
+      {:CONTROL_TABLE {:Ref :ControlTable}
        :DATA_TABLE {:Ref :DataTable}}
       (ssm-env stripe-parameters versions :billing))}
     :ReservedConcurrentExecutions 1
@@ -434,9 +405,8 @@
      {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanimmerse-api"))
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanimmerse-http-access"))
 
-      :AccountsTable (resource-accounts-table)
+      :ControlTable (control/table (prefix-name "control"))
       :DataTable (resource-data-table)
-      :TokensTable (resource-tokens-table)
       :DownloadsBucket (resource-downloads-bucket)
       :DownloadsBucketPolicy (resource-downloads-bucket-policy)
 
@@ -465,9 +435,8 @@
     (merge
      (a.cfn/list-outputs
       {:SanimmersePublicUrl (public-url)
-       :SanimmerseAccountsTable {:Ref :AccountsTable}
+       :SanimmerseControlTable {:Ref :ControlTable}
        :SanimmerseDataTable {:Ref :DataTable}
-       :SanimmerseTokensTable {:Ref :TokensTable}
        :SanimmerseDownloadsBucket {:Ref :DownloadsBucket}
        :SanimmerseApiFunction {:Ref :ApiFunction}})
      (when stripe?

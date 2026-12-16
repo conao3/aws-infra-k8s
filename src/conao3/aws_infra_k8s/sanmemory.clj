@@ -16,6 +16,7 @@
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import
@@ -297,7 +298,7 @@
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${PurgeLogGroup.Arn}:*")}
         {:Effect "Allow"
-         :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem"]
+         :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"]
          :Resource (get-att :MainTable :Arn)}
         {:Effect "Allow"
          :Action ["s3:DeleteObject"]
@@ -327,9 +328,8 @@
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${BillingLogGroup.Arn}:*")}
         {:Effect "Allow"
-         :Action main-item-actions
-         :Resource [(get-att :MainTable :Arn)
-                    (sub "${MainTable.Arn}/index/*")]}
+         :Action control/billing-actions
+         :Resource (get-att :MainTable :Arn)}
         {:Effect "Allow"
          :Action ["dynamodb:PutItem"]
          :Resource (get-att :AuditTable :Arn)}

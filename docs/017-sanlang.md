@@ -19,13 +19,12 @@ Web (Device by default; optional Server, Cognito ID token)
       POST /v1/operator/delete-user-account,
       OPTIONS on every route → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
-  → DynamoDB users: userId (S), sparse GSI customers: customerIndex (S) + stripeCustomerId (S), KEYS_ONLY;
-    sparse GSI users: userIndex (S) + createdAt (S), ALL
+  → DynamoDB control: pk (S) + sk (S), no GSI
   → DynamoDB audit: ownerId (S) + entryId (S), GSI all: auditIndex (S) + entryId (S), ALL
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
-  → x86_64 zip Lambda billing, invoked asynchronously once per Stripe event (reserved concurrency 1) → DynamoDB users
+  → x86_64 zip Lambda billing, invoked asynchronously once per Stripe event (reserved concurrency 1) → DynamoDB control
   → on failure after 2 retries: SQS <prefix>-sanlang-billing-dlq
 ```
 
@@ -63,16 +62,16 @@ measuring a smaller configuration (expected two CPUs at 3008 MB).
 The translate and api log groups retain 30 days and are retained on stack
 deletion; the billing log group retains 30 days and is deleted with the billing
 resources. No request/response body tracing is enabled.
-The three tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-users`, `<prefix>-sanlang-audit`) are
+The three tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-control`, `<prefix>-sanlang-audit`) are
 on-demand, have PITR and deletion protection, use the default AWS owned key, and are retained on
 deletion/replacement. Each function can write only its own pre-created log group and has only these
 actions on these exact tables, indexes, functions and DLQs:
 
 | Function | Permissions |
 |---|---|
-| `translate` | `dynamodb:GetItem`, `dynamodb:UpdateItem` on usage; `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:ConditionCheckItem` on users |
-| `api` | `dynamodb:GetItem`, `dynamodb:Query` on usage (an operator's audited read of a user's usage); `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem`, `dynamodb:DeleteItem` on users (an operator's deletion moves the identity link); `dynamodb:Query` on the users index `users`; `dynamodb:PutItem`, `dynamodb:Query` on audit; `dynamodb:Query` on the audit index `all`; with Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
-| `billing` | `dynamodb:GetItem`, `dynamodb:PutItem`, `dynamodb:UpdateItem` on users; `dynamodb:Query` on the users index `customers`; `sqs:SendMessage` on the billing DLQ; `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key` |
+| `translate` | `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on control. `GetItem` and `UpdateItem` on usage. |
+| `api` | `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on control. `GetItem` and `Query` on usage, `PutItem` and `Query` on audit, `Query` on its `all` index. With Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key`. |
+| `billing` | `GetItem`, `Query`, `PutItem` and `DeleteItem` on control. `sqs:SendMessage` on the billing DLQ and `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key`. |
 
 No role has a `kms:` permission.
 
@@ -148,7 +147,7 @@ token; the gateway deliberately has `AuthorizationType: NONE`, so config and
 preflight are public while me/translate/billing/audit-events/operator enforce auth and quota in application code.
 
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
-from shared-stack exports; `USAGE_TABLE`, `USERS_TABLE`, `ALLOWED_SOURCES`,
+from shared-stack exports; `USAGE_TABLE`, `CONTROL_TABLE`, `ALLOWED_SOURCES`,
 `ALLOWED_ORIGINS` (the exact `WebOrigin`, and for api also the
 `chrome-extension://<id>` origins of `sanlang_extension.clj`), `MAX_INPUT_CHARACTERS`,
 `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
@@ -177,7 +176,7 @@ These resources exist with and without the Stripe SSM parameters.
 
 | Resource | Contents |
 |----------|----------|
-| `UsersTable` GSI `users` | Hash `userIndex` (S), range `createdAt` (S), projection ALL. Sparse: every user record carries `userIndex` = `U`. The operator user list reads it newest first |
+| `ControlTable` | `AUTH#` principals, `AUTHZ#` grants and `BILL#` billing records. The operator directory queries `AUTH#COLL#P`. Output `SanlangControlTable`. |
 | `AuditTable` | DynamoDB `<prefix>-sanlang-audit`: hash `ownerId` (S), range `entryId` (S, `<createdAt ISO>#<uuid>`); GSI `all` (hash `auditIndex` (S) = `A`, range `entryId` (S), projection ALL). On-demand, PITR, deletion protection, retained; output `SanlangAuditTable` |
 
 ## Stripe billing
@@ -187,7 +186,7 @@ Billing is built from the Stripe settings in SSM. The four String parameters
 all exist; `deploy sanlang` reads them with `aws ssm get-parameters`, checks that
 no value under `/<prefix>/sanlang/` has leading or trailing whitespace, and only
 then adds the billing resources, the Stripe variables of `api` and the stack
-parameter `StripeEventSourceName`. Without them the stack has the users table,
+parameter `StripeEventSourceName`. Without them the stack has the control table,
 the limits and the billing routes, and no billing resources. The functions get
 only the name of `stripe-secret-key` in `STRIPE_SECRET_KEY_SSM_PARAM` and read
 the key once at cold start with `ssm:GetParameters` (scoped to that parameter),
@@ -219,7 +218,7 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 
 `billing.handler` is invoked asynchronously by the rule with one Stripe event, claims
 cross-account trial card fingerprints (SHA-256 of Stripe's card `fingerprint`,
-excluding wallet cards, stored under `STRIPE#TRIAL#<digest>` in `USERS_TABLE`),
+excluding wallet cards, stored under `BILL#CARD#<digest>` in `CONTROL_TABLE`),
 cancels duplicate or unsupported trial subscriptions in Stripe, and applies the
 event. The payload is the EventBridge event of one Stripe event (`detail` is the
 Stripe event object). A subscription with an unlisted price ID is not an error;
@@ -227,7 +226,7 @@ billing stores it with no plan (`plan: "none"`). An event it cannot apply (such 
 a trial whose payment method is not yet attached within the first hour, or a
 Stripe/DynamoDB failure) throws, so that Lambda retries it twice and then sends it
 to the DLQ. Billing
-receives `USERS_TABLE`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
+receives `CONTROL_TABLE`, `STRIPE_PRICES_PRO` and `STRIPE_SECRET_KEY_SSM_PARAM`. The portal
 session names `STRIPE_PORTAL_CONFIG`.
 
 On the Stripe side (test mode on dev, live mode on prd):
@@ -385,8 +384,7 @@ leveled check/fallback and NDJSON flushing before enabling Server for users.
 
 Watch Lambda Errors, Throttles, duration/memory, REST API 5xx/latency, DynamoDB
 throttles, and with Stripe, the depth of `<prefix>-sanlang-billing-dlq` and the billing function's Errors. Streaming, 10 GB Lambda duration, ECR storage/scanning,
-PITR and logs cost money. The Pro entitlement and its limit come from the users
-table, which the billing function updates from the Stripe subscription events.
+PITR and logs cost money. Billing commits the subscription and mirrored plan grants atomically in the control table. The application applies the limit for the winning grant.
 No source/translated text should appear in logs or gateway tracing. Account-wide concurrency and
 Gateway throttles should be reviewed before rollout; they are not changed here.
 

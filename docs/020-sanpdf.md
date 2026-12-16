@@ -27,6 +27,10 @@ flowchart LR
 | `<prefix>-sanpdf-certificate` | `deploy sanpdf-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanpdf.sancode.dev` / `sanpdf.sancode.dev`, export `<prefix>-SanpdfCertificateArn` |
 | `<prefix>-sanpdf` | `deploy sanpdf` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanpdf`, private S3 `ImagesBucket` for template images, CloudWatch LogGroups, and (when all 6 Stripe SSM parameters exist) EventBridge bus/rule invoking the `billing` Lambda, and the billing DLQ |
 
+## DynamoDB permissions
+
+The `pk`/`sk` table holds `AUTH#` principals, `AUTHZ#` grants and `BILL#` billing records alongside domain items. Billing commits the subscription and both directions of each grant in one transaction. The API has `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem`. Billing has `GetItem`, `Query`, `PutItem` and `DeleteItem`.
+
 ## SSM Parameters and Secrets Manager Inventory
 
 Secrets Manager is not used (`0` secrets). Parameters live in SSM Parameter Store Standard under `/<prefix>/sanpdf/*`. `entitlement-private-key` is required: `deploy sanpdf` stops when it is missing.

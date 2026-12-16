@@ -44,7 +44,7 @@
               "dynamodb:Query" "dynamodb:ConditionCheckItem"]
              (table-actions :ApiFunctionRole)))
       (when stripe?
-        (is (= ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"]
+        (is (= ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"]
                (table-actions :BillingFunctionRole))))
       (doseq [role (cond-> [:ApiFunctionRole]
                      stripe? (conj :BillingFunctionRole))

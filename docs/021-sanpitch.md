@@ -43,12 +43,14 @@ The EventBridge bus, rule, `billing` function and DLQ exist only when all six St
 
 ### Lambda IAM Permissions
 
+The `pk`/`sk` table holds `AUTH#` principals, `AUTHZ#` grants and `BILL#` billing records alongside domain items. Billing commits the subscription and both directions of each grant in one transaction.
+
 CloudFormation generates the role names (no `RoleName`), so `deploy sanpitch` runs with `CAPABILITY_IAM`.
 
 | Role | Permissions |
 |---|---|
-| `ApiFunctionRole` | Logs to its log group; `dynamodb:GetItem`, `PutItem`, `DeleteItem`, `Query`, `ConditionCheckItem` on the table and `index/*` (no `Scan`; the app calls GetItem, PutItem, Query and TransactWriteItems, whose `Put`, `Delete` and `ConditionCheck` elements IAM authorises as `PutItem`, `DeleteItem` and `ConditionCheckItem`); `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket (a missing key answers 404); with Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
-| `BillingFunctionRole` | Stripe only. Logs to its log group; `dynamodb:GetItem` and `PutItem` on the table (it reads the user of a customer and writes the user record and the trial card ledger); `sqs:SendMessage` on `billing-dlq`; `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key` |
+| `ApiFunctionRole` | Logs to its log group. `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on the table and `index/*`. `s3:GetObject` on `AssetsBucket/*` and `s3:ListBucket` on the bucket. With Stripe, `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key`. |
+| `BillingFunctionRole` | Stripe only. Logs to its log group. `GetItem`, `Query`, `PutItem` and `DeleteItem` on the table. `sqs:SendMessage` on `billing-dlq` and `ssm:GetParameters` on `/<prefix>/sanpitch/stripe-secret-key`. |
 
 ## Interface with the Application
 

@@ -83,7 +83,7 @@
         all-actions (set (mapcat actions api))]
     (is (not (contains? all-actions "dynamodb:Scan")))
     (is (not (contains? all-actions "lambda:InvokeFunction")))
-    (is (= (set sanpitch/api-item-actions) (set (filter #(str/starts-with? % "dynamodb:") all-actions))))
+    (is (= (set ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"]) (set (filter #(str/starts-with? % "dynamodb:") all-actions))))
     (is (= #{"s3:GetObject" "s3:ListBucket"} (set (filter #(str/starts-with? % "s3:") all-actions))))
     (is (= [{"Fn::Sub" "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/sanpitch/stripe-secret-key"}]
            (:Resource (first (filter #(= "ssm:GetParameters" (:Action %)) api)))))
@@ -94,8 +94,8 @@
   (let [template (cfn true)
         table (filter #(some (fn [a] (str/starts-with? a "dynamodb:")) (actions %))
                       (statements template :BillingFunctionRole))]
-    (testing "billing gets and puts items of the table, without the index"
-      (is (= [{:Effect "Allow" :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
+    (testing "billing reconciles grants on the table without the index"
+      (is (= [{:Effect "Allow" :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"]
                :Resource {"Fn::GetAtt" [:MainTable :Arn]}}]
              table)))))
 

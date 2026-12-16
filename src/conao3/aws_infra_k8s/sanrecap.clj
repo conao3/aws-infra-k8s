@@ -1,7 +1,7 @@
 (ns conao3.aws-infra-k8s.sanrecap
   "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API、レスポンスストリーミング) + WAF の入口。認証は共有の Cognito
   ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda がセッション開始・ターン・振り返りを同期で処理する。
-  字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の accounts 表。
+  字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の control 表。
   監査の記録は DynamoDB の audit 表。スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
   コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の dist-entries)。"
@@ -12,6 +12,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.sanrecap-extension :as c.sanrecap-extension]
+   [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -72,36 +73,6 @@
 (defn- import-value [export-suffix]
   {"Fn::ImportValue" (sub (str "${Prefix}-" export-suffix))})
 
-;; --- アカウント ---
-
-;; Stripe の顧客と利用者の索引 (GSI、疎な索引)。顧客を持つアカウントごとの `customer#<顧客 ID>` の項目が hasCustomer = "yes"、
-;; 開いているか閉じた利用者の記録 (`user#<userId>`) が hasCustomer = "user" を持つ。
-;; 全顧客の同期 (billing の `sync-all-users` と `vp run sync-all-users`) と運営の利用者一覧が Scan でなく Query で読む。環境変数 CUSTOMER_INDEX で渡す
-(def customer-index "customers")
-
-;; アカウント (Cognito の sub がキー)。属性は email・userId (利用量のキー)・admin・version・Stripe の契約。
-;; 無料体験のカードの登録 (trial#<sha256>) と Stripe の顧客からアカウントへの参照 (customer#<顧客 ID>) も同じ表に置く。環境変数 USERS_TABLE で渡す
-(defn resource-accounts-table []
-  {:Type "AWS::DynamoDB::Table"
-   :DeletionPolicy "Retain"
-   :UpdateReplacePolicy "Retain"
-   :Properties
-   {:TableName (prefix-name "accounts")
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
-    :DeletionProtectionEnabled true
-    :BillingMode "PAY_PER_REQUEST"
-    :AttributeDefinitions [{:AttributeName "sub" :AttributeType "S"}
-                           {:AttributeName "hasCustomer" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "sub" :KeyType "HASH"}]
-    :GlobalSecondaryIndexes
-    [{:IndexName customer-index
-      :KeySchema [{:AttributeName "hasCustomer" :KeyType "HASH"}]
-      ;; 同期が読む属性だけを写す
-      :Projection {:ProjectionType "INCLUDE"
-                   :NonKeyAttributes ["userSub" "userId" "customerId"]}}]}})
-
-(defn- customer-index-arn [] (sub (str "${AccountsTable.Arn}/index/" customer-index)))
-
 ;; 利用量。キーは (userId, sk)。sk は `videos#<期間>` (動画の本数) と `session#<セッション ID>` (面接ごとのターン数)。
 ;; 面接の項目だけ expiresAt (epoch 秒) で TTL 削除する。本文は持たない
 (defn resource-usage-table []
@@ -109,6 +80,7 @@
    :Properties
    {:TableName (prefix-name "usage")
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "userId" :AttributeType "S"}
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "userId" :KeyType "HASH"}
@@ -125,6 +97,7 @@
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "ownerId" :AttributeType "S"}
                            {:AttributeName "sk" :AttributeType "S"}
                            {:AttributeName "coll" :AttributeType "S"}]
@@ -152,6 +125,7 @@
     :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
     :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
+    :SSESpecification {:SSEEnabled false}
     :AttributeDefinitions [{:AttributeName "clipId" :AttributeType "S"}
                            {:AttributeName "coll" :AttributeType "S"}
                            {:AttributeName "createdAt" :AttributeType "S"}]
@@ -255,15 +229,9 @@
   (lambda-role
    :ApiLogGroup
    (concat
-    [;; PutItem は初回のログインでの登録とアカウントの書き換え (版の条件付き)、ConditionCheckItem は利用量の書き込みで
-     ;; アカウントが残っていることの確認 (TransactWriteItems)
-     {:Effect "Allow"
-      :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:ConditionCheckItem"]
-      :Resource (get-att :AccountsTable :Arn)}
-     ;; 運営の利用者一覧が索引の利用者の区画 (hasCustomer = "user") を Query で読む (Scan はしない)
-     {:Effect "Allow"
-      :Action ["dynamodb:Query"]
-      :Resource (customer-index-arn)}
+    [{:Effect "Allow"
+      :Action control/api-actions
+      :Resource (get-att :ControlTable :Arn)}
      {:Effect "Allow"
       :Action ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"]
       :Resource (get-att :UsageTable :Arn)}
@@ -281,7 +249,7 @@
      (uploads-list-statement)]
     (secret-statements :api stripe?))))
 
-;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → ルール → billing Lambda → users 表) ---
+;; --- Stripe の契約イベント (Stripe → EventBridge のパートナーイベントソース → ルール → billing Lambda → control 表) ---
 ;; ルールが billing をイベントごとに非同期で起動する (同時実行 1、失敗は 2 回再試行して billing-dlq)。スケジュールで起動する Lambda は無い。
 ;; SSM パラメータ `/<prefix>/sanrecap/stripe-{secret-key,price-pro,price-max,price-ultra,portal-config,event-source}` が
 ;; 全部あるときだけ作る (`deploy` が確かめる)。portal-config は契約の管理画面の設定 ID (`bpc_...`)。イベントソース名は Stripe の「イベント送信先」(Amazon EventBridge) が作る
@@ -345,13 +313,8 @@
    :BillingLogGroup
    (list*
     {:Effect "Allow"
-     ;; アカウントと顧客の参照の読み出し、契約状態の書き換え (版の条件付き PutItem) と無料体験カードハッシュ (trial#<sha256>) の条件付き登録
-     :Action ["dynamodb:GetItem" "dynamodb:PutItem"]
-     :Resource (get-att :AccountsTable :Arn)}
-    ;; 全顧客の同期 (`{"command":"sync-all-users"}`) が顧客の索引を読む
-    {:Effect "Allow"
-     :Action ["dynamodb:Query"]
-     :Resource (customer-index-arn)}
+     :Action control/billing-actions
+     :Resource (get-att :ControlTable :Arn)}
     {:Effect "Allow"
      :Action ["sqs:SendMessage"]
      :Resource (get-att :StripeDlq :Arn)}
@@ -377,8 +340,7 @@
     :Environment
     {:Variables
      (merge
-      {:USERS_TABLE {:Ref :AccountsTable}
-       :CUSTOMER_INDEX customer-index
+      {:CONTROL_TABLE {:Ref :ControlTable}
        :AUDIT_TABLE {:Ref :AuditTable}
        :STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
        :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
@@ -436,8 +398,7 @@
        :AUTH_DOMAIN (import-value "UserPoolDomain")
        ;; ID トークンの aud がこのクライアントのものか、API で確かめる
        :COGNITO_CLIENT_ID (import-value "SanrecapUserPoolClient")
-       :USERS_TABLE {:Ref :AccountsTable}
-       :CUSTOMER_INDEX customer-index
+       :CONTROL_TABLE {:Ref :ControlTable}
        :USAGE_TABLE {:Ref :UsageTable}
        :CLIPS_TABLE {:Ref :ClipsTable}
        :CLIPS_INDEX clips-index
@@ -633,7 +594,7 @@
      {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanrecap-api"))
       :ApiAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanrecap-api-access"))
 
-      :AccountsTable (resource-accounts-table)
+      :ControlTable (control/table (prefix-name "control"))
       :UsageTable (resource-usage-table)
       :ClipsTable (resource-clips-table)
       :AuditTable (resource-audit-table)
@@ -668,7 +629,7 @@
      (a.cfn/list-outputs
       {:SanrecapApiUrl (sub (str "https://${Api}.execute-api.${AWS::Region}.amazonaws.com/${Api.Stage}"))
        :SanrecapApiFunction {:Ref :ApiFunction}
-       :SanrecapAccountsTable {:Ref :AccountsTable}
+       :SanrecapControlTable {:Ref :ControlTable}
        :SanrecapUsageTable {:Ref :UsageTable}
        :SanrecapClipsTable {:Ref :ClipsTable}
        :SanrecapAuditTable {:Ref :AuditTable}

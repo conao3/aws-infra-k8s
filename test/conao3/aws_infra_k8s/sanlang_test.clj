@@ -44,12 +44,12 @@
     (is (not (contains? translate :ReservedConcurrentExecutions)))
     (doseq [function [translate api]]
       (let [env (get-in function [:Environment :Variables])]
-        (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :USERS_TABLE
+        (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :CONTROL_TABLE
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
                  :PRO_MONTHLY_CHARACTER_LIMIT}
                (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL :AUDIT_TABLE}
                             (keys env)))))
-        (is (= {:Ref :UsersTable} (:USERS_TABLE env)))
+        (is (= {:Ref :ControlTable} (:CONTROL_TABLE env)))
         (is (not (contains? env :TRIAL_MONTHLY_CHARACTER_LIMIT)))
         (is (= {:Ref :ProMonthlyCharacterLimit} (:PRO_MONTHLY_CHARACTER_LIMIT env)))
         (is (= {"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangUserPoolClient"}} (:COGNITO_CLIENT_ID env)))))
@@ -81,8 +81,7 @@
 
 (def api-statements
   [(statement ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
-   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"] :UsersTable)
-   (index-statement ["dynamodb:Query"] :UsersTable "users")
+   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"] :ControlTable)
    (statement ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
    (index-statement ["dynamodb:Query"] :AuditTable "all")])
 
@@ -95,24 +94,8 @@
 (deftest least-privilege-and-tables
   (let [template (sanlang/cfn stripe-param)
         usage (properties template :UsageTable)
-        users (properties template :UsersTable)
         audit (properties template :AuditTable)]
-    (is (= {"Fn::Sub" "${Prefix}-sanlang-users"} (:TableName users)))
     (is (= [{:AttributeName "userId" :KeyType "HASH"} {:AttributeName "period" :KeyType "RANGE"}] (:KeySchema usage)))
-    (is (= [{:AttributeName "userId" :KeyType "HASH"}] (:KeySchema users)))
-    (is (= [{:AttributeName "userId" :AttributeType "S"}
-            {:AttributeName "customerIndex" :AttributeType "S"}
-            {:AttributeName "stripeCustomerId" :AttributeType "S"}
-            {:AttributeName "userIndex" :AttributeType "S"}
-            {:AttributeName "createdAt" :AttributeType "S"}]
-           (:AttributeDefinitions users)))
-    (is (= [{:IndexName "customers"
-             :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"} {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
-             :Projection {:ProjectionType "KEYS_ONLY"}}
-            {:IndexName "users"
-             :KeySchema [{:AttributeName "userIndex" :KeyType "HASH"} {:AttributeName "createdAt" :KeyType "RANGE"}]
-             :Projection {:ProjectionType "ALL"}}]
-           (:GlobalSecondaryIndexes users)))
     (is (nil? (:GlobalSecondaryIndexes usage)))
     (testing "the audit table"
       (is (= {"Fn::Sub" "${Prefix}-sanlang-audit"} (:TableName audit)))
@@ -125,18 +108,16 @@
                :KeySchema [{:AttributeName "auditIndex" :KeyType "HASH"} {:AttributeName "entryId" :KeyType "RANGE"}]
                :Projection {:ProjectionType "ALL"}}]
              (:GlobalSecondaryIndexes audit))))
-    (doseq [[id table] [[:UsageTable usage] [:UsersTable users] [:AuditTable audit]]]
-      (is (not (contains? table :SSESpecification)))
+    (doseq [[id table] [[:UsageTable usage] [:AuditTable audit]]]
+      (is (= {:SSEEnabled false} (:SSESpecification table)))
       (is (= "PAY_PER_REQUEST" (:BillingMode table)))
       (is (= true (:DeletionProtectionEnabled table) (get-in table [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
       (is (= ["Retain" "Retain"] ((juxt :DeletionPolicy :UpdateReplacePolicy) (get-in template [:Resources id])))))
     (doseq [[id log statements]
             [[:TranslateRole :TranslateLogGroup [(statement ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
-                                                 (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:ConditionCheckItem"] :UsersTable)]]
+                                                 (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"] :ControlTable)]]
              [:ApiRole :ApiLogGroup (conj api-statements stripe-secret-key-statement)]
-             [:BillingRole :BillingLogGroup [(statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem"] :UsersTable)
-                                             {:Effect "Allow" :Action ["dynamodb:Query"]
-                                              :Resource {"Fn::Join" ["/" [{"Fn::GetAtt" [:UsersTable :Arn]} "index" "customers"]]}}
+             [:BillingRole :BillingLogGroup [(statement ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"] :ControlTable)
                                              (statement ["sqs:SendMessage"] :BillingDlq)
                                              stripe-secret-key-statement]]]]
       (is (= (into [(statement ["logs:CreateLogStream" "logs:PutLogEvents"] log)] statements)
@@ -159,7 +140,7 @@
     (is (= {:Bucket {:Ref :ApiCodeBucket} :Key {:Ref :ApiCodeKey}
             :Version {"Fn::If" ["HasCodeVersion" {:Ref :ApiCodeVersion} {:Ref "AWS::NoValue"}]}}
            (:CodeUri billing)))
-    (is (= {:USERS_TABLE {:Ref :UsersTable}
+    (is (= {:CONTROL_TABLE {:Ref :ControlTable}
             :STRIPE_SECRET_KEY_SSM_PARAM stripe-secret-key-ssm-param
             :STRIPE_PRICES_PRO {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanlang/stripe-price-pro:1}}"}}
            (get-in billing [:Environment :Variables])))
@@ -209,7 +190,7 @@
 (deftest without-stripe
   (let [template (sanlang/cfn param)
         resources (set (keys (:Resources template)))]
-    (is (contains? resources :UsersTable))
+    (is (contains? resources :ControlTable))
     (is (not-any? resources [:BillingFunction :BillingRole :BillingLogGroup :BillingDlq :BillingDlqPolicy
                              :BillingInvokePermission :StripeEventBus :StripeRule]))
     (is (empty? (keys (of-type template "AWS::SQS::Queue"))))

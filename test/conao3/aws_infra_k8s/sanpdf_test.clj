@@ -45,15 +45,15 @@
                                                  (if (string? a) [a] a))))
                                      vec))]]
     (t/testing (str "stripe? " stripe?)
-      (t/is (= ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:DeleteItem"
+      (t/is (= ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
                 "dynamodb:Query" "dynamodb:ConditionCheckItem"]
                (table-actions :ApiFunctionRole)))
       (when stripe?
-        (t/is (= ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem"]
+        (t/is (= ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"]
                  (table-actions :BillingFunctionRole))))
       (doseq [role (cond-> [:ApiFunctionRole]
                      stripe? (conj :BillingFunctionRole))
-              forbidden ["dynamodb:Scan" "dynamodb:UpdateItem" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"]]
+              forbidden ["dynamodb:Scan" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem"]]
         (t/is (not (some #{forbidden} (table-actions role)))
               (str role " must not allow " forbidden))))))
 
