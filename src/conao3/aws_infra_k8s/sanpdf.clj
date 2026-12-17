@@ -38,7 +38,7 @@
 
 ;; Object-level S3 actions for user template images (HeadObject is authorized by s3:GetObject).
 (def image-object-actions
-  ["s3:GetObject" "s3:PutObject"])
+  ["s3:GetObject" "s3:PutObject" "s3:DeleteObject"])
 
 ;; --- SSM parameters (`/<prefix>/sanpdf/<name>`) ---
 ;; Every parameter is a Standard String (no KMS). For names in secret-parameters the Lambda gets `<ENV>_SSM_PARAM`

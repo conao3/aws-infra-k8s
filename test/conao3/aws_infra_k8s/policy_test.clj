@@ -262,7 +262,8 @@
         (is (every? (allowed :PurgeFunction) ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:DeleteItem"
                                               "dynamodb:ConditionCheckItem"])))
       (when (and (= module product) (not= product "sanchoris"))
-        (is (= #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"}
+        (is (= (cond-> #{"dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"}
+                 (= product "sanmemory") (conj "dynamodb:ConditionCheckItem"))
                (allowed :BillingFunction)))))))
 
 (deftest composite-control-tables

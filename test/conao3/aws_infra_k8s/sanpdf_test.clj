@@ -91,11 +91,11 @@
                (get-in tmpl [:Resources :ApiFunction :Properties :Environment :Variables :SANPDF_IMAGES_BUCKET])))
       (t/is (= {:Ref :ImagesBucket}
                (get-in tmpl [:Outputs :SanpdfImagesBucket :Value])))
-      (t/is (= ["s3:GetObject" "s3:PutObject"]
+      (t/is (= ["s3:GetObject" "s3:PutObject" "s3:DeleteObject"]
                (s3-actions-for api-stmts {"Fn::Sub" "${ImagesBucket.Arn}/*"})))
       (t/is (= ["s3:ListBucket"]
                (s3-actions-for api-stmts {"Fn::GetAtt" [:ImagesBucket :Arn]})))
-      (t/is (not-any? #{"s3:DeleteObject" "s3:*"}
+      (t/is (not-any? #{"s3:*"}
                       (mapcat (fn [s] (let [a (:Action s)] (if (string? a) [a] a))) api-stmts)))
       (when stripe?
         (t/is (empty? (filter #(some (fn [a] (re-find #"^s3:" a))

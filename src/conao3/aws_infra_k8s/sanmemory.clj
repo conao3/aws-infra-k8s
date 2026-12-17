@@ -328,7 +328,7 @@
          :Action ["logs:CreateLogStream" "logs:PutLogEvents"]
          :Resource (sub "${BillingLogGroup.Arn}:*")}
         {:Effect "Allow"
-         :Action control/billing-actions
+         :Action (conj control/billing-actions "dynamodb:ConditionCheckItem")
          :Resource (get-att :MainTable :Arn)}
         {:Effect "Allow"
          :Action ["dynamodb:PutItem"]
