@@ -27,7 +27,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Function | Trigger | Handler | Timeout / memory | Environment |
 |----------|---------|---------|------------------|-------------|
 | `api` | HTTP API `$default` | `index.handler` | 29 s / 1024 MB | `CONTROL_TABLE`, `DATA_TABLE`, `DOWNLOADS_BUCKET`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `APPLE_AUDIENCE`, `PUBLIC_URL`, `ALLOWED_SOURCES`; with Stripe also `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PORTAL_CONFIG`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`; with the Apple key also `APPLE_KEY_ID`, `APPLE_TEAM_ID`, `APPLE_PRIVATE_KEY_SSM_PARAM` |
-| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1), and the owner's sync commands | `billing.handler` | 30 s / 256 MB | `CONTROL_TABLE`, `DATA_TABLE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` |
+| `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1), and the owner's sync commands | `billing.handler` | 30 s / 256 MB | `CONTROL_TABLE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` |
 
 - `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` are imported from the `cognito` stack (`<prefix>-UserPool`, `<prefix>-SanimmerseUserPoolClient`, `<prefix>-UserPoolDomain`: `dev-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - `APPLE_AUDIENCE` is `dev.sancode.sanimmerse`, the iOS app's bundle ID, which Sign in with Apple puts in the identity token's `aud`. It is also the `client_id` of the Sign in with Apple REST API calls.

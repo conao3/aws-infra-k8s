@@ -33,10 +33,10 @@
         billing (properties template :BillingFunction)
         billing-statements (statements template :BillingFunctionRole)]
     (is (nil? (get-in billing [:Environment :Variables :TOKENS_TABLE])))
+    (is (nil? (get-in billing [:Environment :Variables :DATA_TABLE])))
     (is (nil? (:RecursiveLoop billing)))
     (is (= [["logs:CreateLogStream" "logs:PutLogEvents"]
             ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"]
-            ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:BatchWriteItem"]
             ["sqs:SendMessage"]
             "ssm:GetParameters"]
            (map :Action billing-statements)))

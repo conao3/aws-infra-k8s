@@ -234,11 +234,6 @@
            :Action control/billing-actions
            :Resource (get-att :ControlTable :Arn)}
           {:Effect "Allow"
-           ;; BatchWriteItem は監査ログの項目 (全体と本人の 2 件) を書く
-           :Action ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:UpdateItem"
-                    "dynamodb:BatchWriteItem"]
-           :Resource (get-att :DataTable :Arn)}
-          {:Effect "Allow"
            :Action ["sqs:SendMessage"]
            :Resource (get-att :BillingDlq :Arn)}]
          (secret-statements :billing stripe-parameters))))
@@ -296,8 +291,7 @@
     :Environment
     {:Variables
      (merge
-      {:CONTROL_TABLE {:Ref :ControlTable}
-       :DATA_TABLE {:Ref :DataTable}}
+      {:CONTROL_TABLE {:Ref :ControlTable}}
       (ssm-env stripe-parameters versions :billing))}
     :ReservedConcurrentExecutions 1
     :EventInvokeConfig
