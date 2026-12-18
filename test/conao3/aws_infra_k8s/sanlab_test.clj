@@ -8,7 +8,7 @@
 
 (defn- template [stripe?]
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
-    (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})))
+    (sanlab/cfn {:code-uri "target/lambda" :stripe? stripe? :ssm-versions nil})))
 
 (defn- properties [template id] (get-in template [:Resources id :Properties]))
 
@@ -26,8 +26,22 @@
       (is (not (contains? (get-in (properties template :ApiFunction) [:Environment :Variables])
                           :SANLAB_ERASURE_FUNCTION)))
       (is (not-any? #(= "lambda:InvokeFunction" (:Action %))
-                    (statements template :ApiFunctionRole)))))
-  (is (not (some #{"erasure.mjs"} sanlab/dist-entries))))
+                    (statements template :ApiFunctionRole))))))
+
+(deftest java-lambda-artifacts
+  (doseq [stripe? [true false]
+          :let [stack (template stripe?)
+                api (properties stack :ApiFunction)
+                billing (properties stack :BillingFunction)]]
+    (is (= "java25" (:Runtime api)))
+    (is (= "target/lambda/sanlab-api-lambda.jar" (:CodeUri api)))
+    (is (= "sanlab.app.lambda.ApiHandler::handleRequest" (:Handler api)))
+    (if stripe?
+      (do
+        (is (= "java25" (:Runtime billing)))
+        (is (= "target/lambda/sanlab-billing-lambda.jar" (:CodeUri billing)))
+        (is (= "sanlab.app.billing_lambda.BillingHandler::handleRequest" (:Handler billing))))
+      (is (nil? billing)))))
 
 (deftest dynamodb-least-privilege
   (doseq [stripe? [true false]

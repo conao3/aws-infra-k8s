@@ -1,6 +1,6 @@
 # 019: sanlab
 
-The `sanlab` module provisions the serverless AWS infrastructure for [sancode-org/sanlab](https://github.com/sancode-org/sanlab) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a single Node.js Lambda (`api`) that serves the web SPA, GraphQL API, and `/distros/alpine.erofs`, backed by one DynamoDB single-table (`<prefix>-sanlab`) and the shared Cognito User Pool. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event, and a DLQ for failed events. No Lambda runs on a schedule. It does not run on k8s and is excluded from `deploy all`.
+The `sanlab` module provisions the serverless AWS infrastructure for [sancode-org/sanlab](https://github.com/sancode-org/sanlab) in `ap-northeast-1`. Cloudflare (proxied) fronts an API Gateway HTTP API v2 in front of a Java 25 Lambda (`api`) that serves the web SPA, GraphQL API, and `/distros/alpine.erofs`, backed by one DynamoDB single-table (`<prefix>-sanlab`) and the shared Cognito User Pool. When all six Stripe SSM parameters exist, the stack also provisions a Stripe EventBridge partner bus, a rule that invokes the `billing` Lambda asynchronously once per Stripe event, and a DLQ for failed events. No Lambda runs on a schedule. It does not run on k8s and is excluded from `deploy all`.
 
 ## Architecture Diagram
 
@@ -8,12 +8,12 @@ The `sanlab` module provisions the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Browser (SPA / Embed / Invite / GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanlab / sanlab.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanlab-http, $default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (nodejs24.x, x86_64, 1024 MB, 29 s — SPA + GraphQL)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (java25, x86_64, 2048 MB, 29 s — SPA + GraphQL)"]
   ApiFn -. 302 presigned .-> Assets["S3: AssetsBucket (unkernel.wasm, alpine.erofs — private, SSE-S3, CORS Range)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanlabUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanlab (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanlab-stripe)"]
-  Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanlab-billing (nodejs24.x, x86_64, 256 MB, 30 s, reserved concurrency 1)"]
+  Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanlab-billing (java25, x86_64, 1024 MB, 30 s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanlab-billing-dlq (14 d, no SSE)"]
   BillingFn <--> Table
 ```
@@ -34,7 +34,7 @@ Two stacks per environment, plus the shared `cognito` stack:
 | Group | Resources |
 |---|---|
 | Entry | API Gateway HTTP API `<prefix>-sanlab-http` with one `$default` route (`AuthorizationType: NONE`) to `api` (`AWS_PROXY`, payload 2.0, integration timeout 30 s), stage `$default` (auto-deploy, 20 req/s, burst 40, JSON access logs excluding headers, cookies, query strings, and bodies). With the certificate: regional custom domain (`TLS_1_2`), API mapping, and `DisableExecuteApiEndpoint: true` |
-| Compute | Lambda `<prefix>-sanlab-api` (29 s, 1024 MB, `index.handler`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 256 MB, `billing.handler`, invoked asynchronously by the Stripe rule, reserved concurrency 1): `nodejs24.x`, `x86_64`, JSON logs, shared code bundle, dedicated least-privilege IAM role each |
+| Compute | Lambda `<prefix>-sanlab-api` (29 s, 2048 MB, `sanlab.app.lambda.ApiHandler::handleRequest`) and, with Stripe, `<prefix>-sanlab-billing` (30 s, 1024 MB, `sanlab.app.billing_lambda.BillingHandler::handleRequest`, invoked asynchronously by the Stripe rule, reserved concurrency 1): `java25`, `x86_64`, JSON logs, separate JARs, dedicated least-privilege IAM role each |
 | Data | Single DynamoDB table `<prefix>-sanlab` (`pk` HASH String, `sk` RANGE String, `PAY_PER_REQUEST`, PITR enabled, `DeletionProtectionEnabled: true`, TTL enabled on `ttl`). Default DynamoDB encryption at rest (no KMS CMK) |
 | Assets | S3 bucket `AssetsBucket` (export `<prefix>-SanlabAssetsBucket`): private (`PublicAccessBlockConfiguration` all true), `BucketOwnerEnforced`, SSE-S3, TLS-only policy, CORS allowing `GET`/`HEAD` + `Range` header and exposing `Accept-Ranges`/`Content-Range`/`Content-Length`/`ETag`. Stores large binaries (`assets/*.wasm`, `distros/*.erofs`) that exceed API Gateway/Lambda 6 MB payload limits; `api` redirects those paths via 302 presigned URLs |
 | Billing (Stripe only) | `AWS::Events::EventBus` named after `StripeEventSourceName`, rule `<prefix>-sanlab-stripe` (`source` prefix `aws.partner/stripe.com`) targeting the `billing` Lambda (`RetryPolicy.MaximumEventAgeInSeconds: 86400`, `DeadLetterConfig` to the DLQ; `AWS::Lambda::Permission` for `events.amazonaws.com` from this rule only). `billing` has `EventInvokeConfig` `MaximumRetryAttempts: 2` with `OnFailure` to DLQ `<prefix>-sanlab-billing-dlq` (`MessageRetentionPeriod: 1209600`, `SqsManagedSseEnabled: false`); the DLQ policy enforces TLS-only (`aws:SecureTransport`) and allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule |
@@ -81,9 +81,9 @@ Billing resources and Stripe environment variables are included **only when all 
 
 | Item | Contract |
 |---|---|
-| Code bundle | `~/ghq/github.com/sancode-org/sanlab/apps/api/dist/lambda` (overridable via `SANLAB_DIST`) containing `index.mjs`, `billing.mjs`, `schema.graphql`, and `web/` (including `web/distros/alpine.erofs`). `deploy sanlab` aborts if any of the four entries is missing |
-| `index.handler` | HTTP API payload 2.0 serving the SPA, `/api/graphql`, `/embed/*`, `/invite/*`, `/distros/alpine.erofs`, and billing endpoints. Logs single-line JSON to stdout. Enforces Cloudflare source IP filtering when `SANLAB_ALLOWED_SOURCES=cloudflare` |
-| `billing.handler` | Invoked asynchronously by the Stripe rule with the EventBridge event of one Stripe subscription event (`detail` is the Stripe event object). Throws on failure; Lambda retries twice, then sends the event to the DLQ |
+| Lambda artifacts | `~/ghq/github.com/sancode-org/sanlab/target/lambda` (override with `SANLAB_DIST`) contains `sanlab-api-lambda.jar` and `sanlab-billing-lambda.jar`. The API JAR includes the schema and web application. The matching `apps/web/dist` (override with `SANLAB_WEB_DIST`) supplies WASM and EROFS assets for S3. |
+| `sanlab.app.lambda.ApiHandler::handleRequest` | HTTP API payload 2.0 serving the SPA, `/api/graphql`, `/embed/*`, `/invite/*`, `/distros/alpine.erofs`, and billing endpoints. Logs single-line JSON to stdout. Enforces Cloudflare source IP filtering when `SANLAB_ALLOWED_SOURCES=cloudflare` |
+| `sanlab.app.billing_lambda.BillingHandler::handleRequest` | Invoked asynchronously by the Stripe rule with the EventBridge event of one Stripe subscription event (`detail` is the Stripe event object). Throws on failure; Lambda retries twice, then sends the event to the DLQ |
 | DynamoDB table | `<prefix>-sanlab` with string keys `pk` (HASH) and `sk` (RANGE), and TTL attribute `ttl` |
 
 ## Cognito App Client
@@ -174,14 +174,14 @@ Run in Stripe **test mode** for `dev` and **live mode** for `prd`. Register `ale
    aws ssm put-parameter --type String --overwrite --name "/${PREFIX}/sanlab/stripe-event-source"  --value '<aws.partner/stripe.com/ed_...>'
    ```
 
-### 4. Build Lambda Bundle and Deploy `sanlab`
+### 4. Build Lambda JARs and Deploy `sanlab`
 
-1. Build `apps/api/dist/lambda` in `~/ghq/github.com/sancode-org/sanlab` so `index.mjs`, `billing.mjs`, `schema.graphql`, and `web/` exist.
+1. Run `nix develop --command vp run build` in a verified checkout of `sancode-org/sanlab`. Use the JARs and web assets from the same build.
 2. Deploy the stack:
    ```bash
    nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanlab
    ```
-   The command validates the bundle, reads SSM parameter versions, writes `target/cfn/sanlab.json`, runs `sam validate --lint`, verifies trimmed SSM values, checks stack state, and runs `sam deploy`. Once `StripeEventBus` is created, the Stripe partner event source transitions from `PENDING` to `ACTIVE`.
+   The command validates both JAR paths, reads SSM parameter versions, writes `target/cfn/sanlab.json`, runs `sam validate --lint`, verifies trimmed SSM values, checks stack state, and runs `sam deploy`. Once `StripeEventBus` is created, the Stripe partner event source transitions from `PENDING` to `ACTIVE`.
 3. Read the custom domain target from the stack outputs:
    ```bash
    aws cloudformation describe-stacks --stack-name "${PREFIX}-sanlab" \
@@ -211,7 +211,7 @@ nix develop --command sam validate --lint --template-file target/cfn/sanlab-with
 
 ## Rollback
 
-- **Application code**: check out the previous commit in `sancode-org/sanlab`, rebuild `apps/api/dist/lambda`, and re-run `deploy sanlab`.
+- **Application code**: check out the previous commit in `sancode-org/sanlab`, rebuild the matching Lambda JARs and web assets, and re-run `deploy sanlab`.
 - **SSM value change**: update the SSM parameter with `aws ssm put-parameter --overwrite` and re-run `deploy sanlab` (version-pinned references trigger a Lambda configuration update).
 - **Failed stack update**: CloudFormation automatically rolls back failed updates.
 - **Failed initial stack creation**: `--on-failure DELETE` stops at `ROLLBACK_FAILED` if `<prefix>-sanlab` was created with deletion protection enabled. Disable deletion protection (`aws dynamodb update-table --table-name <prefix>-sanlab --no-deletion-protection-enabled`), delete the stack, and redeploy.
@@ -261,8 +261,8 @@ Estimated baseline monthly AWS cost in `ap-northeast-1` (excluding Cloudflare an
 | Service | Idle / Low Traffic | Moderate Traffic (~100k req/mo) | Notes |
 |---|---|---|---|
 | API Gateway HTTP API v2 | ~$0.00 | ~$0.10 | $1.00 / 1M requests |
-| Lambda `api` (x86_64, 1024 MB) | ~$0.00 | ~$0.50–$2.00 | Free tier covers 400k GB-s/mo |
-| Lambda `billing` (x86_64, 256 MB, one invocation per Stripe event) | ~$0.00 | ~$0.00 | Runs only when Stripe sends a subscription event |
+| Lambda `api` (x86_64, 2048 MB) | ~$0.00 | ~$0.50–$2.00 | Free tier covers 400k GB-s/mo |
+| Lambda `billing` (x86_64, 1024 MB, one invocation per Stripe event) | ~$0.00 | ~$0.00 | Runs only when Stripe sends a subscription event |
 | DynamoDB (`PAY_PER_REQUEST`, PITR) | ~$0.05–$0.25 | ~$0.50–$2.00 | On-demand RCU/WCU + ~$0.20/GB-mo PITR storage |
 | SQS DLQ + EventBridge Partner Bus | ~$0.00 | ~$0.00 | The DLQ is only written on failures; minimal Stripe events |
 | CloudWatch Logs (30-day retention) | ~$0.05 | ~$0.50 | $0.76/GB ingestion in `ap-northeast-1` |

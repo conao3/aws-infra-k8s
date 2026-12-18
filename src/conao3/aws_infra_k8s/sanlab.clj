@@ -8,7 +8,7 @@
    asynchronously once per Stripe event (reserved concurrency 1; failures -> `billing-dlq`),
    and the `billing` Lambda. No Lambda runs on a schedule.
    Not deployed on k8s and excluded from `deploy all`.
-   Code bundle: `apps/api/dist/lambda` (`index.mjs`, `billing.mjs`, `schema.graphql`, `web/`)."
+   Java 25 Lambda JARs in `target/lambda`."
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -20,17 +20,17 @@
 
 ;; HTTP API integration timeout limit is 30 s; keep the api Lambda timeout shorter.
 (def api-timeout-sec 29)
-(def api-memory-mb 1024)
+(def api-memory-mb 2048)
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
-(def billing-memory-mb 256)
+(def billing-memory-mb 1024)
 ;; Lambda retries for the asynchronous billing invocation, and how long the rule retries delivery.
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
 (def log-retention-days 30)
-(def runtime "nodejs24.x")
-;; Required entries in the Lambda bundle directory.
-(def dist-entries ["index.mjs" "billing.mjs" "schema.graphql" "web"])
+(def runtime "java25")
+(def api-jar "sanlab-api-lambda.jar")
+(def billing-jar "sanlab-billing-lambda.jar")
 
 ;; --- SSM parameters (`/<prefix>/sanlab/<name>`). Enabled only when all 6 exist ---
 ;; [param-name env-var-name target-functions]. nil env-var-name is passed as a stack parameter.
@@ -245,8 +245,8 @@
    {:FunctionName (prefix-name "api")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "index.handler"
-    :CodeUri code-uri
+    :Handler "sanlab.app.lambda.ApiHandler::handleRequest"
+    :CodeUri (str (fs/path code-uri api-jar))
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
@@ -272,8 +272,8 @@
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "billing.handler"
-    :CodeUri code-uri
+    :Handler "sanlab.app.billing_lambda.BillingHandler::handleRequest"
+    :CodeUri (str (fs/path code-uri billing-jar))
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout billing-timeout-sec
     :MemorySize billing-memory-mb
@@ -386,7 +386,7 @@
 ;; --- Template ---
 
 (defn cfn
-  "code-uri is the Lambda bundle directory. stripe? enables the Stripe EventBridge/billing resources and API env vars. ssm-versions maps SSM parameter names to version numbers (nil omits version pins)."
+  "code-uri is the Lambda JAR directory. stripe? enables the Stripe EventBridge/billing resources and API env vars. ssm-versions maps SSM parameter names to version numbers (nil omits version pins)."
   [{:keys [code-uri stripe? ssm-versions]}]
   (a.cfn/template
    {:Parameters
@@ -470,10 +470,10 @@
 (defn- code-uri []
   (let [dir (str (fs/absolutize
                   (or (System/getenv "SANLAB_DIST")
-                      (fs/expand-home "~/ghq/github.com/sancode-org/sanlab/apps/api/dist/lambda"))))]
-    (doseq [entry dist-entries]
-      (when-not (fs/exists? (fs/path dir entry))
-        (throw (ex-info (format "build the Lambda bundle of sanlab first (%s/%s)" dir entry)
+                      (fs/expand-home "~/ghq/github.com/sancode-org/sanlab/target/lambda"))))]
+    (doseq [entry [api-jar billing-jar]]
+      (when-not (fs/regular-file? (fs/path dir entry))
+        (throw (ex-info (format "build the Lambda JARs of sanlab first (%s/%s)" dir entry)
                         {:code-uri dir :entry entry}))))
     dir))
 
@@ -488,7 +488,7 @@
   [_param]
   (doseq [[file ssm?] [["target/cfn/sanlab.json" true]
                        ["target/cfn/sanlab-without-ssm.json" false]]]
-    (write-template (fs/file file) {:code-uri "dist/lambda" :stripe? ssm? :ssm-versions nil})
+    (write-template (fs/file file) {:code-uri "target/lambda" :stripe? ssm? :ssm-versions nil})
     (println (str (fs/absolutize file)))))
 
 (defn- web-dist-dir []
