@@ -83,23 +83,27 @@
 (deftest api-and-billing-get-what-the-app-reads-at-start
   (let [template (template)
         table (properties template :Table)
-        variables #(get-in (properties template %) [:Environment :Variables])
-        index-arn {"Fn::Sub" "${Table.Arn}/index/*"}]
-    (testing "the table has the app's sparse customer index, keys only"
-      (is (= [{:IndexName "customer"
-               :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"}
-                           {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
-               :Projection {:ProjectionType "KEYS_ONLY"}}]
-             (:GlobalSecondaryIndexes table)))
-      (is (= #{"pk" "sk" "customerIndex" "stripeCustomerId"}
-             (set (map :AttributeName (:AttributeDefinitions table))))))
-    (doseq [[function role] [[:ApiFunction :ApiFunctionRole] [:BillingFunction :BillingFunctionRole]]]
-      (testing (str function " gets the index name, may query the index, and gets the price lists")
-        (is (= "customer" (:SANFRECEIPT_CUSTOMER_INDEX (variables function))))
-        (is (some #(and (= "dynamodb:Query" (:Action %)) (= index-arn (:Resource %)))
-                  (statements template role)))
-        (is (every? (variables function) [:STRIPE_PRICES_PRO :STRIPE_PRICES_MAX :STRIPE_PRICES_ULTRA]))
-        (is (not-any? #(re-find #"^STRIPE_PRICE_" (name %)) (keys (variables function))))))))
+        variables #(get-in (properties template %) [:Environment :Variables])]
+    (is (= ["pk" "sk"] (mapv :AttributeName (:AttributeDefinitions table))))
+    (is (nil? (:GlobalSecondaryIndexes table)))
+    (is (= {:AttributeName "ttl" :Enabled true} (:TimeToLiveSpecification table)))
+    (doseq [[function role handler]
+            [[:ApiFunction :ApiFunctionRole "sanfreceipt.api.app.lambda::handleRequest"]
+             [:BillingFunction :BillingFunctionRole "sanfreceipt.api.app.billing_lambda::handleRequest"]]]
+      (is (= [handler] (get-in (properties template function) [:ImageConfig :Command])))
+      (is (not (re-find #"/index/" (pr-str (statements template role)))))
+      (is (every? (variables function) [:STRIPE_PRICES_PRO :STRIPE_PRICES_MAX :STRIPE_PRICES_ULTRA]))
+      (is (not-any? #(re-find #"^STRIPE_PRICE_" (name %)) (keys (variables function)))))))
+
+(deftest registration-lookup-is-configured-as-a-unit
+  (doseq [[versions enabled?] [[{} false] [{"nta-application-id" 1} true]]]
+    (let [stack (sanfreceipt/cfn {:image-uri image :ssm-versions versions})
+          env (get-in (properties stack :ApiFunction) [:Environment :Variables])]
+      (is (= enabled? (contains? env :NTA_API_BASE)))
+      (is (= enabled? (contains? env :NTA_APPLICATION_ID_SSM_PARAM)))
+      (is (= enabled? (boolean (re-find #"nta-application-id" (pr-str (statements stack :ApiFunctionRole))))))
+      (is (not (re-find #"nta-application-id" (pr-str (statements stack :BillingFunctionRole)))))
+      (is (every? env [:FREEE_CLIENT_SECRET_SSM_PARAM :AI_GATEWAY_API_KEY_SSM_PARAM :STRIPE_SECRET_KEY_SSM_PARAM])))))
 
 (deftest api-signs-in-with-the-shared-cognito-user-pool
   (let [api (get-in (properties (template) :ApiFunction) [:Environment :Variables])]

@@ -22,7 +22,7 @@
 ;; HTTP API の統合タイムアウトの上限
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
-(def billing-memory-mb 256)
+(def billing-memory-mb 1024)
 ;; ルールが配送を再試行する時間と、billing の非同期起動の再試行の回数。どちらも尽きたイベントは billing-dlq に置く
 (def billing-rule-max-event-age-sec 86400)
 (def billing-max-retries 2)
@@ -36,12 +36,9 @@
 ;; ECR に残すタグ付きのイメージの数 (ロールバックの候補)
 (def kept-images 5)
 
-;; イメージの CMD を関数ごとに上書きするハンドラ (AWS の Lambda のベースイメージの形式 `<ファイル>.<関数>`、/var/task から)
-(def api-handler "lambda/index.handler")
-(def billing-handler "lambda/billing.handler")
-;; 顧客 ID の疎な GSI の名前。api・billing に SANFRECEIPT_CUSTOMER_INDEX で渡す (無いとアプリが起動しない)。
-;; Stripe の顧客を持つ会社の記録だけが customerIndex = "C" を持つ。アプリは GSI から pk だけを読む
-(def customer-index-name "customer")
+;; Java 25 Lambda RequestStreamHandler entry points.
+(def api-handler "sanfreceipt.api.app.lambda::handleRequest")
+(def billing-handler "sanfreceipt.api.app.billing_lambda::handleRequest")
 
 ;; --- SSM パラメータ (`/<prefix>/sanfreceipt/<名前>`)。値は手で作る ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
@@ -79,13 +76,21 @@
             (when-let [v (get versions name)] (str ":" v))
             "}}")))
 
+(defn- registry-enabled? [versions]
+  (or (nil? versions) (contains? versions "nta-application-id")))
+
+(defn- function-parameters [versions]
+  (if (registry-enabled? versions)
+    ssm-parameters
+    (remove #(= "nta-application-id" (first %)) ssm-parameters)))
+
 (defn- ssm-env [versions function]
-  (c.util/ssm-env "sanfreceipt" ssm-parameters secret-parameters #(ssm-ref versions %) function))
+  (c.util/ssm-env "sanfreceipt" (function-parameters versions) secret-parameters #(ssm-ref versions %) function))
 
 (defn- secret-statements
   "function が読む秘密のパラメータだけを読める権限 (`ssm:GetParameters`)。"
-  [function]
-  (c.util/ssm-secret-statements "sanfreceipt" (c.util/ssm-secret-names ssm-parameters secret-parameters function)))
+  [versions function]
+  (c.util/ssm-secret-statements "sanfreceipt" (c.util/ssm-secret-names (function-parameters versions) secret-parameters function)))
 
 (defn- secure-transport-deny [resource-arn]
   {:Sid "DenyInsecureTransport"
@@ -140,25 +145,9 @@
 ;; 主キーは汎用の pk / sk (S)。項目の種類と形はアプリ (sanfreceipt の DynamoDB のストア) が決める。
 ;; ttl (epoch 秒) のある項目 (OAuth の state、device flow のコード、セッション) は TTL で消える。アプリの値の expiresAt (ミリ秒) と名前を分ける
 (defn resource-table []
-  {:Type "AWS::DynamoDB::Table"
-   :Properties
-   {:TableName (sub "${Prefix}-sanfreceipt")
-    :BillingMode "PAY_PER_REQUEST"
-    :SSESpecification {:SSEEnabled false}
-    :AttributeDefinitions [{:AttributeName "pk" :AttributeType "S"}
-                           {:AttributeName "sk" :AttributeType "S"}
-                           {:AttributeName "customerIndex" :AttributeType "S"}
-                           {:AttributeName "stripeCustomerId" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
-                {:AttributeName "sk" :KeyType "RANGE"}]
-    :GlobalSecondaryIndexes
-    [{:IndexName customer-index-name
-      :KeySchema [{:AttributeName "customerIndex" :KeyType "HASH"}
-                  {:AttributeName "stripeCustomerId" :KeyType "RANGE"}]
-      :Projection {:ProjectionType "KEYS_ONLY"}}]
-    :TimeToLiveSpecification {:AttributeName "ttl" :Enabled true}
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
-    :DeletionProtectionEnabled true}})
+  (assoc-in (control/table (sub "${Prefix}-sanfreceipt"))
+            [:Properties :TimeToLiveSpecification]
+            {:AttributeName "ttl" :Enabled true}))
 
 ;; --- Stripe の契約イベント (イベント送信先 → EventBridge のバス → ルール → billing) ---
 ;; ルールが billing をイベントごとに非同期で起動する (同時実行 1、失敗は 2 回再試行して billing-dlq)
@@ -231,21 +220,16 @@
                :Resource (get-att log-group :Arn)}]
              statements)}}]}})
 
-(def customer-index-arn (sub "${Table.Arn}/index/*"))
-
-(defn resource-api-function-role []
+(defn resource-api-function-role [versions]
   (lambda-role
    "sanfreceipt-api"
    :ApiLogGroup
    (into [{:Effect "Allow"
            :Action control/api-actions
-           :Resource (get-att :Table :Arn)}
-          {:Effect "Allow"
-           :Action "dynamodb:Query"
-           :Resource customer-index-arn}]
-         (secret-statements :api))))
+           :Resource (get-att :Table :Arn)}]
+         (secret-statements versions :api))))
 
-(defn resource-billing-function-role []
+(defn resource-billing-function-role [versions]
   (lambda-role
    "sanfreceipt-billing"
    :BillingLogGroup
@@ -253,12 +237,9 @@
            :Action control/billing-actions
            :Resource (get-att :Table :Arn)}
           {:Effect "Allow"
-           :Action "dynamodb:Query"
-           :Resource customer-index-arn}
-          {:Effect "Allow"
            :Action ["sqs:SendMessage"]
            :Resource (get-att :BillingDlq :Arn)}]
-         (secret-statements :billing))))
+         (secret-statements versions :billing))))
 
 ;; --- Lambda (同じイメージ、ハンドラだけ違う) ---
 
@@ -285,7 +266,7 @@
      (merge
       {:SANFRECEIPT_APP_ORIGIN (app-origin)
        :SANFRECEIPT_TABLE {:Ref :Table}
-       :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
+       :JAVA_TOOL_OPTIONS "-XX:TieredStopAtLevel=1"
        ;; カスタムドメインがあるとき、Cloudflare の IP 範囲の外からの要求をアプリが 403 で拒む
        :SANFRECEIPT_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" "cloudflare" "any"]}
        ;; Sancode アカウント (共有の Cognito、Google でサインイン) でログインする。freee は別の OAuth 連携
@@ -294,10 +275,10 @@
        :AUTH_DOMAIN (import-value "UserPoolDomain")
        :FREEE_ACCOUNTS_BASE freee-accounts-base
        :FREEE_API_BASE freee-api-base
-       :NTA_API_BASE nta-api-base
        :AI_GATEWAY_BASE_URL ai-gateway-base-url
        :STRIPE_API_BASE stripe-api-base
        :AI_GATEWAY_MODEL {:Ref :AiGatewayModel}}
+      (when (registry-enabled? versions) {:NTA_API_BASE nta-api-base})
       (ssm-env versions :api))}}})
 
 (defn resource-billing-function [image-uri versions]
@@ -317,7 +298,7 @@
     {:Variables
      (merge
       {:SANFRECEIPT_TABLE {:Ref :Table}
-       :SANFRECEIPT_CUSTOMER_INDEX customer-index-name
+       :JAVA_TOOL_OPTIONS "-XX:TieredStopAtLevel=1"
        :STRIPE_API_BASE stripe-api-base}
       (ssm-env versions :billing))}
     ;; Stripe のイベントを 1 件ずつ順に適用する
@@ -435,8 +416,8 @@
      :StripeRule (resource-stripe-rule)
      :BillingInvokePermission (resource-billing-invoke-permission)
 
-     :ApiFunctionRole (resource-api-function-role)
-     :BillingFunctionRole (resource-billing-function-role)
+     :ApiFunctionRole (resource-api-function-role ssm-versions)
+     :BillingFunctionRole (resource-billing-function-role ssm-versions)
      :ApiFunction (resource-api-function image-uri ssm-versions)
      :BillingFunction (resource-billing-function image-uri ssm-versions)
 
@@ -479,7 +460,7 @@
     (str repository ":" tag)))
 
 (defn- ssm-values
-  "SSM パラメータ `/<prefix>/sanfreceipt/*` を全部読み、名前から {:version :value} への写像を返す。欠けていれば名前を挙げて止める。"
+  "SSM パラメータ `/<prefix>/sanfreceipt/*` を全部読み、名前から {:version :value} への写像を返す。国税庁の照会用 ID 以外は必須。"
   [prefix]
   (let [names (mapv (fn [[name]] (ssm-name prefix name)) ssm-parameters)
         found (->> (partition-all 10 names)
@@ -490,7 +471,8 @@
                                  (json/parse-string true))))
                    (into {} (map (fn [{:keys [name version value]}]
                                    [(last (str/split name #"/")) {:version version :value value}]))))
-        missing (remove #(found (last (str/split % #"/"))) names)]
+        missing (remove #(or (= % (ssm-name prefix "nta-application-id"))
+                            (found (last (str/split % #"/")))) names)]
     (when (seq missing)
       (throw (ex-info (str "create the SSM parameters (String) first: " (str/join " " missing))
                       {:missing missing})))
