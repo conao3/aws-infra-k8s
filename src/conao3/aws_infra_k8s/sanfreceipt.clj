@@ -492,10 +492,10 @@
                           :ssm-versions nil})
     (println (str (fs/absolutize file)))))
 
-(defn- sam-deploy [file stack-name parameters]
+(defn- sam-deploy [file stack-name parameters & [repository]]
   (c.util/eshell "sam" "validate" "--lint" "--template-file" (str (fs/path file)))
   (c.util/ensure-stack-deployable stack-name)
-  (c.util/eshell "sam" "deploy"
+  (apply c.util/eshell "sam" "deploy"
                  "--template-file" (str (fs/path file))
                  "--stack-name" stack-name
                  "--resolve-s3"
@@ -506,7 +506,8 @@
                  (->> parameters
                       (map (fn [[k v]]
                              (format "%s=\"%s\"" (name k) v)))
-                      (str/join " "))))
+                      (str/join " "))
+                 (when repository ["--image-repository" repository])))
 
 (defn deploy-repository [param]
   (let [file (fs/file "target/cfn/sanfreceipt-repository.json")]
@@ -537,4 +538,5 @@
                   ;; カスタムドメインは、証明書のスタック (`deploy sanfreceipt-certificate`) があれば作る
                   cert
                   (assoc :ApiDomainName (:sanfreceipt-domain-name param)
-                         :CertificateArn cert)))))
+                         :CertificateArn cert))
+                (first (str/split image #":" 2)))))
