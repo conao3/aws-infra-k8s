@@ -14,13 +14,9 @@ Web (Device by default; optional Server, Cognito ID token)
   → regional API Gateway REST API, root base-path mapping → stage api
       POST /v1/translate → x86_64 container Lambda translate → local llama-server
       GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal, POST /v1/billing/sync,
-      GET /v1/audit-events, GET /v1/operator/users, GET /v1/operator/user-usage,
-      POST /v1/operator/set-user-suspended,
-      POST /v1/operator/delete-user-account,
       OPTIONS on every route → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
   → DynamoDB control: pk (S) + sk (S), no GSI
-  → DynamoDB audit: ownerId (S) + entryId (S), GSI all: auditIndex (S) + entryId (S), ALL
 
 With the Stripe SSM parameters only:
 Stripe event destination → partner event bus → rule <prefix>-sanlang-stripe
@@ -62,15 +58,15 @@ measuring a smaller configuration (expected two CPUs at 3008 MB).
 The translate and api log groups retain 30 days and are retained on stack
 deletion; the billing log group retains 30 days and is deleted with the billing
 resources. No request/response body tracing is enabled.
-The three tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-control`, `<prefix>-sanlang-audit`) are
+The two tables (`<prefix>-sanlang-usage`, `<prefix>-sanlang-control`) are
 on-demand, have PITR and deletion protection, use the default AWS owned key, and are retained on
 deletion/replacement. Each function can write only its own pre-created log group and has only these
-actions on these exact tables, indexes, functions and DLQs:
+actions on these exact tables, functions and DLQs:
 
 | Function | Permissions |
 |---|---|
 | `translate` | `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on control. `GetItem` and `UpdateItem` on usage. |
-| `api` | `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on control. `GetItem` and `Query` on usage, `PutItem` and `Query` on audit, `Query` on its `all` index. With Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key`. |
+| `api` | `GetItem`, `Query`, `PutItem`, `UpdateItem`, `DeleteItem` and `ConditionCheckItem` on control. `GetItem` and `Query` on usage. With Stripe, `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key`. |
 | `billing` | `GetItem`, `Query`, `PutItem` and `DeleteItem` on control. `sqs:SendMessage` on the billing DLQ and `ssm:GetParameters` on `/<prefix>/sanlang/stripe-secret-key`. |
 
 No role has a `kms:` permission.
@@ -89,7 +85,7 @@ The exact CloudFormation settings are:
 - URI:
   `arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${TranslateFunction.Arn}/response-streaming-invocations`.
   The streaming API version is **2021-11-15**, not the buffered 2015-03-31 path.
-- The buffered integrations of api (GET, POST on `/v1/billing/*` and `/v1/operator/*`, OPTIONS) use
+- The buffered integrations of api (GET, POST on `/v1/billing/*`, OPTIONS) use
   2015-03-31 `/invocations`, 29000 ms.
   All route permissions are scoped to this API, HTTP verb and path. The API
   snapshot logical ID changes when the generated route/integration definitions
@@ -144,7 +140,7 @@ full-page redirect, not `/auth/callback`. Public client, no secret, code flow +
 PKCE, `openid email profile`, Cognito/Google identity providers, token revocation,
 60-minute ID/access tokens, 30-day refresh token. The server verifies the ID
 token; the gateway deliberately has `AuthorizationType: NONE`, so config and
-preflight are public while me/translate/billing/audit-events/operator enforce auth and quota in application code.
+preflight are public while me/translate/billing enforce auth and quota in application code.
 
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
 from shared-stack exports; `USAGE_TABLE`, `CONTROL_TABLE`, `ALLOWED_SOURCES`,
@@ -152,7 +148,7 @@ from shared-stack exports; `USAGE_TABLE`, `CONTROL_TABLE`, `ALLOWED_SOURCES`,
 `chrome-extension://<id>` origins of `sanlang_extension.clj`), `MAX_INPUT_CHARACTERS`,
 `PRO_MONTHLY_CHARACTER_LIMIT`. Api additionally
 receives `PUBLIC_URL` (the exact `WebOrigin`: `https://dev-sanlang.sancode.dev`,
-prd `https://sanlang.sancode.dev`), `AUDIT_TABLE` (the audit table name) and, with the Stripe SSM parameters,
+prd `https://sanlang.sancode.dev`) and, with the Stripe SSM parameters,
 `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PORTAL_CONFIG`. Without them
 `STRIPE_SECRET_KEY_SSM_PARAM` is unset and the app disables billing.
 Translate additionally receives the production container paths:
@@ -170,14 +166,10 @@ do not add a gateway Cognito authorizer to OPTIONS/config. The web build must se
 `VITE_SANLANG_API_URL` to `SanlangApiUrl`; without it the switch remains hidden.
 Keep web COOP `same-origin` and COEP `require-corp` unchanged.
 
-## Operator audit and user listing
+## Control table
 
-These resources exist with and without the Stripe SSM parameters.
-
-| Resource | Contents |
-|----------|----------|
-| `ControlTable` | `AUTH#` principals, `AUTHZ#` grants and `BILL#` billing records. The operator directory queries `AUTH#COLL#P`. Output `SanlangControlTable`. |
-| `AuditTable` | DynamoDB `<prefix>-sanlang-audit`: hash `ownerId` (S), range `entryId` (S, `<createdAt ISO>#<uuid>`); GSI `all` (hash `auditIndex` (S) = `A`, range `entryId` (S), projection ALL). On-demand, PITR, deletion protection, retained; output `SanlangAuditTable` |
+`ControlTable` exists with and without the Stripe SSM parameters. It holds `AUTH#` principals, profiles and
+identity links and `BILL#` billing records. Output `SanlangControlTable`.
 
 ## Stripe billing
 

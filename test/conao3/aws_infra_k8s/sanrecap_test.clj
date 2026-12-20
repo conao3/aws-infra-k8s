@@ -1,5 +1,5 @@
 (ns conao3.aws-infra-k8s.sanrecap-test
-  "Stripe billing, streaming API and audit contract of the sanrecap template, generated offline."
+  "Stripe billing and streaming API contract of the sanrecap template, generated offline."
   (:require
    [clojure.test :refer [deftest is testing]]
    [conao3.aws-infra-k8s.sanrecap :as sanrecap]
@@ -89,29 +89,15 @@
     (is (not-any? resources [:BillingFunction :BillingFunctionRole :BillingLogGroup :StripeDlq :StripeDlqPolicy
                              :BillingInvokePermission :StripeEventBus :StripeRule]))))
 
-(deftest audit-table
+(deftest no-audit-table
   (doseq [stripe? [true false]
-          :let [template (template stripe?)
-                table (get-in template [:Resources :AuditTable])
-                audit-arn {"Fn::GetAtt" [:AuditTable :Arn]}
-                audit-index-arn {"Fn::Sub" "${AuditTable.Arn}/index/*"}]]
+          :let [template (template stripe?)]]
     (testing (str "stripe? " stripe?)
-      (is (= {"Fn::Sub" "${Prefix}-sanrecap-audit"} (get-in table [:Properties :TableName])))
-      (is (= ["Retain" "Retain"] ((juxt :DeletionPolicy :UpdateReplacePolicy) table)))
-      (is (= "PAY_PER_REQUEST" (get-in table [:Properties :BillingMode])))
-      (is (= [{:AttributeName "ownerId" :KeyType "HASH"} {:AttributeName "sk" :KeyType "RANGE"}]
-             (get-in table [:Properties :KeySchema])))
-      (is (= [{:IndexName "all"
-               :KeySchema [{:AttributeName "coll" :KeyType "HASH"} {:AttributeName "sk" :KeyType "RANGE"}]
-               :Projection {:ProjectionType "ALL"}}]
-             (get-in table [:Properties :GlobalSecondaryIndexes])))
-      (is (= {:Ref :AuditTable} (get-in template [:Outputs :SanrecapAuditTable :Value])))
-      (is (= {:Ref :AuditTable} (:AUDIT_TABLE (env template :ApiFunction))))
-      (is (some #{{:Effect "Allow" :Action ["dynamodb:PutItem" "dynamodb:Query"] :Resource [audit-arn audit-index-arn]}}
-                (statements template :ApiFunctionRole)))
-      (when stripe?
-        (is (= {:Ref :AuditTable} (:AUDIT_TABLE (env template :BillingFunction))))
-        (is (= #{"dynamodb:PutItem"} (actions-on template :BillingFunctionRole audit-arn)))))))
+      (is (not (contains? (:Resources template) :AuditTable)))
+      (is (not (contains? (:Outputs template) :SanrecapAuditTable)))
+      (is (not-any? #(contains? (env template %) :AUDIT_TABLE)
+                    (cond-> [:ApiFunction] stripe? (conj :BillingFunction))))
+      (is (not (re-find #"AuditTable" (pr-str (:Resources template))))))))
 
 (deftest no-erasure-or-job-worker-resources
   (doseq [stripe? [true false]
@@ -135,10 +121,7 @@
     (is (every? #(= ["RESPONSE_STREAM" 90000]
                     ((juxt :ResponseTransferMode :TimeoutInMillis) (:Properties %)))
                 (vals events)))
-    (is (= {:RestApiId {:Ref :Api} :Path "/operator/users" :Method "GET"
-            :ResponseTransferMode "RESPONSE_STREAM" :TimeoutInMillis 90000
-            :Auth {:Authorizer "NONE"}}
-           (get-in events [:OperatorUsers :Properties])))
+    (is (= #{:Health :Account :Root :Preflight :Proxy} (set (keys events))))
     (testing "every other path, including /v1/..., keeps the default Cognito authorizer"
       (is (= {:RestApiId {:Ref :Api} :Path "/{proxy+}" :Method "ANY"
               :ResponseTransferMode "RESPONSE_STREAM" :TimeoutInMillis 90000}

@@ -1,12 +1,12 @@
 (ns conao3.aws-infra-k8s.san-control
-  "DynamoDB storage and transaction permissions for AUTH#, AUTHZ# and BILL#.")
+  "DynamoDB storage and transaction permissions for AUTH# and BILL#.")
 
 ;; DynamoDB authorizes each TransactWriteItems operation separately.
 (def api-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
    "dynamodb:Query" "dynamodb:ConditionCheckItem"])
 
-;; Conditional puts serialize subscription changes with both directions of a grant.
+;; Billing writes its records in one transaction of conditional puts and deletes.
 (def billing-actions
   ["dynamodb:GetItem" "dynamodb:Query" "dynamodb:PutItem" "dynamodb:DeleteItem"])
 

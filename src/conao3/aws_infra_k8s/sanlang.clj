@@ -2,7 +2,7 @@
   "Optional Sanlang server inference. Repository and regional certificate precede the backend; never part of deploy all.
   Stripe billing (partner event bus → rule → billing Lambda, invoked asynchronously once per Stripe event with reserved
   concurrency 1; failures → DLQ) exists only when the SSM parameters /<prefix>/sanlang/stripe-* all exist.
-  The audit table records operator actions. The control table holds principals, grants and billing records.
+  The control table holds principals, grants and billing records.
   No Lambda runs on a schedule."
   (:refer-clojure :exclude [ref])
   (:require
@@ -66,14 +66,6 @@
 (defn- allow [actions resource-id]
   {:Effect "Allow" :Action actions :Resource (get-att resource-id :Arn)})
 
-(def audit-index
-  "GSI of the audit table: every entry carries `auditIndex` = `A`, sorted by `entryId`."
-  "all")
-
-(defn- allow-index [actions resource-id index]
-  {:Effect "Allow" :Action actions
-   :Resource {"Fn::Join" ["/" [(get-att resource-id :Arn) "index" index]]}})
-
 (defn- role [log-id statements]
   {:Type "AWS::IAM::Role"
    :Properties
@@ -88,25 +80,15 @@
 (defn- key-schema [keys]
   (mapv (fn [[attr key-type]] {:AttributeName attr :KeyType key-type}) keys))
 
-(defn- table
-  ([suffix keys] (table suffix keys nil))
-  ([suffix keys indexes]
-   {:Type "AWS::DynamoDB::Table"
-    :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
-    :Properties (cond-> {:TableName (named suffix) :BillingMode "PAY_PER_REQUEST"
-                         :SSESpecification {:SSEEnabled false}
-                         :AttributeDefinitions (->> (into keys (mapcat :keys indexes))
-                                                    (map first) distinct
-                                                    (mapv (fn [attr] {:AttributeName attr :AttributeType "S"})))
-                         :KeySchema (key-schema keys)
-                         :DeletionProtectionEnabled true
-                         :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}
-                  (seq indexes)
-                  (assoc :GlobalSecondaryIndexes
-                         (mapv (fn [{:keys [name keys projection]}]
-                                 {:IndexName name :KeySchema (key-schema keys)
-                                  :Projection {:ProjectionType (or projection "KEYS_ONLY")}})
-                               indexes)))}))
+(defn- table [suffix keys]
+  {:Type "AWS::DynamoDB::Table"
+   :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
+   :Properties {:TableName (named suffix) :BillingMode "PAY_PER_REQUEST"
+                :SSESpecification {:SSEEnabled false}
+                :AttributeDefinitions (mapv (fn [[attr]] {:AttributeName attr :AttributeType "S"}) keys)
+                :KeySchema (key-schema keys)
+                :DeletionProtectionEnabled true
+                :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}})
 
 ;; SSM parameters under /<prefix>/sanlang/<name>, all Standard String (no KMS). [ssm-name env-var #{functions}]
 ;; For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the value at cold
@@ -155,17 +137,7 @@
    [:BillingPortalPost :BillingPortalResource "POST" :ApiFunction false]
    [:BillingPortalOptions :BillingPortalResource "OPTIONS" :ApiFunction false]
    [:BillingSyncPost :BillingSyncResource "POST" :ApiFunction false]
-   [:BillingSyncOptions :BillingSyncResource "OPTIONS" :ApiFunction false]
-   [:AuditEventsGet :AuditEventsResource "GET" :ApiFunction false]
-   [:AuditEventsOptions :AuditEventsResource "OPTIONS" :ApiFunction false]
-   [:OperatorUsersGet :OperatorUsersResource "GET" :ApiFunction false]
-   [:OperatorUsersOptions :OperatorUsersResource "OPTIONS" :ApiFunction false]
-   [:OperatorUserUsageGet :OperatorUserUsageResource "GET" :ApiFunction false]
-   [:OperatorUserUsageOptions :OperatorUserUsageResource "OPTIONS" :ApiFunction false]
-   [:OperatorSetUserSuspendedPost :OperatorSetUserSuspendedResource "POST" :ApiFunction false]
-   [:OperatorSetUserSuspendedOptions :OperatorSetUserSuspendedResource "OPTIONS" :ApiFunction false]
-   [:OperatorDeleteUserAccountPost :OperatorDeleteUserAccountResource "POST" :ApiFunction false]
-   [:OperatorDeleteUserAccountOptions :OperatorDeleteUserAccountResource "OPTIONS" :ApiFunction false]])
+   [:BillingSyncOptions :BillingSyncResource "OPTIONS" :ApiFunction false]])
 
 (def path-resources
   [[:V1Resource nil "v1"]
@@ -175,13 +147,7 @@
    [:BillingResource :V1Resource "billing"]
    [:BillingCheckoutResource :BillingResource "checkout"]
    [:BillingPortalResource :BillingResource "portal"]
-   [:BillingSyncResource :BillingResource "sync"]
-   [:AuditEventsResource :V1Resource "audit-events"]
-   [:OperatorResource :V1Resource "operator"]
-   [:OperatorUsersResource :OperatorResource "users"]
-   [:OperatorUserUsageResource :OperatorResource "user-usage"]
-   [:OperatorSetUserSuspendedResource :OperatorResource "set-user-suspended"]
-   [:OperatorDeleteUserAccountResource :OperatorResource "delete-user-account"]])
+   [:BillingSyncResource :BillingResource "sync"]])
 
 (defn resource-path [id]
   (let [[_ parent part] (first (filter #(= id (first %)) path-resources))]
@@ -304,16 +270,12 @@
        api
        {:UsageTable (table "usage" [["userId" "HASH"] ["period" "RANGE"]])
         :ControlTable (control/table (named "control"))
-        :AuditTable (table "audit" [["ownerId" "HASH"] ["entryId" "RANGE"]]
-                           [{:name audit-index :keys [["auditIndex" "HASH"] ["entryId" "RANGE"]] :projection "ALL"}])
         :TranslateLogGroup (log-group "translate")
         :ApiLogGroup (log-group "api")
         :TranslateRole (role :TranslateLogGroup [(allow ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
                                                  (allow control/api-actions :ControlTable)])
         :ApiRole (role :ApiLogGroup (into [(allow ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
-                                           (allow control/api-actions :ControlTable)
-                                           (allow ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
-                                           (allow-index ["dynamodb:Query"] :AuditTable audit-index)]
+                                           (allow control/api-actions :ControlTable)]
                                           (when stripe? (secret-statements :api))))
         :TranslateFunction {:Type "AWS::Lambda::Function"
                             :Properties {:FunctionName (named "translate") :PackageType "Image"
@@ -332,7 +294,6 @@
                                    :Role (get-att :ApiRole :Arn) :MemorySize 256 :Timeout 29
                                    :Environment {:Variables (merge (common-environment)
                                                                    {:PUBLIC_URL (ref :WebOrigin)
-                                                                    :AUDIT_TABLE (ref :AuditTable)
                                                                     :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}
                                                                    (when stripe? (ssm-env ssm-versions :api)))}}}
         deployment {:Type "AWS::ApiGateway::Deployment"
@@ -357,7 +318,6 @@
          :SanlangApiDomainTarget (get-att :ApiDomain :RegionalDomainName)
          :SanlangUsageTable (ref :UsageTable)
          :SanlangControlTable (ref :ControlTable)
-         :SanlangAuditTable (ref :AuditTable)
          :SanlangTranslateFunction (ref :TranslateFunction)
          :SanlangApiFunction (ref :ApiFunction)})
        (when stripe?

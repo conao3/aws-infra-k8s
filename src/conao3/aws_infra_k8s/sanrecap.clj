@@ -2,7 +2,7 @@
   "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API、レスポンスストリーミング) + WAF の入口。認証は共有の Cognito
   ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda がセッション開始・ターン・振り返りを同期で処理する。
   字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の control 表。
-  監査の記録は DynamoDB の audit 表。スケジュールで起動する Lambda は無い。
+  スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
   コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の dist-entries)。"
   (:require
@@ -86,28 +86,6 @@
     :KeySchema [{:AttributeName "userId" :KeyType "HASH"}
                 {:AttributeName "sk" :KeyType "RANGE"}]
     :TimeToLiveSpecification {:AttributeName "expiresAt" :Enabled true}}})
-
-;; 監査の記録。キーは (ownerId, sk)。GSI `all` (coll, sk) で全利用者の記録を時刻順に読む。環境変数 AUDIT_TABLE で渡す
-(defn resource-audit-table []
-  {:Type "AWS::DynamoDB::Table"
-   :DeletionPolicy "Retain"
-   :UpdateReplacePolicy "Retain"
-   :Properties
-   {:TableName (prefix-name "audit")
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
-    :DeletionProtectionEnabled true
-    :BillingMode "PAY_PER_REQUEST"
-    :SSESpecification {:SSEEnabled false}
-    :AttributeDefinitions [{:AttributeName "ownerId" :AttributeType "S"}
-                           {:AttributeName "sk" :AttributeType "S"}
-                           {:AttributeName "coll" :AttributeType "S"}]
-    :KeySchema [{:AttributeName "ownerId" :KeyType "HASH"}
-                {:AttributeName "sk" :KeyType "RANGE"}]
-    :GlobalSecondaryIndexes
-    [{:IndexName "all"
-      :KeySchema [{:AttributeName "coll" :KeyType "HASH"}
-                  {:AttributeName "sk" :KeyType "RANGE"}]
-      :Projection {:ProjectionType "ALL"}}]}})
 
 ;; --- クリップ (運営のバッチ `vp run admin:clips` が管理者の認証情報で書き、GET /v1/clips が読む) ---
 
@@ -239,10 +217,6 @@
      {:Effect "Allow"
       :Action ["dynamodb:Query"]
       :Resource (clips-index-arn)}
-     ;; 監査の記録の書き込みと、利用者ごと (表) と全体 (GSI all) の読み出し
-     {:Effect "Allow"
-      :Action ["dynamodb:PutItem" "dynamodb:Query"]
-      :Resource [(get-att :AuditTable :Arn) (sub "${AuditTable.Arn}/index/*")]}
      {:Effect "Allow"
       :Action ["s3:PutObject" "s3:GetObject" "s3:DeleteObject"]
       :Resource (uploads-objects-arn)}
@@ -318,10 +292,6 @@
     {:Effect "Allow"
      :Action ["sqs:SendMessage"]
      :Resource (get-att :StripeDlq :Arn)}
-    ;; 契約の変化の監査の記録
-    {:Effect "Allow"
-     :Action ["dynamodb:PutItem"]
-     :Resource (get-att :AuditTable :Arn)}
     (secret-statements :billing true))))
 
 (defn resource-billing-function [code-uri]
@@ -341,7 +311,6 @@
     {:Variables
      (merge
       {:CONTROL_TABLE {:Ref :ControlTable}
-       :AUDIT_TABLE {:Ref :AuditTable}
        :STRIPE_PRICES_PRO (stripe-ref "stripe-price-pro")
        :STRIPE_PRICES_MAX (stripe-ref "stripe-price-max")
        :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")}
@@ -402,17 +371,15 @@
        :USAGE_TABLE {:Ref :UsageTable}
        :CLIPS_TABLE {:Ref :ClipsTable}
        :CLIPS_INDEX clips-index
-       :UPLOADS_BUCKET {:Ref :UploadsBucket}
-       :AUDIT_TABLE {:Ref :AuditTable}}
+       :UPLOADS_BUCKET {:Ref :UploadsBucket}}
       (role-model-env :TurnModel :SessionModel :DebriefModel)
       (secret-env :api stripe?)
       (when stripe? (stripe-api-env)))}
     :Events
-    {;; /healthz と /account (アカウントページの HTML) と /operator/users (運営の利用者一覧の HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。
+    {;; /healthz と /account (アカウントページの HTML) と / (sancode.dev の製品ページへの転送) だけ認証なし。
      ;; それ以外のパス (/v1/... の JSON) は /{proxy+} の既定のオーソライザー (Cognito) で守る
      :Health (streaming-api-event "/healthz" "GET" {:Authorizer "NONE"})
      :Account (streaming-api-event "/account" "GET" {:Authorizer "NONE"})
-     :OperatorUsers (streaming-api-event "/operator/users" "GET" {:Authorizer "NONE"})
      :Root (streaming-api-event "/" "GET" {:Authorizer "NONE"})
      ;; CORS のプリフライトはトークンを持たないので、認証なしで Hono (cors) に通す
      :Preflight (streaming-api-event "/{proxy+}" "OPTIONS" {:Authorizer "NONE"})
@@ -597,7 +564,6 @@
       :ControlTable (control/table (prefix-name "control"))
       :UsageTable (resource-usage-table)
       :ClipsTable (resource-clips-table)
-      :AuditTable (resource-audit-table)
       :UploadsBucket (resource-uploads-bucket)
       :UploadsBucketPolicy (resource-uploads-bucket-policy)
 
@@ -632,7 +598,6 @@
        :SanrecapControlTable {:Ref :ControlTable}
        :SanrecapUsageTable {:Ref :UsageTable}
        :SanrecapClipsTable {:Ref :ClipsTable}
-       :SanrecapAuditTable {:Ref :AuditTable}
        :SanrecapUploadsBucket {:Ref :UploadsBucket}})
      ;; Stripe の契約イベントの DLQ (stripe? のときだけ)
      (when (:stripe? param)

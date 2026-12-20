@@ -47,7 +47,7 @@
         (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :CONTROL_TABLE
                  :ALLOWED_SOURCES :ALLOWED_ORIGINS :MAX_INPUT_CHARACTERS
                  :PRO_MONTHLY_CHARACTER_LIMIT}
-               (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL :AUDIT_TABLE}
+               (set (remove #{:LLAMA_SERVER :LLAMA_PORT :MODEL_PATH :ADAPTER_PATH :PUBLIC_URL}
                             (keys env)))))
         (is (= {:Ref :ControlTable} (:CONTROL_TABLE env)))
         (is (not (contains? env :TRIAL_MONTHLY_CHARACTER_LIMIT)))
@@ -59,9 +59,8 @@
                              "chrome-extension://hlnfdmnapjijebpoogagpbeodnieggkg"]]}
            (get-in api [:Environment :Variables :ALLOWED_ORIGINS])))
     (is (= {:Ref :WebOrigin} (get-in api [:Environment :Variables :PUBLIC_URL])))
-    (is (not-any? (set (keys (get-in translate [:Environment :Variables]))) [:PUBLIC_URL :AUDIT_TABLE]))
-    (is (= {:AUDIT_TABLE {:Ref :AuditTable}}
-           (select-keys (get-in api [:Environment :Variables]) [:AUDIT_TABLE])))
+    (is (not (contains? (get-in translate [:Environment :Variables]) :PUBLIC_URL)))
+    (is (not-any? #(contains? (get-in % [:Environment :Variables]) :AUDIT_TABLE) [translate api]))
     (is (not (contains? (get-in api [:Environment :Variables]) :ERASURE_FUNCTION)))
     (is (= {:LLAMA_SERVER "/opt/bin/llama-server" :LLAMA_PORT "8081"
             :MODEL_PATH "/opt/models/model.gguf" :ADAPTER_PATH "/opt/models/adapter.gguf"}
@@ -76,14 +75,10 @@
     (is (= 30 (:RetentionInDays (properties template :ApiLogGroup))))))
 
 (defn- statement [actions resource] {:Effect "Allow" :Action actions :Resource {"Fn::GetAtt" [resource :Arn]}})
-(defn- index-statement [actions resource index]
-  {:Effect "Allow" :Action actions :Resource {"Fn::Join" ["/" [{"Fn::GetAtt" [resource :Arn]} "index" index]]}})
 
 (def api-statements
   [(statement ["dynamodb:GetItem" "dynamodb:Query"] :UsageTable)
-   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"] :ControlTable)
-   (statement ["dynamodb:PutItem" "dynamodb:Query"] :AuditTable)
-   (index-statement ["dynamodb:Query"] :AuditTable "all")])
+   (statement ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem" "dynamodb:Query" "dynamodb:ConditionCheckItem"] :ControlTable)])
 
 (def stripe-secret-key-statement
   {:Effect "Allow" :Action "ssm:GetParameters"
@@ -93,22 +88,11 @@
 
 (deftest least-privilege-and-tables
   (let [template (sanlang/cfn stripe-param)
-        usage (properties template :UsageTable)
-        audit (properties template :AuditTable)]
+        usage (properties template :UsageTable)]
     (is (= [{:AttributeName "userId" :KeyType "HASH"} {:AttributeName "period" :KeyType "RANGE"}] (:KeySchema usage)))
     (is (nil? (:GlobalSecondaryIndexes usage)))
-    (testing "the audit table"
-      (is (= {"Fn::Sub" "${Prefix}-sanlang-audit"} (:TableName audit)))
-      (is (= [{:AttributeName "ownerId" :KeyType "HASH"} {:AttributeName "entryId" :KeyType "RANGE"}] (:KeySchema audit)))
-      (is (= [{:AttributeName "ownerId" :AttributeType "S"}
-              {:AttributeName "entryId" :AttributeType "S"}
-              {:AttributeName "auditIndex" :AttributeType "S"}]
-             (:AttributeDefinitions audit)))
-      (is (= [{:IndexName "all"
-               :KeySchema [{:AttributeName "auditIndex" :KeyType "HASH"} {:AttributeName "entryId" :KeyType "RANGE"}]
-               :Projection {:ProjectionType "ALL"}}]
-             (:GlobalSecondaryIndexes audit))))
-    (doseq [[id table] [[:UsageTable usage] [:AuditTable audit]]]
+    (is (not (contains? (:Resources template) :AuditTable)))
+    (doseq [[id table] [[:UsageTable usage]]]
       (is (= {:SSEEnabled false} (:SSESpecification table)))
       (is (= "PAY_PER_REQUEST" (:BillingMode table)))
       (is (= true (:DeletionProtectionEnabled table) (get-in table [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
@@ -194,7 +178,7 @@
     (is (not-any? resources [:BillingFunction :BillingRole :BillingLogGroup :BillingDlq :BillingDlqPolicy
                              :BillingInvokePermission :StripeEventBus :StripeRule]))
     (is (empty? (keys (of-type template "AWS::SQS::Queue"))))
-    (is (contains? resources :AuditTable))
+    (is (not (contains? resources :AuditTable)))
     (is (not-any? resources [:ErasureFunction :ErasureRole :ErasureLogGroup :ErasureDlq :ErasureDlqPolicy]))
     (is (not (contains? (:Parameters template) :StripeEventSourceName)))
     (is (not-any? #(re-find #"^STRIPE_" (name %)) (keys (get-in (properties template :ApiFunction) [:Environment :Variables]))))
@@ -205,7 +189,7 @@
         methods (of-type template "AWS::ApiGateway::Method")
         streaming (get-in methods [:TranslatePost :Properties :Integration])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 22 (count methods)))
+    (is (= 12 (count methods)))
     (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
     (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
     (is (= "STREAM" (:ResponseTransferMode streaming)))
@@ -220,20 +204,9 @@
         (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
         (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
         (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
-    (is (= 22 (count (of-type template "AWS::Lambda::Permission"))))
-    (is (= #{["GET" "/v1/audit-events"] ["OPTIONS" "/v1/audit-events"]
-             ["GET" "/v1/operator/users"] ["OPTIONS" "/v1/operator/users"]
-             ["GET" "/v1/operator/user-usage"] ["OPTIONS" "/v1/operator/user-usage"]
-             ["POST" "/v1/operator/set-user-suspended"] ["OPTIONS" "/v1/operator/set-user-suspended"]
-             ["POST" "/v1/operator/delete-user-account"] ["OPTIONS" "/v1/operator/delete-user-account"]}
-           (set (for [[id resource method function] sanlang/routes
-                      :when (re-find #"^(AuditEvents|Operator)" (name id))]
-                  (do (is (= :ApiFunction function) (name id))
-                      [method (sanlang/resource-path resource)])))))
-    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/operator/delete-user-account"}
-           (:SourceArn (properties template :OperatorDeleteUserAccountPostPermission))))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :OperatorResource} :PathPart "set-user-suspended"}
-           (properties template :OperatorSetUserSuspendedResource)))
+    (is (= 12 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (not-any? #(re-find #"^(AuditEvents|Operator)" (name %)) (keys (:Resources template))))
+    (is (not-any? #(re-find #"^/v1/(audit-events|operator)" (sanlang/resource-path (second %))) sanlang/routes))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/billing/checkout"}
            (:SourceArn (properties template :BillingCheckoutPostPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/billing/portal"}
@@ -259,11 +232,9 @@
       (is (not= (sanlang/deployment-id methods)
                 (sanlang/deployment-id (assoc-in methods [:TranslatePost :Properties :Integration :TimeoutInMillis] 200000)))))))
 
-(deftest audit-output-contract
+(deftest output-contract
   (let [template (sanlang/cfn param)]
-    (is (= {{"Fn::Sub" "${Prefix}-SanlangAuditTable"} {:Ref :AuditTable}}
-           (let [{:keys [Value Export]} (get-in template [:Outputs :SanlangAuditTable])]
-             {(:Name Export) Value})))
+    (is (not (contains? (:Outputs template) :SanlangAuditTable)))
     (is (not-any? #(re-find #"Erasure" (name %)) (keys (:Outputs template))))))
 
 (deftest repository-contract
