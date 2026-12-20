@@ -1,10 +1,11 @@
 (ns conao3.aws-infra-k8s.sanrecap
   "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API、レスポンスストリーミング) + WAF の入口。認証は共有の Cognito
-  ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの API Lambda がセッション開始・ターン・振り返りを同期で処理する。
-  字幕は API Gateway / WAF を通さず、署名付き POST で S3 に直接置かせる。ユーザーは DynamoDB の control 表。
+  ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの JVM Clojure API Lambda (provided.al2023) が
+  セッション開始・ターン・振り返りを同期で処理する。
+  字幕は API Gateway / WAF を通さず、API が一時 S3 に置かせる。ユーザーは DynamoDB の control 表。
   スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
-  コードは sanrecap の `vp run build-api` の成果物 (apps/api/dist/lambda の dist-entries)。"
+  コードは sanrecap の `make lambda` の成果物 (target/lambda/api.zip)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -14,12 +15,18 @@
    [conao3.aws-infra-k8s.sanrecap-extension :as c.sanrecap-extension]
    [conao3.aws-infra-k8s.san-control :as control]
    [conao3.aws-infra-k8s.util :as c.util]
-   [conao3.aws-infra.cfn :as a.cfn]))
+   [conao3.aws-infra.cfn :as a.cfn])
+  (:import
+   (java.util.zip ZipFile)))
 
 ;; API Gateway のレスポンスストリーミングで 29 秒超の LLM 呼び出しを同期応答する。Cloudflare の読み取り上限 (100 秒) 未満に収める
 (def api-timeout-sec 90)
-;; Lambda のバンドルに要るファイル (deploy が確かめる)
-(def dist-entries ["index.mjs" "billing.mjs"])
+(def api-memory-mb 1024)
+(def billing-timeout-sec 60)
+(def billing-memory-mb 1024)
+(def runtime "provided.al2023")
+(def api-handler "api")
+(def billing-handler "billing")
 (def stage-name "prod")
 ;; 面接の読み上げ (POST /v1/speech) に使う AI Gateway の音声モデル。SANRECAP_SPEECH_MODEL / SANRECAP_SPEECH_VOICE で上書きできる
 (def default-speech-model "microsoft/mai-voice-2.1-flash")
@@ -300,12 +307,12 @@
    :Properties
    {:FunctionName (prefix-name "billing")
     :LoggingConfig {:LogFormat "JSON"}
-    :Runtime "nodejs24.x"
+    :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "billing.handler"
+    :Handler billing-handler
     :CodeUri code-uri
-    :Timeout 30
-    :MemorySize 256
+    :Timeout billing-timeout-sec
+    :MemorySize billing-memory-mb
     :Role (get-att :BillingFunctionRole :Arn)
     :Environment
     {:Variables
@@ -348,12 +355,12 @@
    {:FunctionName (prefix-name "api")
     ;; 1 行 1 JSON のログ (アプリの構造化ログを Logs Insights で event ごとに集計できる)
     :LoggingConfig {:LogFormat "JSON"}
-    :Runtime "nodejs24.x"
+    :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "index.handler"
+    :Handler api-handler
     :CodeUri code-uri
     :Timeout api-timeout-sec
-    :MemorySize 512
+    :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
     :Environment
     {:Variables
@@ -637,6 +644,17 @@
     (when (seq missing)
       (throw (ex-info (str "missing SSM parameter(s): " (str/join " " missing)) {:missing missing})))))
 
+(defn- ensure-lambda-zip
+  "Verify that `path` is a Lambda zip containing `bootstrap` and the bundled JRE."
+  [path]
+  (when-not (fs/regular-file? path)
+    (throw (ex-info (format "build first: make lambda (%s)" path) {:code-uri path})))
+  (with-open [zf (ZipFile. (fs/file path))]
+    (doseq [entry ["bootstrap" "jre/bin/java"]]
+      (when-not (.getEntry zf entry)
+        (throw (ex-info (format "Lambda zip %s is missing %s" path entry)
+                        {:code-uri path :entry entry}))))))
+
 (defn deploy [param]
   (let [file (fs/file "target/cfn/sanrecap.json")
         prefix (-> param :prefix)
@@ -645,12 +663,10 @@
         _ (ensure-ssm-parameters-exist prefix ["ai-gateway-api-key"])
         stripe-source (stripe-event-source prefix)
         code-uri (str (fs/absolutize
-                       (or (System/getenv "SANRECAP_DIST")
-                           (fs/expand-home "~/ghq/github.com/sancode-org/sanrecap/apps/api/dist/lambda"))))]
-    (doseq [entry dist-entries]
-      (when-not (fs/exists? (fs/path code-uri entry))
-        (throw (ex-info (format "build first: vp run build-api (%s/%s)" code-uri entry)
-                        {:code-uri code-uri :entry entry}))))
+                       (or (System/getenv "SANRECAP_LAMBDA_ZIP")
+                           (System/getenv "SANRECAP_DIST")
+                           (fs/expand-home "~/ghq/github.com/sancode-org/sanrecap/target/lambda/api.zip"))))]
+    (ensure-lambda-zip code-uri)
     (fs/create-dirs (fs/parent file))
 
     (c.util/eprintln (format "Write: %s" (fs/path file)))

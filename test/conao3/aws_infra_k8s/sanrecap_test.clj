@@ -111,7 +111,15 @@
       (is (not-any? outputs [:SanrecapErasureFunction :SanrecapErasureDlqUrl
                              :SanrecapWorkerFunction :SanrecapJobsTable :SanrecapJobsDlqUrl]))
       (is (not-any? #(contains? api-env %) [:ERASURE_FUNCTION :JOBS_TABLE :JOBS_TOPIC_ARN]))
-      (is (= ["index.mjs" "billing.mjs"] sanrecap/dist-entries)))))
+      (is (= "provided.al2023" (:Runtime (properties template :ApiFunction))))
+      (is (= ["x86_64"] (:Architectures (properties template :ApiFunction))))
+      (is (= "api" (:Handler (properties template :ApiFunction))))
+      (is (= 1024 (:MemorySize (properties template :ApiFunction))))
+      (when stripe?
+        (is (= "provided.al2023" (:Runtime (properties template :BillingFunction))))
+        (is (= ["x86_64"] (:Architectures (properties template :BillingFunction))))
+        (is (= "billing" (:Handler (properties template :BillingFunction))))
+        (is (= 1024 (:MemorySize (properties template :BillingFunction))))))))
 
 (deftest api-response-streaming-and-routes
   (let [api (properties (template false) :ApiFunction)
