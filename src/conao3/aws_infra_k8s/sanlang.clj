@@ -234,10 +234,11 @@
                              (allow ["sqs:SendMessage"] :BillingDlq)]
                             (secret-statements :billing)))
    :BillingFunction {:Type "AWS::Serverless::Function"
-                     :Properties {:FunctionName (named "billing") :Runtime "nodejs24.x" :Handler "billing.handler"
+                     :Properties {:FunctionName (named "billing") :Runtime "java25"
+                                  :Handler "sanlang.server.app.billing_lambda.BillingHandler::handleRequest"
                                   :Architectures ["x86_64"]
                                   :CodeUri (code-uri)
-                                  :Role (get-att :BillingRole :Arn) :MemorySize 256 :Timeout 30
+                                  :Role (get-att :BillingRole :Arn) :MemorySize 1024 :Timeout 30
                                   :Environment {:Variables (merge {:CONTROL_TABLE (ref :ControlTable)}
                                                                   (ssm-env versions :billing))}
                                   :ReservedConcurrentExecutions 1
@@ -288,10 +289,11 @@
                                                                           :ADAPTER_PATH "/opt/models/adapter.gguf"})}}}
         :ApiFunction {:Type "AWS::Lambda::Function"
                       :Properties {:FunctionName (named "api") :PackageType "Zip"
-                                   :Runtime "nodejs24.x" :Handler "api.handler" :Architectures ["x86_64"]
+                                   :Runtime "java25" :Handler "sanlang.server.app.api_lambda.ApiHandler::handleRequest"
+                                   :Architectures ["x86_64"]
                                    :Code {:S3Bucket (ref :ApiCodeBucket) :S3Key (ref :ApiCodeKey)
                                           :S3ObjectVersion {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
-                                   :Role (get-att :ApiRole :Arn) :MemorySize 256 :Timeout 29
+                                   :Role (get-att :ApiRole :Arn) :MemorySize 2048 :Timeout 29
                                    :Environment {:Variables (merge (common-environment)
                                                                    {:PUBLIC_URL (ref :WebOrigin)
                                                                     :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}

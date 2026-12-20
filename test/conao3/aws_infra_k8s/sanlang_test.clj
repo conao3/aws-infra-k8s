@@ -33,7 +33,8 @@
     (is (= [{:Ref :TranslateMemorySize} 300 "Image"] ((juxt :MemorySize :Timeout :PackageType) translate)))
     (is (= {:Type "Number" :Default 10240 :MinValue 128 :MaxValue 10240}
            (get-in template [:Parameters :TranslateMemorySize])))
-    (is (= [256 29 "Zip" "nodejs24.x" "api.handler"] ((juxt :MemorySize :Timeout :PackageType :Runtime :Handler) api)))
+    (is (= [2048 29 "Zip" "java25" "sanlang.server.app.api_lambda.ApiHandler::handleRequest"]
+           ((juxt :MemorySize :Timeout :PackageType :Runtime :Handler) api)))
     (is (= {"Fn::Join" [":" [{"Fn::ImportValue" {"Fn::Sub" "${Prefix}-SanlangRepositoryUri"}} {:Ref :ImageTag}]]}
            (get-in translate [:Code :ImageUri])))
     (is (= {:Ref :ApiCodeBucket} (get-in api [:Code :S3Bucket])))
@@ -118,7 +119,7 @@
         dlq (properties template :BillingDlq)
         dlq-arn {"Fn::GetAtt" [:BillingDlq :Arn]}
         rule-arn {"Fn::GetAtt" [:StripeRule :Arn]}]
-    (is (= ["AWS::Serverless::Function" "nodejs24.x" "billing.handler" ["x86_64"] 30 256]
+    (is (= ["AWS::Serverless::Function" "java25" "sanlang.server.app.billing_lambda.BillingHandler::handleRequest" ["x86_64"] 30 1024]
            (into [(get-in template [:Resources :BillingFunction :Type])]
                  ((juxt :Runtime :Handler :Architectures :Timeout :MemorySize) billing))))
     (is (= {:Bucket {:Ref :ApiCodeBucket} :Key {:Ref :ApiCodeKey}

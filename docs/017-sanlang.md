@@ -46,13 +46,15 @@ Translate defaults to 10,240 MB (parameterized), x86_64, 300 s, using the produc
 `apps/server/Dockerfile`. There is no auth bypass or measurement handler. Lambda
 processes one invocation per execution environment; llama-server has one slot.
 No global reserved concurrency of 1 or provisioned concurrency is imposed. The
-zip API is Node.js 24, x86_64, 256 MB, 29 s (`api.mjs`, handler `api.handler`).
-The billing Lambda is Node.js 24, x86_64, 256 MB, 30 s (`billing.mjs`, handler
-`billing.handler`) from the same zip.
-The translate container keeps its Node.js 26 base image.
+zip API is Java 25 (`java25`), x86_64, 2,048 MB, 29 s
+(`sanlang-api-lambda.jar`, handler `sanlang.server.app.api_lambda.ApiHandler::handleRequest`).
+The billing Lambda is Java 25 (`java25`), x86_64, 1,024 MB, 30 s
+(handler `sanlang.server.app.billing_lambda.BillingHandler::handleRequest`) from the same JAR.
+The translate container runs Amazon Linux 2023 (`provided:al2023`) with the Corretto 25 runtime
+and the JVM custom runtime streaming handler (`sanlang-translate.jar`).
 The dev account currently caps Lambda memory at 3008 MB; deploy there with
 `SANLANG_TRANSLATE_MEMORY_SIZE=3008`. A quota increase requires Papa's approval.
-llama-server uses Node's `availableParallelism()` for its thread count, rather
+llama-server uses `Runtime.getRuntime().availableProcessors()` for its thread count, rather
 than assuming the six CPUs of a 10,240 MB Lambda; verify CPU availability when
 measuring a smaller configuration (expected two CPUs at 3008 MB).
 The translate and api log groups retain 30 days and are retained on stack
@@ -98,7 +100,7 @@ Verified against the AWS documentation (2026-11-21):
   `TimeoutInMillis` with a 50 ms minimum; regional/private timeouts can exceed 29 s.
 - [Lambda streaming integration](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode-lambda.html)
   specifies the 2021-11-15 URI, unchanged REST proxy input, metadata and the
-  eight-null-byte delimiter. Sanlang uses `awslambda.HttpResponseStream.from`.
+  eight-null-byte delimiter. Sanlang's JVM custom runtime sends `Lambda-Runtime-Function-Response-Mode: streaming` with chunked transfer encoding.
 - [Streaming considerations](https://docs.aws.amazon.com/apigateway/latest/developerguide/response-transfer-mode.html)
   allow streams up to 15 minutes and state that streaming can exceed 29 seconds
   without an integration-timeout quota increase; regional idle timeout is five
@@ -122,7 +124,7 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 | Backend parameter | CLI flag or source | Purpose |
 |---|---|---|
 | `ImageTag` | `--image-tag` or `SANLANG_IMAGE_TAG`, required | Immutable tag in the repository exported by `sanlang-repository`; URI is composed from that export, not an arbitrary registry |
-| `ApiCodeBucket`, `ApiCodeKey` | `--api-code-bucket`, `--api-code-key` or `SANLANG_API_CODE_BUCKET`, `SANLANG_API_CODE_KEY`, required | Existing same-region S3 artifact bucket/key containing `api.mjs` and `billing.mjs` at zip root (api and billing use the same zip) |
+| `ApiCodeBucket`, `ApiCodeKey` | `--api-code-bucket`, `--api-code-key` or `SANLANG_API_CODE_BUCKET`, `SANLANG_API_CODE_KEY`, required | Existing same-region S3 artifact bucket/key containing `sanlang-api-lambda.jar` (api and billing share the same JAR) |
 | `ApiCodeVersion` | `--api-code-version`, optional | S3 object version; otherwise use a unique key per release so CloudFormation detects new code |
 | `CertificateArn` | `--certificate-arn` or `SANLANG_CERTIFICATE_ARN`, required | ARN from the separate certificate stack's `SanlangCertificateArn` export |
 | `WebOrigin` | `SANLANG_WEB_ORIGIN` | Exact HTTPS web origin, no trailing slash; defaults to `https://dev-sanlang.sancode.dev` / `https://sanlang.sancode.dev` (prd). `http://localhost:<port>` is allowed for development |
@@ -205,7 +207,7 @@ aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanl
 | `StripeEventBus` | `AWS::Events::EventBus` whose name and event source are `StripeEventSourceName` |
 | `StripeRule` | Rule `<prefix>-sanlang-stripe` on that bus (`source` prefix `aws.partner/stripe.com`; the billing handler ignores customers that no open Sanlang user stores) targeting `BillingFunction` with `RetryPolicy.MaximumEventAgeInSeconds` 86400 and `DeadLetterConfig` to the DLQ. `BillingInvokePermission` (`AWS::Lambda::Permission`) lets `events.amazonaws.com` invoke the function only from this rule |
 | `BillingDlq` | SQS `<prefix>-sanlang-billing-dlq`: retention 14 days, no SSE. The queue policy allows `sqs:SendMessage` from `events.amazonaws.com` only for the Stripe rule and denies requests without TLS; output `SanlangBillingDlqUrl` |
-| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `billing.handler` from the api zip, `nodejs24.x`, x86_64, 30 s, 256 MB, reserved concurrency 1, no event source; `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to the DLQ; output `SanlangBillingFunction` |
+| `BillingFunction` | Lambda `<prefix>-sanlang-billing` (`AWS::Serverless::Function`): `sanlang.server.app.billing_lambda.BillingHandler::handleRequest` from the shared JAR, `java25`, x86_64, 30 s, 1,024 MB, reserved concurrency 1, no event source; `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to the DLQ; output `SanlangBillingFunction` |
 | `BillingRole`, `BillingLogGroup` | The billing role (IAM table above) and `/aws/lambda/<prefix>-sanlang-billing` (30 days) |
 
 `billing.handler` is invoked asynchronously by the rule with one Stripe event, claims
@@ -267,10 +269,8 @@ AWS_EC2_METADATA_DISABLED=true \
 `clj-kondo` and `cljfmt` can additionally be run via
 `nix shell --inputs-from . nixpkgs#clj-kondo nixpkgs#cljfmt`. They are not project
 dependencies. Run `cljfmt check` and `clj-kondo --lint` on the new module/test files.
-The zip API uses `nodejs24.x`, matching Sanimmerse. The attempted `nodejs26.x`
-deployment was blocked by cfn-lint 1.61.0 before any backend resources were created.
-Smoke-test the bundled `api.mjs` with Node.js 24 before deploying a new release;
-the translate container's Node.js 26 runtime is independent of the zip runtime.
+The `api` and `billing` functions use `java25` with the shared `sanlang-api-lambda.jar` uberjar;
+the translate container bundles Corretto 25 on `provided:al2023` with `sanlang-translate.jar`.
 The Sanlang deploy helper uses
 `cfn-lint` and accepts `--cfn-lint /absolute/path/to/cfn-lint` for a current
 validator outside the pinned Nix shell; shared tool pins are unchanged.
@@ -335,20 +335,18 @@ Build artifacts in the Sanlang checkout after approval (Docker buildx builds
 linux/amd64; a single-architecture manifest, not an OCI provenance index):
 
 ```bash
-# In ~/repos/sanlang
+# In ~/ghq/github.com/sancode-org/sanlang
 export RELEASE=<unique-git-sha-or-release-tag>
 export ECR_URI=<SanlangRepositoryUri-output-from-repository-stack>
+nix develop --command vp run build-lambda
 aws ecr get-login-password --region "$AWS_REGION" \
   | docker login --username AWS --password-stdin "${ECR_URI%%/*}"
 docker buildx build --platform linux/amd64 --target production \
   --provenance=false --sbom=false --push -t "$ECR_URI:$RELEASE" \
   -f apps/server/Dockerfile .
-nix develop --command vp run build
-# Zip the buffered API and billing bundles; keep the handlers at the archive root.
-(cd apps/server/dist/lambda && zip -j api.zip api.mjs billing.mjs)
 export SANLANG_API_CODE_BUCKET=<existing-private-artifact-bucket-in-ap-northeast-1>
-export SANLANG_API_CODE_KEY="sanlang/$RELEASE/api.zip"
-aws s3 cp apps/server/dist/lambda/api.zip \
+export SANLANG_API_CODE_KEY="sanlang/$RELEASE/sanlang-api-lambda.jar"
+aws s3 cp target/lambda/sanlang-api-lambda.jar \
   "s3://$SANLANG_API_CODE_BUCKET/$SANLANG_API_CODE_KEY"
 ```
 
