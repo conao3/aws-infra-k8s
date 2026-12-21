@@ -20,7 +20,7 @@
     (is (= {:Id "staging" :Status "Enabled" :Prefix "staging/" :ExpirationInDays 1}
            (get records "staging")))
     (is (= 90 (get-in records ["cleanup" :ExpirationInDays])))
-    (is (nil? (get (rules (template) :DocsBucket) "staging")))))
+    (is (nil? (get (rules (template) :StoreBucket) "staging")))))
 
 (defn- role-actions [template role]
   (for [statement (get-in template [:Resources role :Properties :Policies 0 :PolicyDocument :Statement])
@@ -33,9 +33,9 @@
         deletes (fn [role] (set (for [[action resource] (role-actions t role)
                                       :when (#{"s3:DeleteObject" "s3:*"} action)]
                                   [action resource])))
-        scoped #{["s3:DeleteObject" [{"Fn::Sub" "${DocsBucket.Arn}/clj-store/*"}
+        scoped #{["s3:DeleteObject" [{"Fn::Sub" "${StoreBucket.Arn}/clj-store/*"}
                                      {"Fn::Sub" "${RecordsBucket.Arn}/attachments/*"}]]}]
-    (is (= #{["s3:DeleteObject" [{"Fn::Sub" "${DocsBucket.Arn}/*"} {"Fn::Sub" "${RecordsBucket.Arn}/*"}]]}
+    (is (= #{["s3:DeleteObject" [{"Fn::Sub" "${StoreBucket.Arn}/*"} {"Fn::Sub" "${RecordsBucket.Arn}/*"}]]}
            (deletes :WorkerFunctionRole)))
     (is (= scoped (deletes :ApiFunctionRole)))
     (is (= scoped (deletes :DispatcherFunctionRole)))
@@ -47,7 +47,7 @@
       (is (not-any? #{"dynamodb:Scan" "dynamodb:*"} (map first (role-actions t role)))))))
 
 (deftest buckets-drop-incomplete-uploads-and-old-versions
-  (doseq [bucket [:DocsBucket :RecordsBucket]]
+  (doseq [bucket [:StoreBucket :RecordsBucket]]
     (is (= {:DaysAfterInitiation 1} (get-in (rules (template) bucket) ["cleanup" :AbortIncompleteMultipartUpload])))
     (is (= {:NoncurrentDays 30} (get-in (rules (template) bucket) ["cleanup" :NoncurrentVersionExpiration])))))
 
@@ -61,7 +61,7 @@
              :AllowedHeaders ["*"]
              :MaxAge 3600}]
            (get-in resources [:RecordsBucket :Properties :CorsConfiguration :CorsRules])))
-    (is (not (contains? (get-in resources [:DocsBucket :Properties]) :CorsConfiguration)))))
+    (is (not (contains? (get-in resources [:StoreBucket :Properties]) :CorsConfiguration)))))
 
 (deftest workspaces-span-three-availability-zones
   (let [resources (:Resources (template))]

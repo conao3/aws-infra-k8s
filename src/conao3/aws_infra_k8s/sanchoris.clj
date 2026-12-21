@@ -60,17 +60,17 @@
     :env (into common-env [:cognito :allowed-sources])
     :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
                                    "SANCHORIS_CHANNEL_KEY"])
-    :grants [:tables :docs :records :delete-store-objects]
+    :grants [:tables :store :records :delete-store-objects]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 1024
     :env (into common-env [:ecs])
     :secrets common-secrets
-    :grants [:tables :docs :records :delete-objects :work-consume :work-send :ecs]
+    :grants [:tables :store :records :delete-objects :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 1024
     :env (into common-env [:scheduler])
     :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
-    :grants [:tables :docs :records :delete-store-objects :stream :work-send :schedules]
+    :grants [:tables :store :records :delete-store-objects :stream :work-send :schedules]
     :reserved 10}])
 
 (def api-function "Api")
@@ -478,7 +478,7 @@
   "環境変数のまとまり。名前と意味は sanchoris の docs/architecture.md「Lambda functions」「Environment」。"
   [group table-spec]
   (case group
-    :store (into {:SANCHORIS_DOCS_BUCKET {:Ref :DocsBucket}
+    :store (into {:SANCHORIS_STORE_BUCKET {:Ref :StoreBucket}
                   :SANCHORIS_RECORDS_BUCKET {:Ref :RecordsBucket}}
                  (for [table (:tables table-spec)]
                    [(keyword (:tableNameEnv table)) {:Ref (table-id table)}]))
@@ -514,17 +514,17 @@
   [grant table-spec]
   (case grant
     :tables (table-statements table-spec)
-    :docs (bucket-statements :DocsBucket ["s3:GetObject" "s3:PutObject"])
+    :store (bucket-statements :StoreBucket ["s3:GetObject" "s3:PutObject"])
     :records (bucket-statements :RecordsBucket ["s3:GetObject" "s3:PutObject"])
     ;; worker は両バケットのオブジェクトを消せる
     :delete-objects [{:Effect "Allow"
                       :Action "s3:DeleteObject"
-                      :Resource [(sub "${DocsBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
+                      :Resource [(sub "${StoreBucket.Arn}/*") (sub "${RecordsBucket.Arn}/*")]}]
     ;; api と dispatcher は、item が指さなくなったストアのオブジェクト (置き換えた状態、確定しなかった書き込み) と
     ;; 状態から外れたファイルの添付オブジェクトだけを消す (sanchoris の docs/architecture.md「Objects that no item names」)
     :delete-store-objects [{:Effect "Allow"
                             :Action "s3:DeleteObject"
-                            :Resource [(sub "${DocsBucket.Arn}/clj-store/*") (sub "${RecordsBucket.Arn}/attachments/*")]}]
+                            :Resource [(sub "${StoreBucket.Arn}/clj-store/*") (sub "${RecordsBucket.Arn}/attachments/*")]}]
     :work-consume [{:Effect "Allow"
                     :Action ["sqs:ReceiveMessage" "sqs:DeleteMessage" "sqs:GetQueueAttributes" "sqs:ChangeMessageVisibility"]
                     :Resource (get-att :WorkQueue :Arn)}]
@@ -762,8 +762,8 @@
      (into {} (for [table (:tables table-spec)]
                 [(table-id table) (resource-table table)]))
 
-     {:DocsBucket (resource-bucket nil)
-      :DocsBucketPolicy (resource-bucket-policy :DocsBucket)
+     {:StoreBucket (resource-bucket nil)
+      :StoreBucketPolicy (resource-bucket-policy :StoreBucket)
       :RecordsBucket (resource-bucket record-retention-days
                                       :staging-days staging-retention-days
                                       :post-origin (public-url))
@@ -820,7 +820,7 @@
        (into {} (for [table (:tables table-spec)]
                   [(keyword (str "Sanchoris" (:logicalId table))) {:Ref (table-id table)}]))
        {:SanchorisPublicUrl (public-url)
-        :SanchorisDocsBucket {:Ref :DocsBucket}
+        :SanchorisStoreBucket {:Ref :StoreBucket}
         :SanchorisRecordsBucket {:Ref :RecordsBucket}
         :SanchorisWorkQueueUrl {:Ref :WorkQueue}
         :SanchorisWorkDlqUrl {:Ref :WorkDlq}
