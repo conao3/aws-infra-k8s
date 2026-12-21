@@ -55,7 +55,7 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
    | `github-app-client-secret` | `GITHUB_APP_CLIENT_SECRET` (api only) | `GITHUB_APP_CLIENT_SECRET_SSM_PARAM` |
    | `github-webhook-secret` | `GITHUB_WEBHOOK_SECRET` (api only) | `GITHUB_WEBHOOK_SECRET_SSM_PARAM` |
    | `credential-key` | `SANCHORIS_CREDENTIAL_KEY` (32 random bytes in base64) | `SANCHORIS_CREDENTIAL_KEY_SSM_PARAM` |
-   | `channel-key` | `SANCHORIS_CHANNEL_KEY` (api and dispatcher; 32 random bytes in unpadded base64url, also the secret `CHANNEL_KEY` of the Worker `sanchoris-channel`, see [Worker channel](#worker-channel)) | `SANCHORIS_CHANNEL_KEY_SSM_PARAM` |
+   | `channel-key` | `SANCHORIS_CHANNEL_KEY` (api, worker and dispatcher; 32 random bytes in unpadded base64url, also the secret `CHANNEL_KEY` of the Worker `sanchoris-channel`, see [Worker channel](#worker-channel)) | `SANCHORIS_CHANNEL_KEY_SSM_PARAM` |
 
 3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the one package of the three functions built there by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace).
 4. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
@@ -196,7 +196,7 @@ The prd `cognito` stack also holds the sanplan and sanrecap clients. Before upda
 
 ## Worker channel
 
-The live channel is the Cloudflare Worker `<env>-sanchoris-channel` (`sanchoris-channel` in prd) in the Cloudflare account of the `sancode.dev` zone, built from sanchoris `infra/channel` (sanchoris `docs/architecture.md`「Live updates」, deploy steps in sanchoris `docs/operations.md`「Live channel Worker」). It is a Workers custom domain on `<env>-sanchoris-channel.sancode.dev` (prd `sanchoris-channel.sancode.dev`): Cloudflare holds its DNS record and its certificate, and the Worker serves `/v1/connect` and `/v1/notify`. This stack creates no resource for it.
+The live channel is the Cloudflare Worker `<env>-sanchoris-channel` (`sanchoris-channel` in prd) in the Cloudflare account of the `sancode.dev` zone, built from sanchoris `infra/channel` (sanchoris `docs/architecture.md`「Live updates」, deploy steps in sanchoris `docs/operations.md`「Live channel Worker」). It is a Workers custom domain on `<env>-sanchoris-channel.sancode.dev` (prd `sanchoris-channel.sancode.dev`): Cloudflare holds its DNS record and its certificate, and the Worker serves `/v1/connect`, `/v1/notify` and the Boundless LLM proxy (`/v1/llm/v1/messages` and `/v1/llm/v1/messages/count_tokens`). This stack creates no resource for it.
 
 Every function gets the Worker's URLs in the environment group `channel` when the stack parameter `ChannelDomainName` is set (empty otherwise):
 
@@ -206,7 +206,7 @@ Every function gets the Worker's URLs in the environment group `channel` when th
 | `SANCHORIS_CHANNEL_NOTIFY_URL` | `https://<channel domain>/v1/notify`, where the dispatcher posts the owners of each stream batch |
 | `SANCHORIS_CHANNEL_ENV` | the stack parameter `Env` (`dev` or `prd`), part of every signed message |
 
-`api` and `dispatcher` also get `SANCHORIS_CHANNEL_KEY_SSM_PARAM` and read the key at cold start. A function uses the Worker only when it has all four values: `worker` has no key and never calls the Worker. The Worker reports Host transitions to `POST /channel/presence` on the HTTP API; that request is signed with the channel key and comes from Cloudflare addresses, so it passes `SANCHORIS_ALLOWED_SOURCES`. In dev, the Cloudflare Access application of `dev-sanchoris.sancode.dev` needs a bypass for `/channel/presence`.
+All three functions (`api`, `worker` and `dispatcher`) also get `SANCHORIS_CHANNEL_KEY_SSM_PARAM` and read the key at cold start: `api` signs connection tickets and Host LLM proxy tokens and verifies presence reports, `worker` signs Cloud Workspace LLM proxy tokens, and `dispatcher` signs change notices. The Worker holds `BOUNDLESS_API_KEY` as a Worker secret so the upstream key never enters Lambda or Workspaces. The Worker reports Host transitions to `POST /channel/presence` on the HTTP API; that request is signed with the channel key and comes from Cloudflare addresses, so it passes `SANCHORIS_ALLOWED_SOURCES`. In dev, the Cloudflare Access application of `dev-sanchoris.sancode.dev` needs a bypass for `/channel/presence`.
 
 Generate the key once per environment and put it in SSM before the first `deploy sanchoris` that lists it, then set the same value as the Worker secret:
 

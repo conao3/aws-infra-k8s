@@ -53,13 +53,13 @@
 ;; dispatcher は main の stream の開いたシャード (dev、prd とも 4) が分割で増える分を見込んだ 10
 
 (def common-env [:store :work-queue :channel :public-url :github-api])
-(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"])
+(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"
+                     "SANCHORIS_CHANNEL_KEY"])
 
 (def functions
   [{:id "Api" :name "api" :timeout http-timeout-sec :memory 1769
     :env (into common-env [:cognito :allowed-sources])
-    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
-                                   "SANCHORIS_CHANNEL_KEY"])
+    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
     :grants [:tables :store :records :delete-store-objects]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 1024
@@ -69,7 +69,7 @@
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 1024
     :env (into common-env [:scheduler])
-    :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
+    :secrets common-secrets
     :grants [:tables :store :records :delete-store-objects :stream :work-send :schedules]
     :reserved 10}])
 
@@ -88,8 +88,8 @@
    ["GITHUB_APP_CLIENT_SECRET" "github-app-client-secret"]
    ["GITHUB_WEBHOOK_SECRET" "github-webhook-secret"]
    ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]
-   ;; Cloudflare Worker sanchoris-channel と共有する HMAC 鍵 (32 バイトの base64url)。api はチケットに署名して
-   ;; Worker からの presence 報告を検証し、dispatcher は通知に署名する。同じ値を Worker の secret CHANNEL_KEY に置く
+   ;; Cloudflare Worker sanchoris-channel と共有する HMAC 鍵 (32 バイトの base64url)。api はチケットと Host 用 LLM トークンに署名して
+   ;; Worker からの presence 報告を検証し、worker は Cloud Workspace 用 LLM トークンに署名し、dispatcher は通知に署名する。同じ値を Worker の secret CHANNEL_KEY に置く
    ["SANCHORIS_CHANNEL_KEY" "channel-key"]])
 
 (def stripe-secrets

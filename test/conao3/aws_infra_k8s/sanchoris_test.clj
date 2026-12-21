@@ -158,7 +158,7 @@
            (reserved :WorkerFunction)
            (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
 
-(deftest api-and-dispatcher-reach-the-worker-channel
+(deftest all-functions-reach-the-worker-channel
   (let [t (template)
         env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
         worker-url (fn [scheme path] {"Fn::If" ["HasChannelDomain" {"Fn::Sub" (str scheme "://${ChannelDomainName}" path)} ""]})]
@@ -169,12 +169,11 @@
       (is (= #{:SANCHORIS_CHANNEL_CONNECT_URL :SANCHORIS_CHANNEL_NOTIFY_URL :SANCHORIS_CHANNEL_ENV}
              (set (filter #(str/starts-with? (name %) "SANCHORIS_CHANNEL_") (keys (dissoc (env function) :SANCHORIS_CHANNEL_KEY_SSM_PARAM)))))
           function))
-    (doseq [function [:ApiFunction :DispatcherFunction]]
+    (doseq [function [:ApiFunction :DispatcherFunction :WorkerFunction]]
       (is (= "/${Prefix}/sanchoris/channel-key"
              (get-in (env function) [:SANCHORIS_CHANNEL_KEY_SSM_PARAM "Fn::Sub"]))
-          "the key is read at cold start, never put in the template"))
-    (is (nil? (:SANCHORIS_CHANNEL_KEY_SSM_PARAM (env :WorkerFunction))))
-    (is (nil? (:SANCHORIS_CHANNEL_KEY (env :ApiFunction))))))
+          "the key is read at cold start, never put in the template")
+      (is (nil? (:SANCHORIS_CHANNEL_KEY (env function)))))))
 
 (deftest the-stack-has-no-websocket-channel
   (let [t (template)
