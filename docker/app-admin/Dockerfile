@@ -1,7 +1,7 @@
 FROM node:26-alpine AS builder
 WORKDIR /build
-COPY jwt-validator/package.json .
-RUN npm install --production
+COPY jwt-validator/package.json jwt-validator/package-lock.json ./
+RUN npm ci --omit=dev
 
 # nginx-unprivileged runs nginx as the nginx user (101) with its pid and temp files under /tmp.
 FROM nginxinc/nginx-unprivileged:1.31-alpine

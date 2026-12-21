@@ -2,8 +2,8 @@
  :deps
  {org.clojure/clojure {:mvn/version "1.12.8"}
   camel-snake-kebab/camel-snake-kebab {:mvn/version "0.4.3"}
-  babashka/process {:mvn/version "0.6.26"}
-  babashka/fs {:mvn/version "0.5.34"}
+  babashka/process {:mvn/version "0.6.27"}
+  babashka/fs {:mvn/version "0.5.35"}
   cheshire/cheshire {:mvn/version "6.2.1"}}
  :aliases
  {:build {:deps {io.github.clojure/tools.build {:mvn/version "0.10.14"}}
