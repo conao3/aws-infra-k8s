@@ -34,7 +34,7 @@
 (def ai-gateway-base-url "https://ai-gateway.vercel.sh/v4/ai")
 (def stripe-api-base "https://api.stripe.com/v1")
 ;; ECR に残すタグ付きのイメージの数 (ロールバックの候補)
-(def kept-images 5)
+(def kept-images 3)
 
 ;; Java 25 Lambda RequestStreamHandler entry points.
 (def api-handler "sanfreceipt.api.app.lambda::handleRequest")

@@ -378,17 +378,17 @@
     :VpcId {:Ref :Vpc}
     :SecurityGroupEgress [{:IpProtocol "-1" :CidrIp "0.0.0.0/0"}]}})
 
-(defn- repository-lifecycle-policy [source-images]
+(defn- repository-lifecycle-policy []
   {:LifecyclePolicyText
    (json/generate-string
     {:rules [{:rulePriority 1
-              :selection {:tagStatus "tagged" :tagPatternList ["latest*"] :countType "imageCountMoreThan" :countNumber 1000}
+              :selection {:tagStatus "tagged" :tagPatternList ["latest-amd64"] :countType "imageCountMoreThan" :countNumber 1}
               :action {:type "expire"}}
              {:rulePriority 2
               :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
               :action {:type "expire"}}
              {:rulePriority 3
-              :selection {:tagStatus "tagged" :tagPatternList ["src-*-amd64"] :countType "imageCountMoreThan" :countNumber (* 2 source-images)}
+              :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 2}
               :action {:type "expire"}}]})})
 
 (defn resource-workspace-repository []
@@ -396,7 +396,7 @@
    :Properties
    {:RepositoryName (prefix-name "workspace")
     :ImageScanningConfiguration {:ScanOnPush true}
-    :LifecyclePolicy (repository-lifecycle-policy (count workspace-architectures))}})
+    :LifecyclePolicy (repository-lifecycle-policy)}})
 
 (defn resource-cluster []
   {:Type "AWS::ECS::Cluster"

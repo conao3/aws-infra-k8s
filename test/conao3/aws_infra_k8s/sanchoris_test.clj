@@ -74,12 +74,11 @@
 
 (deftest cloud-workspace-image-retention-keeps-latest-tags-and-counts-amd64-only
   (let [policy (get-in (template) [:Resources :WorkspaceRepository :Properties :LifecyclePolicy :LifecyclePolicyText])
-        rules (:rules (json/parse-string policy true))
-        tagged (for [{:keys [selection]} rules :when (= "tagged" (:tagStatus selection))]
-                 [(:tagPatternList selection) (:countNumber selection)])]
-    (is (= [[["latest*"] 1000]
-            [["src-*-amd64"] 2]]
-           tagged))))
+        rules (:rules (json/parse-string policy true))]
+    (is (= [{:tagStatus "tagged" :tagPatternList ["latest-amd64"] :countType "imageCountMoreThan" :countNumber 1}
+            {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+            {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 2}]
+           (mapv :selection rules)))))
 
 (deftest the-workspace-runs-one-clojure-container-as-root-without-a-task-role
   (let [{:keys [Properties]} (get-in (template) [:Resources :WorkspaceTaskDefinitionX8664])]

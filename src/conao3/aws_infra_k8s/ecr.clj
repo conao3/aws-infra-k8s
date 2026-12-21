@@ -19,11 +19,11 @@
      (json/generate-string
       {:rules
        [{:rulePriority 1
-         :description "Keep last 10 images"
+         :description "Keep last 3 images"
          :selection
          {:tagStatus "any"
           :countType "imageCountMoreThan"
-          :countNumber 10}
+          :countNumber 3}
          :action {:type "expire"}}]})}}})
 
 (defn cfn [_param]
