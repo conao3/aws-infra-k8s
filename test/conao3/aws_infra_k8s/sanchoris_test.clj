@@ -73,12 +73,18 @@
            (get-in resources [:WorkerFunction :Properties :Environment :Variables :SANCHORIS_ECS_SUBNETS])))))
 
 (deftest cloud-workspace-image-retention-keeps-latest-tags-and-counts-amd64-only
-  (let [policy (get-in (template) [:Resources :WorkspaceRepository :Properties :LifecyclePolicy :LifecyclePolicyText])
-        rules (:rules (json/parse-string policy true))]
+  (let [[cond-name prd-policy dev-policy]
+        (get-in (template) [:Resources :WorkspaceRepository :Properties :LifecyclePolicy :LifecyclePolicyText "Fn::If"])
+        prd-rules (:rules (json/parse-string prd-policy true))
+        dev-rules (:rules (json/parse-string dev-policy true))]
+    (is (= "IsPrd" cond-name))
     (is (= [{:tagStatus "tagged" :tagPatternList ["latest-amd64"] :countType "imageCountMoreThan" :countNumber 1}
             {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
             {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 2}]
-           (mapv :selection rules)))))
+           (mapv :selection prd-rules)))
+    (is (= [{:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+            {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 1}]
+           (mapv :selection dev-rules)))))
 
 (deftest the-workspace-runs-one-clojure-container-as-root-without-a-task-role
   (let [{:keys [Properties]} (get-in (template) [:Resources :WorkspaceTaskDefinitionX8664])]

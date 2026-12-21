@@ -72,7 +72,7 @@
 (defn resource-log-group [name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName name
-                :RetentionInDays 30}})
+                :RetentionInDays {"Fn::If" ["IsPrd" 30 7]}}})
 
 ;; --- 共有の Cognito ユーザープール (cognito スタックの Export) ---
 ;; sanrecap → cognito の順に消す (Export を使っている間は cognito を消せない)
@@ -107,7 +107,7 @@
    :UpdateReplacePolicy "Retain"
    :Properties
    {:TableName (prefix-name "clips")
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     :BillingMode "PAY_PER_REQUEST"
     :SSESpecification {:SSEEnabled false}
@@ -555,7 +555,8 @@
 
     :Conditions
     (merge
-     {:UseWaf {"Fn::Equals" [{:Ref :EnableWaf} "true"]}
+     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+      :UseWaf {"Fn::Equals" [{:Ref :EnableWaf} "true"]}
       :HasSpeechModel {"Fn::Not" [{"Fn::Equals" [{:Ref :SpeechModel} ""]}]}
       :HasSpeechVoice {"Fn::Not" [{"Fn::Equals" [{:Ref :SpeechVoice} ""]}]}
       :DisableExecuteApi {"Fn::Equals" [{:Ref :DisableExecuteApiEndpoint} "true"]}

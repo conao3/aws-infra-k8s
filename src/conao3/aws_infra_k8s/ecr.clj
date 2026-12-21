@@ -7,6 +7,17 @@
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
+(defn- lifecycle-policy-text [kept-images]
+  (json/generate-string
+   {:rules
+    [{:rulePriority 1
+      :description (format "Keep last %d images" kept-images)
+      :selection
+      {:tagStatus "any"
+       :countType "imageCountMoreThan"
+       :countNumber kept-images}
+      :action {:type "expire"}}]}))
+
 (defn resource-ecr-repository [name]
   {:Type "AWS::ECR::Repository"
    :Properties
@@ -16,21 +27,16 @@
     :ImageTagMutability "MUTABLE"
     :LifecyclePolicy
     {:LifecyclePolicyText
-     (json/generate-string
-      {:rules
-       [{:rulePriority 1
-         :description "Keep last 3 images"
-         :selection
-         {:tagStatus "any"
-          :countType "imageCountMoreThan"
-          :countNumber 3}
-         :action {:type "expire"}}]})}}})
+     {"Fn::If" ["IsPrd" (lifecycle-policy-text 3) (lifecycle-policy-text 1)]}}}})
 
 (defn cfn [_param]
   (a.cfn/template
    {:Parameters
     (-> [:Env :Prefix]
         a.cfn/list-string-parameters)
+
+    :Conditions
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}}
 
     :Resources
     {:EcrCliProxyApi (resource-ecr-repository "cli-proxy-api")
@@ -51,20 +57,6 @@
       :EcrSanplanFrontendUri {"Fn::Sub" "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrSanplanFrontend}"}
       :EcrSanplanMigrateArn {"Fn::GetAtt" [:EcrSanplanMigrate :Arn]}
       :EcrSanplanMigrateUri {"Fn::Sub" "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrSanplanMigrate}"}})}))
-
-(defn app-admin-repository-cfn [_param]
-  (a.cfn/template
-   {:Parameters
-    (-> [:Env :Prefix]
-        a.cfn/list-string-parameters)
-
-    :Resources
-    {:EcrAppAdmin (resource-ecr-repository "app-admin")}
-
-    :Outputs
-    (a.cfn/list-outputs
-     {:EcrAppAdminArn {"Fn::GetAtt" [:EcrAppAdmin :Arn]}
-      :EcrAppAdminUri {"Fn::Sub" "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${EcrAppAdmin}"}})}))
 
 (defn- deploy-template [param template stack-suffix]
   (let [file (fs/file (format "target/cfn/%s.json" stack-suffix))
@@ -94,6 +86,3 @@
 
 (defn deploy [param]
   (deploy-template param (cfn param) "ecr"))
-
-(defn deploy-app-admin-repository [param]
-  (deploy-template param (app-admin-repository-cfn param) "app-admin-repository"))

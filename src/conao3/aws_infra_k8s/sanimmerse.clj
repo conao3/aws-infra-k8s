@@ -90,7 +90,7 @@
 (defn resource-log-group [name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName name
-                :RetentionInDays log-retention-days}})
+                :RetentionInDays {"Fn::If" ["IsPrd" log-retention-days 7]}}})
 
 ;; --- データ ---
 
@@ -103,7 +103,7 @@
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "userId" :KeyType "HASH"}
                 {:AttributeName "sk" :KeyType "RANGE"}]
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     :SSESpecification {:SSEEnabled false}}})
 
@@ -392,7 +392,8 @@
       :StripeEventSourceName {:Type "String" :Default "aws.partner/stripe.com/not-configured"}})
 
     :Conditions
-    {:UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
 
     :Resources

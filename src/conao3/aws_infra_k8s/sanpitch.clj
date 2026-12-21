@@ -91,7 +91,7 @@
 (defn resource-log-group [name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName name
-                :RetentionInDays log-retention-days}})
+                :RetentionInDays {"Fn::If" ["IsPrd" log-retention-days 7]}}})
 
 ;; --- Data ---
 
@@ -114,7 +114,7 @@
                   {:AttributeName "gsi1sk" :KeyType "RANGE"}]
       :Projection {:ProjectionType "ALL"}}]
     :TimeToLiveSpecification {:AttributeName "ttl" :Enabled true}
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
     :SSESpecification {:SSEEnabled false}}})
@@ -424,7 +424,8 @@
        {:StripeEventSourceName {:Type "String"}}))
 
     :Conditions
-    {:UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}
      :IsDev {"Fn::Equals" [{:Ref :Env} "dev"]}}
 
     :Resources

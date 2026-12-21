@@ -115,7 +115,7 @@
 (defn resource-log-group [name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName name
-                :RetentionInDays log-retention-days}})
+                :RetentionInDays {"Fn::If" ["IsPrd" log-retention-days 7]}}})
 
 (defn resource-main-table []
   {:Type "AWS::DynamoDB::Table"
@@ -143,7 +143,7 @@
       :Projection {:ProjectionType "ALL"}}]
     :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled true}
     :StreamSpecification {:StreamViewType "NEW_IMAGE"}
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
     :SSESpecification {:SSEEnabled false}}})
@@ -161,7 +161,7 @@
                 {:AttributeName "sk" :KeyType "RANGE"}]
     ;; TTL is off so a writer cannot expire append-only records by writing a past expires_at
     :TimeToLiveSpecification {:AttributeName "expires_at" :Enabled false}
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     ;; Encrypted at rest with the DynamoDB default AWS owned key; the KMS key aws/dynamodb is billed per request
     :SSESpecification {:SSEEnabled false}}})
@@ -189,6 +189,30 @@
     {:Version "2012-10-17"
      :Statement [(secure-transport-deny "s3:*" [(get-att :DataBucket :Arn)
                                                 (sub "${DataBucket.Arn}/*")])]}}})
+
+(defn resource-downloads-bucket []
+  {:Type "AWS::S3::Bucket"
+   :Properties
+   {:PublicAccessBlockConfiguration {:BlockPublicAcls true
+                                     :BlockPublicPolicy true
+                                     :IgnorePublicAcls true
+                                     :RestrictPublicBuckets true}
+    :OwnershipControls {:Rules [{:ObjectOwnership "BucketOwnerEnforced"}]}
+    :BucketEncryption {:ServerSideEncryptionConfiguration
+                       [{:ServerSideEncryptionByDefault {:SSEAlgorithm "AES256"}}]}
+    :LifecycleConfiguration
+    {:Rules [{:Id "abort-incomplete-uploads"
+              :Status "Enabled"
+              :AbortIncompleteMultipartUpload {:DaysAfterInitiation 1}}]}}})
+
+(defn resource-downloads-bucket-policy []
+  {:Type "AWS::S3::BucketPolicy"
+   :Properties
+   {:Bucket {:Ref :DownloadsBucket}
+    :PolicyDocument
+    {:Version "2012-10-17"
+     :Statement [(secure-transport-deny "s3:*" [(get-att :DownloadsBucket :Arn)
+                                                (sub "${DownloadsBucket.Arn}/*")])]}}})
 
 (defn resource-billing-dlq []
   {:Type "AWS::SQS::Queue"
@@ -284,6 +308,12 @@
          :Action ["s3:ListBucket"]
          :Resource (get-att :DataBucket :Arn)}
         {:Effect "Allow"
+         :Action ["s3:GetObject"]
+         :Resource (sub "${DownloadsBucket.Arn}/*")}
+        {:Effect "Allow"
+         :Action ["s3:ListBucket"]
+         :Resource (get-att :DownloadsBucket :Arn)}
+        {:Effect "Allow"
          :Action ["lambda:InvokeFunction"]
          :Resource (purge-function-arn)}]
        (secret-statements :api stripe? apple? license?))}}]}})
@@ -369,6 +399,7 @@
       {:SANMEMORY_TABLE_MAIN {:Ref :MainTable}
        :SANMEMORY_TABLE_AUDIT {:Ref :AuditTable}
        :SANMEMORY_DATA_BUCKET {:Ref :DataBucket}
+       :SANMEMORY_DOWNLOADS_BUCKET {:Ref :DownloadsBucket}
        :SANMEMORY_COGNITO_ISSUER
        {"Fn::Sub" ["https://cognito-idp.${AWS::Region}.amazonaws.com/${PoolId}"
                    {:PoolId (import-value "UserPool")}]}
@@ -524,7 +555,8 @@
        {:StripeEventSourceName {:Type "String"}}))
 
     :Conditions
-    {:UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}}
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}}
 
     :Resources
     (merge
@@ -534,6 +566,8 @@
       :AuditTable (resource-audit-table)
       :DataBucket (resource-data-bucket)
       :DataBucketPolicy (resource-data-bucket-policy)
+      :DownloadsBucket (resource-downloads-bucket)
+      :DownloadsBucketPolicy (resource-downloads-bucket-policy)
       :ApiFunctionRole (resource-api-role stripe? apple? license?)
       :ApiFunction (resource-api-function code-uri stripe? apple? license? ssm-versions)
       :PurgeLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-purge"))
@@ -564,6 +598,7 @@
        :SanmemoryMainTable {:Ref :MainTable}
        :SanmemoryAuditTable {:Ref :AuditTable}
        :SanmemoryDataBucket {:Ref :DataBucket}
+       :SanmemoryDownloadsBucket {:Ref :DownloadsBucket}
        :SanmemoryPurgeDlqUrl {:Ref :PurgeDlq}})
      {:SanmemoryApiDomainTarget
       {:Condition "UseApiDomain"
@@ -612,7 +647,7 @@
         (some #(when (= (:Name %) export-name) (:Value %)) exports))
       ""))
 
-(def self-host-cli-s3-key "releases/sanmemory-linux-x64")
+(def self-host-cli-s3-key "sanmemory-linux-x64")
 
 (defn file-sha256-hex [path]
   (let [digest (MessageDigest/getInstance "SHA-256")
@@ -630,12 +665,12 @@
           (:Outputs (first stacks)))))
 
 (defn publish-cli-binary!
-  "Uploads the statically linked Linux x86-64 CLI binary to DataBucket and verifies its SHA-256 metadata."
+  "Uploads the statically linked Linux x86-64 CLI binary to DownloadsBucket and verifies its SHA-256 metadata."
   [stack-name cli-bin]
   (when-not (fs/exists? cli-bin)
     (throw (ex-info "Missing sanmemory CLI binary" {:path (str cli-bin)})))
-  (let [bucket (or (stack-output stack-name "SanmemoryDataBucket")
-                   (throw (ex-info "Missing SanmemoryDataBucket stack output" {:stack-name stack-name})))
+  (let [bucket (or (stack-output stack-name "SanmemoryDownloadsBucket")
+                   (throw (ex-info "Missing SanmemoryDownloadsBucket stack output" {:stack-name stack-name})))
         sha256 (file-sha256-hex cli-bin)]
     (c.util/eshell "aws" "s3api" "put-object"
                    "--bucket" bucket

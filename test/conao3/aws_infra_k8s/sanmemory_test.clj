@@ -62,21 +62,21 @@
                                     (swap! calls conj args)
                                     (cond
                                       (some #{"describe-stacks"} args)
-                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDataBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
+                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDownloadsBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
                                       (some #{"put-object"} args)
                                       {:out ""}
                                       (some #{"head-object"} args)
                                       {:out (str "{\"Metadata\":{\"sha256\":\"" expected-sha "\"}}")}))]
           (let [res (sanmemory/publish-cli-binary! "dev-k8s-sanmemory" tmp)]
             (is (= {:bucket "test-bucket"
-                    :key "releases/sanmemory-linux-x64"
+                    :key "sanmemory-linux-x64"
                     :sha256 expected-sha}
                    res))
             (is (= 3 (count @calls)))))
         (with-redefs [util/eshell (fn [& args]
                                     (cond
                                       (some #{"describe-stacks"} args)
-                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDataBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
+                                      {:out "{\"Stacks\":[{\"Outputs\":[{\"OutputKey\":\"SanmemoryDownloadsBucket\",\"OutputValue\":\"test-bucket\"}]}]}"}
                                       (some #{"put-object"} args)
                                       {:out ""}
                                       (some #{"head-object"} args)

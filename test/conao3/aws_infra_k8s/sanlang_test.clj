@@ -72,8 +72,8 @@
     (is (not (contains? (:Parameters template) :TrialMonthlyCharacterLimit)))
     (is (= 2000000 (get-in template [:Parameters :ProMonthlyCharacterLimit :Default])))
     (is (not (contains? (:Parameters template) :MonthlyCharacterLimit)))
-    (is (= 30 (:RetentionInDays (properties template :TranslateLogGroup))))
-    (is (= 30 (:RetentionInDays (properties template :ApiLogGroup))))))
+    (is (= {"Fn::If" ["IsPrd" 30 7]} (:RetentionInDays (properties template :TranslateLogGroup))))
+    (is (= {"Fn::If" ["IsPrd" 30 7]} (:RetentionInDays (properties template :ApiLogGroup))))))
 
 (defn- statement [actions resource] {:Effect "Allow" :Action actions :Resource {"Fn::GetAtt" [resource :Arn]}})
 
@@ -96,7 +96,8 @@
     (doseq [[id table] [[:UsageTable usage]]]
       (is (= {:SSEEnabled false} (:SSESpecification table)))
       (is (= "PAY_PER_REQUEST" (:BillingMode table)))
-      (is (= true (:DeletionProtectionEnabled table) (get-in table [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
+      (is (= true (:DeletionProtectionEnabled table)))
+      (is (= {"Fn::If" ["IsPrd" true false]} (get-in table [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
       (is (= ["Retain" "Retain"] ((juxt :DeletionPolicy :UpdateReplacePolicy) (get-in template [:Resources id])))))
     (doseq [[id log statements]
             [[:TranslateRole :TranslateLogGroup [(statement ["dynamodb:GetItem" "dynamodb:UpdateItem"] :UsageTable)
@@ -241,13 +242,19 @@
 (deftest repository-contract
   (let [template (sanlang/repository-cfn param)
         repository (properties template :Repository)
-        lifecycle (json/parse-string (get-in repository [:LifecyclePolicy :LifecyclePolicyText]) true)]
+        [cond-name prd-json dev-json] (get-in repository [:LifecyclePolicy :LifecyclePolicyText "Fn::If"])
+        prd-lifecycle (json/parse-string prd-json true)
+        dev-lifecycle (json/parse-string dev-json true)]
     (is (= {"Fn::Sub" "${Prefix}-sanlang-translate"} (:RepositoryName repository)))
     (is (true? (get-in repository [:ImageScanningConfiguration :ScanOnPush])))
     (is (= "IMMUTABLE" (:ImageTagMutability repository)))
+    (is (= "IsPrd" cond-name))
     (is (= [{:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
-            {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 2}]
-           (mapv :selection (:rules lifecycle))))
+            {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 3}]
+           (mapv :selection (:rules prd-lifecycle))))
+    (is (= [{:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+            {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 1}]
+           (mapv :selection (:rules dev-lifecycle))))
     (is (= "Retain" (get-in template [:Resources :Repository :DeletionPolicy])))
     (is (= ["ecr:BatchGetImage" "ecr:GetDownloadUrlForLayer"]
            (get-in repository [:RepositoryPolicyText :Statement 0 :Action])))))

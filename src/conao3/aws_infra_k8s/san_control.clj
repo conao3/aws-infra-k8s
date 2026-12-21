@@ -21,6 +21,6 @@
                            {:AttributeName "sk" :AttributeType "S"}]
     :KeySchema [{:AttributeName "pk" :KeyType "HASH"}
                 {:AttributeName "sk" :KeyType "RANGE"}]
-    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}
+    :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
     :DeletionProtectionEnabled true
     :SSESpecification {:SSEEnabled false}}})

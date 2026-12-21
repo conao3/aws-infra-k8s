@@ -26,19 +26,23 @@
 (defn- named [suffix] (sub (str "${Prefix}-sanlang-" suffix)))
 (defn- imported [suffix] {"Fn::ImportValue" (sub (str "${Prefix}-" suffix))})
 
+(defn- repository-lifecycle-text [kept-images]
+  (json/generate-string
+   {:rules [{:rulePriority 1
+             :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+             :action {:type "expire"}}
+            {:rulePriority 2
+             :selection {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber kept-images}
+             :action {:type "expire"}}]}))
+
 (defn- repository-lifecycle-policy []
   {:LifecyclePolicyText
-   (json/generate-string
-    {:rules [{:rulePriority 1
-              :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
-              :action {:type "expire"}}
-             {:rulePriority 2
-              :selection {:tagStatus "tagged" :tagPatternList ["*"] :countType "imageCountMoreThan" :countNumber 2}
-              :action {:type "expire"}}]})})
+   {"Fn::If" ["IsPrd" (repository-lifecycle-text 3) (repository-lifecycle-text 1)]}})
 
 (defn repository-cfn [_param]
   (a.cfn/template
    {:Parameters (a.cfn/list-string-parameters [:Env :Prefix])
+    :Conditions {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}}
     :Resources
     {:Repository
      (-> (c.ecr/resource-ecr-repository "sanlang-translate")
@@ -61,7 +65,7 @@
   {:Type "AWS::Logs::LogGroup"
    :DeletionPolicy "Retain" :UpdateReplacePolicy "Retain"
    :Properties {:LogGroupName (sub (str "/aws/lambda/${Prefix}-sanlang-" suffix))
-                :RetentionInDays 30}})
+                :RetentionInDays {"Fn::If" ["IsPrd" 30 7]}}})
 
 (defn- allow [actions resource-id]
   {:Effect "Allow" :Action actions :Resource (get-att resource-id :Arn)})
@@ -88,7 +92,7 @@
                 :AttributeDefinitions (mapv (fn [[attr]] {:AttributeName attr :AttributeType "S"}) keys)
                 :KeySchema (key-schema keys)
                 :DeletionProtectionEnabled true
-                :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled true}}})
+                :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}}})
 
 ;; SSM parameters under /<prefix>/sanlang/<name>, all Standard String (no KMS). [ssm-name env-var #{functions}]
 ;; For names in secret-parameters the Lambda gets `<env-var>_SSM_PARAM` (the parameter name) and reads the value at cold
@@ -265,7 +269,8 @@
         :ProMonthlyCharacterLimit {:Type "Number" :Default 2000000 :MinValue 1}}
        (when stripe?
          {:StripeEventSourceName {:Type "String" :Default "aws.partner/stripe.com/not-configured"}}))
-      :Conditions {:HasCodeVersion {"Fn::Not" [{"Fn::Equals" [(ref :ApiCodeVersion) ""]}]}}
+      :Conditions {:IsPrd {"Fn::Equals" [(ref :Env) "prd"]}
+                   :HasCodeVersion {"Fn::Not" [{"Fn::Equals" [(ref :ApiCodeVersion) ""]}]}}
       :Resources
       (merge
        api

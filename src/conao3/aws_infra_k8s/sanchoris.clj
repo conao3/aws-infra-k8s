@@ -162,6 +162,7 @@
   {:Type "AWS::DynamoDB::Table"
    :Properties (cond-> (assoc (:properties table)
                               :TableName (prefix-name (:role table))
+                              :PointInTimeRecoverySpecification {:PointInTimeRecoveryEnabled {"Fn::If" ["IsPrd" true false]}}
                               :SSESpecification {:SSEEnabled false})
                  (and (append-only? table) (get-in table [:properties :TimeToLiveSpecification]))
                  (assoc-in [:TimeToLiveSpecification :Enabled] false))})
@@ -378,18 +379,28 @@
     :VpcId {:Ref :Vpc}
     :SecurityGroupEgress [{:IpProtocol "-1" :CidrIp "0.0.0.0/0"}]}})
 
+(defn- repository-lifecycle-text [prd?]
+  (json/generate-string
+   {:rules (if prd?
+             [{:rulePriority 1
+               :selection {:tagStatus "tagged" :tagPatternList ["latest-amd64"] :countType "imageCountMoreThan" :countNumber 1}
+               :action {:type "expire"}}
+              {:rulePriority 2
+               :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+               :action {:type "expire"}}
+              {:rulePriority 3
+               :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 2}
+               :action {:type "expire"}}]
+             [{:rulePriority 1
+               :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+               :action {:type "expire"}}
+              {:rulePriority 2
+               :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 1}
+               :action {:type "expire"}}])}))
+
 (defn- repository-lifecycle-policy []
   {:LifecyclePolicyText
-   (json/generate-string
-    {:rules [{:rulePriority 1
-              :selection {:tagStatus "tagged" :tagPatternList ["latest-amd64"] :countType "imageCountMoreThan" :countNumber 1}
-              :action {:type "expire"}}
-             {:rulePriority 2
-              :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
-              :action {:type "expire"}}
-             {:rulePriority 3
-              :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber 2}
-              :action {:type "expire"}}]})})
+   {"Fn::If" ["IsPrd" (repository-lifecycle-text true) (repository-lifecycle-text false)]}})
 
 (defn resource-workspace-repository []
   {:Type "AWS::ECR::Repository"
@@ -456,7 +467,7 @@
 (defn resource-log-group [log-group-name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName log-group-name
-                :RetentionInDays log-retention-days}})
+                :RetentionInDays {"Fn::If" ["IsPrd" log-retention-days 7]}}})
 
 (defn- function-log-group-id [f] (keyword (str (:id f) "LogGroup")))
 (defn- function-role-id [f] (keyword (str (:id f) "FunctionRole")))
@@ -753,7 +764,8 @@
                 [(keyword (secret-parameter-id env-name)) {:Type "String" :NoEcho true}])))
 
     :Conditions
-    {:UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}
      :HasChannelDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}}
 

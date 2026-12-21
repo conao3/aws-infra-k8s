@@ -103,9 +103,18 @@
 (defn resource-log-group [name]
   {:Type "AWS::Logs::LogGroup"
    :Properties {:LogGroupName name
-                :RetentionInDays log-retention-days}})
+                :RetentionInDays {"Fn::If" ["IsPrd" log-retention-days 7]}}})
 
 ;; --- ECR (別スタック `<prefix>-sanfreceipt-repository`) ---
+
+(defn- repository-lifecycle-text [n]
+  (json/generate-string
+   {:rules [{:rulePriority 1
+             :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
+             :action {:type "expire"}}
+            {:rulePriority 2
+             :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber n}
+             :action {:type "expire"}}]}))
 
 (defn resource-repository []
   {:Type "AWS::ECR::Repository"
@@ -116,13 +125,7 @@
     :ImageTagMutability "IMMUTABLE"
     :LifecyclePolicy
     {:LifecyclePolicyText
-     (json/generate-string
-      {:rules [{:rulePriority 1
-                :selection {:tagStatus "untagged" :countType "sinceImagePushed" :countUnit "days" :countNumber 1}
-                :action {:type "expire"}}
-               {:rulePriority 2
-                :selection {:tagStatus "any" :countType "imageCountMoreThan" :countNumber kept-images}
-                :action {:type "expire"}}]})}
+     {"Fn::If" ["IsPrd" (repository-lifecycle-text kept-images) (repository-lifecycle-text 1)]}}
     ;; この環境の sanfreceipt の Lambda だけがイメージを取れる
     :RepositoryPolicyText
     {:Version "2012-10-17"
@@ -135,6 +138,7 @@
 (defn repository-cfn [_param]
   (a.cfn/template
    {:Parameters (a.cfn/list-string-parameters [:Env :Prefix])
+    :Conditions {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}}
     :Resources {:Repository (resource-repository)}
     :Outputs (a.cfn/list-outputs
               {:SanfreceiptRepositoryUri (get-att :Repository :RepositoryUri)
@@ -400,7 +404,8 @@
       :StripeEventSourceName {:Type "String"}})
 
     :Conditions
-    {:UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
+    {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
 
     :Resources

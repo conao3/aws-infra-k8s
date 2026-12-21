@@ -279,7 +279,8 @@
         (is (= {"Fn::Sub" (str "${Prefix}-" product "-control")} (:TableName props)))
         (is (= "PAY_PER_REQUEST" (:BillingMode props)))
         (is (true? (:DeletionProtectionEnabled props)))
-        (is (true? (get-in props [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
+        (is (= {"Fn::If" ["IsPrd" true false]}
+               (get-in props [:PointInTimeRecoverySpecification :PointInTimeRecoveryEnabled])))
         (is (= [{:AttributeName "pk" :AttributeType "S"} {:AttributeName "sk" :AttributeType "S"}]
                (:AttributeDefinitions props)))
         (is (= [{:AttributeName "pk" :KeyType "HASH"} {:AttributeName "sk" :KeyType "RANGE"}]

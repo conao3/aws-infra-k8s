@@ -75,7 +75,7 @@
   (let [api (properties (cfn false) :ApiFunction)]
     (is (= ["provided.al2023" ["x86_64"] 1024 29 "dist/api.zip" {:LogFormat "JSON"}]
            ((juxt :Runtime :Architectures :MemorySize :Timeout :CodeUri :LoggingConfig) api)))
-    (is (= 30 (get-in (cfn false) [:Resources :ApiLogGroup :Properties :RetentionInDays])))))
+    (is (= {"Fn::If" ["IsPrd" 30 7]} (get-in (cfn false) [:Resources :ApiLogGroup :Properties :RetentionInDays])))))
 
 (deftest api-permissions
   (let [template (cfn true)
