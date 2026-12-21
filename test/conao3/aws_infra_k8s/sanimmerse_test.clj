@@ -7,7 +7,7 @@
 
 (defn- template [stripe?]
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
-    (sanimmerse/cfn {:code-uri "dist/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})))
+    (sanimmerse/cfn {:code-uri "target/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})))
 
 (defn- properties [template id] (get-in template [:Resources id :Properties]))
 
@@ -41,3 +41,18 @@
             "ssm:GetParameters"]
            (map :Action billing-statements)))
     (is (not-any? #(= "lambda:InvokeFunction" (:Action %)) billing-statements))))
+
+(deftest java25-lambda-jars
+  (let [template (template true)
+        api (properties template :ApiFunction)
+        billing (properties template :BillingFunction)]
+    (is (= "java25" (:Runtime api)))
+    (is (= ["x86_64"] (:Architectures api)))
+    (is (= "sanimmerse.app.lambda.ApiHandler::handleRequest" (:Handler api)))
+    (is (= "target/lambda/sanimmerse-api-lambda.jar" (:CodeUri api)))
+    (is (= 2048 (:MemorySize api)))
+    (is (= "java25" (:Runtime billing)))
+    (is (= ["x86_64"] (:Architectures billing)))
+    (is (= "sanimmerse.app.billing_lambda.BillingHandler::handleRequest" (:Handler billing)))
+    (is (= "target/lambda/sanimmerse-billing-lambda.jar" (:CodeUri billing)))
+    (is (= 1024 (:MemorySize billing)))))

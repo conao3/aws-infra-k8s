@@ -1,13 +1,13 @@
 (ns conao3.aws-infra-k8s.sanimmerse
   "sanimmerse (sancode-org/sanimmerse) のクラウド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
-  Lambda `api` (Hono。Web アプリ・GraphQL・同期・課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
+  Lambda `api` (JVM Clojure on Java 25。Web アプリ・GraphQL・同期・課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
   (cognito スタック。先にデプロイする) の ID トークン、Sign in with Apple の identity トークン、端末トークンで、アプリが検証する。
   データは DynamoDB の control・data の 2 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
-  パートナーイベントソースのバス → ルール → 同じ成果物の Lambda `billing` (イベントごとに非同期で起動。
+  パートナーイベントソースのバス → ルール → Lambda `billing` (イベントごとに非同期で起動。
   同時実行 1、失敗は `billing-dlq`)。スケジュールで起動する Lambda は無い。
   Sign in with Apple の REST API の鍵は、SSM `/<prefix>/sanimmerse/apple-*` がそろっているときだけ api に渡す。k8s には載せない。
-  コードは sanimmerse の apps/api/dist/lambda (index.mjs・billing.mjs・web/)。"
+  コードは sanimmerse の target/lambda (sanimmerse-api-lambda.jar・sanimmerse-billing-lambda.jar)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
@@ -19,19 +19,20 @@
 
 ;; HTTP API の統合タイムアウトの上限は 30 秒。api の Lambda はそれより短くする
 (def api-timeout-sec 29)
-(def api-memory-mb 1024)
+(def api-memory-mb 2048)
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 30)
-(def billing-memory-mb 256)
+(def billing-memory-mb 1024)
 ;; 非同期起動の再試行回数と、ルールが配送を諦めるまでのイベントの経過時間
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
 (def log-retention-days 30)
-(def runtime "nodejs24.x")
+(def runtime "java25")
 ;; Sign in with Apple の identity トークンの aud (iOS アプリの bundle ID)
 (def apple-audience "dev.sancode.sanimmerse")
-;; 成果物のディレクトリに要るもの
-(def dist-entries ["index.mjs" "billing.mjs" "web"])
+;; 成果物のディレクトリに要る JAR
+(def api-jar "sanimmerse-api-lambda.jar")
+(def billing-jar "sanimmerse-billing-lambda.jar")
 
 ;; 表の項目の操作。TransactWriteItems は中の項目ごとの操作 (PutItem・UpdateItem・DeleteItem・ConditionCheckItem) で許可される
 (def item-actions
@@ -252,8 +253,8 @@
    {:FunctionName (prefix-name "api")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "index.handler"
-    :CodeUri code-uri
+    :Handler "sanimmerse.app.lambda.ApiHandler::handleRequest"
+    :CodeUri (str (fs/path code-uri api-jar))
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
@@ -282,8 +283,8 @@
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "billing.handler"
-    :CodeUri code-uri
+    :Handler "sanimmerse.app.billing_lambda.BillingHandler::handleRequest"
+    :CodeUri (str (fs/path code-uri billing-jar))
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout billing-timeout-sec
     :MemorySize billing-memory-mb
@@ -458,10 +459,10 @@
 (defn- code-uri []
   (let [dir (str (fs/absolutize
                   (or (System/getenv "SANIMMERSE_DIST")
-                      (fs/expand-home "~/ghq/github.com/sancode-org/sanimmerse/apps/api/dist/lambda"))))]
-    (doseq [entry dist-entries]
-      (when-not (fs/exists? (fs/path dir entry))
-        (throw (ex-info (format "build the Lambda bundle of sanimmerse first (%s/%s)" dir entry)
+                      (fs/expand-home "~/ghq/github.com/sancode-org/sanimmerse/target/lambda"))))]
+    (doseq [entry [api-jar billing-jar]]
+      (when-not (fs/regular-file? (fs/path dir entry))
+        (throw (ex-info (format "build the Lambda JARs of sanimmerse first (%s/%s)" dir entry)
                         {:code-uri dir :entry entry}))))
     dir))
 
@@ -477,7 +478,7 @@
   [_param]
   (doseq [[file ssm?] [["target/cfn/sanimmerse.json" true]
                        ["target/cfn/sanimmerse-without-ssm.json" false]]]
-    (write-template (fs/file file) {:code-uri "dist/lambda" :stripe? ssm? :apple? ssm? :ssm-versions nil})
+    (write-template (fs/file file) {:code-uri "target/lambda" :stripe? ssm? :apple? ssm? :ssm-versions nil})
     (println (str (fs/absolutize file)))))
 
 (defn deploy [param]
