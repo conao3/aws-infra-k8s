@@ -1,12 +1,12 @@
 (ns conao3.aws-infra-k8s.sanmemory
   "Serverless AWS stack for sancode-org/sanmemory:
    - API Gateway HTTP API v2 behind Cloudflare (custom domain <env>-sanmemory.sancode.dev / sanmemory.sancode.dev)
-   - Rust x86_64 Lambda `api` (provided.al2023) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
+   - JVM Clojure x86_64 Lambda `api` (provided.al2023, bundled Corretto 25 JRE) serving Web Console SPA, /api/graphql, /mcp, /oauth/*, /auth/*, /v1/*
    - DynamoDB on-demand `main` (pk/sk + gsi1 + gsi2 + TTL + stream) and append-only `audit` (IAM deny on Update/Delete)
    - S3 private data bucket (SSE-S3 AES256, TLS-only) for spilled objects
-   - Optional Stripe EventBridge rule -> Rust x86_64 Lambda `billing`, invoked asynchronously once per Stripe event
+   - Optional Stripe EventBridge rule -> JVM Clojure x86_64 Lambda `billing` (same zip as `api`, handler `billing`), invoked asynchronously once per Stripe event
      (reserved concurrency 1; failures -> `billing-dlq`). No Lambda runs on a schedule.
-   - Rust x86_64 Lambda `purge`, invoked asynchronously by `api` only when a store is deleted;
+   - JVM Clojure x86_64 Lambda `purge` (same zip as `api`, handler `purge`), invoked asynchronously by `api` only when a store is deleted;
      it deletes the store's partition and S3 prefix in pages and re-invokes itself until done
      (failures and run-away chains -> `purge-dlq`)
    - Optional Sign in with Apple key for `api` (code exchange at sign-in, token revocation at account deletion)
@@ -21,20 +21,24 @@
    [conao3.aws-infra.cfn :as a.cfn])
   (:import
    [java.nio.file Files]
-   [java.security MessageDigest]))
+   [java.security MessageDigest]
+   [java.util.zip ZipFile]))
 
 (def api-timeout-sec 29)
-(def api-memory-mb 512)
+(def api-memory-mb 1024)
 (def http-integration-timeout-ms 30000)
-(def billing-timeout-sec 30)
-(def billing-memory-mb 256)
+(def billing-timeout-sec 60)
+(def billing-memory-mb 1024)
 (def billing-max-retries 2)
 (def billing-rule-max-event-age-sec 86400)
 (def purge-timeout-sec 900)
-(def purge-memory-mb 256)
+(def purge-memory-mb 1024)
 (def purge-max-retries 2)
 (def log-retention-days 30)
 (def runtime "provided.al2023")
+(def api-handler "api")
+(def billing-handler "billing")
+(def purge-handler "purge")
 
 (def main-item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
@@ -346,15 +350,15 @@
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
-(defn resource-api-function [api-code-uri stripe? apple? license? versions]
+(defn resource-api-function [code-uri stripe? apple? license? versions]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["ApiLogGroup"]
    :Properties
    {:FunctionName (prefix-name "api")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "bootstrap"
-    :CodeUri api-code-uri
+    :Handler api-handler
+    :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
@@ -379,15 +383,15 @@
       (when apple? (ssm-env apple-parameters versions :api))
       (when license? (ssm-env license-parameters versions :api)))}}})
 
-(defn resource-billing-function [billing-code-uri versions]
+(defn resource-billing-function [code-uri versions]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["BillingLogGroup"]
    :Properties
    {:FunctionName (prefix-name "billing")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "bootstrap"
-    :CodeUri billing-code-uri
+    :Handler billing-handler
+    :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout billing-timeout-sec
     :MemorySize billing-memory-mb
@@ -407,15 +411,15 @@
      :DestinationConfig {:OnFailure {:Type "SQS"
                                      :Destination (get-att :BillingDlq :Arn)}}}}})
 
-(defn resource-purge-function [purge-code-uri]
+(defn resource-purge-function [code-uri]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["PurgeLogGroup"]
    :Properties
    {:FunctionName (prefix-name "purge")
     :Runtime runtime
     :Architectures ["x86_64"]
-    :Handler "bootstrap"
-    :CodeUri purge-code-uri
+    :Handler purge-handler
+    :CodeUri code-uri
     :LoggingConfig {:LogFormat "JSON"}
     :Timeout purge-timeout-sec
     :MemorySize purge-memory-mb
@@ -506,10 +510,11 @@
     :Stage "$default"}})
 
 (defn cfn
-  "stripe? adds the billing path; apple? gives `api` the Sign in with Apple key; license? gives `api`
+  "code-uri is the shared Lambda zip (`bootstrap` at its root) run by `api`, `billing`, and `purge`.
+   stripe? adds the billing path; apple? gives `api` the Sign in with Apple key; license? gives `api`
    the Ed25519 self-host license signing key. ssm-versions maps SSM parameter names to the versions
    their dynamic references pin (none when nil)."
-  [{:keys [api-code-uri billing-code-uri purge-code-uri stripe? apple? license? ssm-versions]}]
+  [{:keys [code-uri stripe? apple? license? ssm-versions]}]
   (a.cfn/template
    {:Parameters
     (merge
@@ -530,11 +535,11 @@
       :DataBucket (resource-data-bucket)
       :DataBucketPolicy (resource-data-bucket-policy)
       :ApiFunctionRole (resource-api-role stripe? apple? license?)
-      :ApiFunction (resource-api-function api-code-uri stripe? apple? license? ssm-versions)
+      :ApiFunction (resource-api-function code-uri stripe? apple? license? ssm-versions)
       :PurgeLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanmemory-purge"))
       :PurgeDlq (resource-purge-dlq)
       :PurgeFunctionRole (resource-purge-role)
-      :PurgeFunction (resource-purge-function purge-code-uri)
+      :PurgeFunction (resource-purge-function code-uri)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpRoute (resource-http-route)
@@ -550,7 +555,7 @@
         :BillingDlqPolicy (resource-billing-dlq-policy)
         :BillingInvokePermission (resource-billing-invoke-permission)
         :BillingFunctionRole (resource-billing-role)
-        :BillingFunction (resource-billing-function billing-code-uri ssm-versions)}))
+        :BillingFunction (resource-billing-function code-uri ssm-versions)}))
 
     :Outputs
     (merge
@@ -579,9 +584,7 @@
     (c.util/eprintln (format "Write: %s" (fs/path file)))
     (with-open [w (io/writer file)]
       (json/generate-stream
-       (cfn {:api-code-uri "placeholder/api.zip"
-             :billing-code-uri "placeholder/billing.zip"
-             :purge-code-uri "placeholder/purge.zip"
+       (cfn {:code-uri "placeholder/api.zip"
              :stripe? ssm?
              :apple? ssm?
              :license? ssm?
@@ -652,31 +655,37 @@
                         {:bucket bucket :key self-host-cli-s3-key :expected sha256 :actual remote-sha})))
       {:bucket bucket :key self-host-cli-s3-key :sha256 sha256})))
 
+(defn- verify-lambda-zip! [zip]
+  (when-not (fs/regular-file? zip)
+    (throw (ex-info "Missing sanmemory Lambda api.zip (run `nix develop --command make lambda`)"
+                    {:path (str zip)})))
+  (with-open [z (ZipFile. (fs/file zip))]
+    (when-not (.getEntry z "bootstrap")
+      (throw (ex-info "sanmemory Lambda zip has no bootstrap at its root" {:path (str zip)})))))
+
 (defn deploy [param]
   (let [prefix (:prefix param)
         stack-name (str prefix "-sanmemory")
         dist-root (or (System/getenv "SANMEMORY_LAMBDA_DIR")
                       (str (System/getProperty "user.home")
                            "/ghq/github.com/sancode-org/sanmemory/target/lambda"))
-        api-zip (fs/file dist-root "sanmemory-api" "bootstrap.zip")
-        billing-zip (fs/file dist-root "sanmemory-billing" "bootstrap.zip")
-        purge-zip (fs/file dist-root "sanmemory-purge" "bootstrap.zip")
-        cli-bin (fs/file dist-root "sanmemory" "bootstrap")
-        _ (doseq [[label zip] [["sanmemory-api" api-zip] ["sanmemory-purge" purge-zip]]]
-            (when-not (fs/exists? zip)
-              (throw (ex-info (format "Missing %s bootstrap.zip" label) {:path (str zip)}))))
+        code-zip (if-let [explicit (System/getenv "SANMEMORY_LAMBDA_ZIP")]
+                   (fs/file explicit)
+                   (fs/file dist-root "api.zip"))
+        cli-bin (if-let [explicit (System/getenv "SANMEMORY_CLI_BIN")]
+                  (fs/file explicit)
+                  (fs/file dist-root "sanmemory-linux-x64"))
+        _ (verify-lambda-zip! code-zip)
         _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanmemory/" prefix))
         core-ssm (or (fetch-ssm-group prefix core-parameters)
                      (throw (ex-info "Missing /<prefix>/sanmemory/credential-key in SSM" {:prefix prefix})))
         stripe-ssm (fetch-ssm-group prefix stripe-parameters)
         stripe? (boolean stripe-ssm)
-        _ (when (and stripe? (not (fs/exists? billing-zip)))
-            (throw (ex-info "Missing sanmemory-billing bootstrap.zip" {:path (str billing-zip)})))
         apple-ssm (fetch-ssm-group prefix apple-parameters)
         license-ssm (fetch-ssm-group prefix license-parameters)
         license? (boolean license-ssm)
         _ (when (and license? (not (fs/exists? cli-bin)))
-            (throw (ex-info "Missing sanmemory CLI binary (run `nix develop .#lambda --command make lambda`)"
+            (throw (ex-info "Missing sanmemory CLI binary (run `nix develop --command make lambda`)"
                             {:path (str cli-bin)})))
         versions (merge (:versions core-ssm) (:versions stripe-ssm) (:versions apple-ssm) (:versions license-ssm))
         cert-arn (find-certificate-arn prefix)
@@ -684,9 +693,7 @@
     (fs/create-dirs (fs/parent file))
     (with-open [w (io/writer file)]
       (json/generate-stream
-       (cfn {:api-code-uri (str api-zip)
-             :billing-code-uri (str billing-zip)
-             :purge-code-uri (str purge-zip)
+       (cfn {:code-uri (str code-zip)
              :stripe? stripe?
              :apple? (boolean apple-ssm)
              :license? license?

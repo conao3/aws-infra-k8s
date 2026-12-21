@@ -8,17 +8,17 @@ The `sanmemory` module defines the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Web Console / MCP Client / Sanchoris"] --> CF["Cloudflare DNS + Access (dev-sanmemory / sanmemory.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 ($default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (x86_64 Rust provided.al2023, 512 MB, 29s)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (x86_64 JVM Clojure provided.al2023, 1024 MB, 29s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanmemoryUserPoolClient)"]
   ApiFn --> MainTbl["DynamoDB: <prefix>-sanmemory-main (PAY_PER_REQUEST, PITR, DeletionProtection, Stream)"]
   ApiFn --> AuditTbl["DynamoDB: <prefix>-sanmemory-audit (append-only, IAM Deny Update/Delete, TTL off)"]
   ApiFn --> S3["S3: DataBucket (SSE-S3 AES256, TLS-only, Private)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule"]
-  Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanmemory-billing (x86_64 Rust, 256 MB, 30s, reserved concurrency 1)"]
+  Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanmemory-billing (x86_64 JVM Clojure provided.al2023, 1024 MB, 60s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanmemory-billing-dlq (14d, no SSE)"]
   BillingFn --> MainTbl
   BillingFn --> AuditTbl
-  ApiFn -- "async Invoke on store deletion" --> PurgeFn["Lambda: <prefix>-sanmemory-purge (x86_64 Rust, 256 MB, 900s)"]
+  ApiFn -- "async Invoke on store deletion" --> PurgeFn["Lambda: <prefix>-sanmemory-purge (x86_64 JVM Clojure provided.al2023, 1024 MB, 900s)"]
   PurgeFn -- "re-invokes itself until done" --> PurgeFn
   PurgeFn --> MainTbl
   PurgeFn --> S3
@@ -54,7 +54,7 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 | `/<prefix>/sanmemory/apple-private-key` (String) | `APPLE_PRIVATE_KEY_SSM_PARAM` | `api` | The `.p8` file of the Sign in with Apple key as it is (PKCS #8 PEM, several lines) |
 | `/<prefix>/sanmemory/license-signing-key` (String) | `SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM` | `api` | Base64-encoded 32-byte Ed25519 seed (`sanmemory license keygen`) for signing Ultra/Admin offline self-host `smlic1.` keys (separate keypairs for dev and prd) |
 
-The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too. When `license-signing-key` exists, `deploy sanmemory` requires `target/lambda/sanmemory/bootstrap` (built by `nix develop .#lambda --command make lambda`) and uploads it to `s3://<DataBucket>/releases/sanmemory-linux-x64` with `sha256` metadata right after `sam deploy` (set `SANMEMORY_SKIP_CLI_UPLOAD=1` only during `--no-execute-changeset` dry runs).
+The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too. When `license-signing-key` exists, `deploy sanmemory` requires `target/lambda/sanmemory-linux-x64` (built by `nix develop --command make lambda`) and uploads it to `s3://<DataBucket>/releases/sanmemory-linux-x64` with `sha256` metadata right after `sam deploy` (set `SANMEMORY_SKIP_CLI_UPLOAD=1` only during `--no-execute-changeset` dry runs).
 
 ## Sign in with Apple
 
@@ -82,7 +82,7 @@ Billing has `GetItem`, `Query`, `PutItem` and `DeleteItem` on `main` for atomic 
 
 ## Store Deletion
 
-Deleting a store never removes store data inside the API request. `api` revokes the store's tokens, removes the store from the user's partition, writes a job row, and invokes `<prefix>-sanmemory-purge` asynchronously (`lambda:InvokeFunction` on that function only). `purge` runs only when invoked: it deletes the `S#<store>` partition in key-only pages with `BatchWriteItem` and every object under `s/<store>/` in the data bucket, removes the job row last, and re-invokes itself asynchronously when its time budget runs out. Lambda retries a failed invocation twice, then sends the event to `<prefix>-sanmemory-purge-dlq`. `RecursiveLoop: Terminate`: Lambda stops a chain of about 16 self-invocations and sends the next event to `<prefix>-sanmemory-purge-dlq`; every step is idempotent, so the event is replayed from there. The `purge` role has `dynamodb:GetItem`, `Query`, `DeleteItem`, `ConditionCheckItem` and `BatchWriteItem` on `main`, `s3:ListBucket` and `s3:DeleteObject` on the data bucket, `lambda:InvokeFunction` on itself, and `sqs:SendMessage` on its DLQ. `deploy sanmemory` requires `target/lambda/sanmemory-purge/bootstrap.zip`.
+Deleting a store never removes store data inside the API request. `api` revokes the store's tokens, removes the store from the user's partition, writes a job row, and invokes `<prefix>-sanmemory-purge` asynchronously (`lambda:InvokeFunction` on that function only). `purge` runs only when invoked: it deletes the `S#<store>` partition in key-only pages with `BatchWriteItem` and every object under `s/<store>/` in the data bucket, removes the job row last, and re-invokes itself asynchronously when its time budget runs out. Lambda retries a failed invocation twice, then sends the event to `<prefix>-sanmemory-purge-dlq`. `RecursiveLoop: Terminate`: Lambda stops a chain of about 16 self-invocations and sends the next event to `<prefix>-sanmemory-purge-dlq`; every step is idempotent, so the event is replayed from there. The `purge` role has `dynamodb:GetItem`, `Query`, `DeleteItem`, `ConditionCheckItem` and `BatchWriteItem` on `main`, `s3:ListBucket` and `s3:DeleteObject` on the data bucket, `lambda:InvokeFunction` on itself, and `sqs:SendMessage` on its DLQ. `deploy sanmemory` requires the shared Lambda bundle `target/lambda/api.zip`.
 
 ## Validation (Offline, No Deploy)
 

@@ -57,7 +57,7 @@
            (for [stripe? [true false]
                  :let [suffix (if stripe? "" "-without-ssm")]
                  [module template]
-                 [["sanmemory" (sanmemory/cfn {:api-code-uri "dist/api" :billing-code-uri "dist/billing"
+                 [["sanmemory" (sanmemory/cfn {:code-uri "dist/api.zip"
                                                :stripe? stripe? :apple? stripe? :license? stripe? :ssm-versions nil})]
                   ["sanpdf" (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanpitch" (sanpitch/cfn {:code-uri "dist/api.zip" :stripe? stripe? :ssm-versions nil})]
@@ -207,7 +207,7 @@
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
     (let [versions {"apple-key-id" 3 "apple-team-id" 4 "apple-private-key" 5 "credential-key" 1}
           env-of (fn [template id] (get-in template [:Resources id :Properties :Environment :Variables]))]
-      (doseq [[module env] [["sanmemory" (env-of (sanmemory/cfn {:api-code-uri "a" :billing-code-uri "b" :stripe? false
+      (doseq [[module env] [["sanmemory" (env-of (sanmemory/cfn {:code-uri "a.zip" :stripe? false
                                                                  :apple? true :ssm-versions versions})
                                                  :ApiFunction)]
                             ["sanchoris" (env-of (sanchoris/cfn {:table-spec sanchoris-table-spec :code-zip "c.zip" :stripe? false
