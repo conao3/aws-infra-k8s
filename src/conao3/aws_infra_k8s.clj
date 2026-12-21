@@ -67,7 +67,6 @@
                    "cognito" (c.cognito/deploy param)
                    "s3" (c.s3/deploy param)
                    "vm-import" (c.vm-import/deploy param)
-                   "github-oidc" (c.github-oidc/deploy param)
                    "github-oidc-provider" (c.github-oidc/deploy-provider param)
                    "ecr" (c.ecr/deploy param)
 
@@ -122,7 +121,6 @@
                            (run ["deploy" "s3"] param)
                            (run ["deploy" "vm-import"] param)
                            (run ["deploy" "github-oidc-provider"] param)
-                           (run ["deploy" "github-oidc"] param)
                            (run ["deploy" "ecr"] param)
                            ;; (run ["deploy" "budget"] param)
                            (run ["deploy" "cluster"] param)
