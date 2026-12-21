@@ -23,13 +23,13 @@ The stack imports the shared `<prefix>-cognito` stack's exports, so deploy `cogn
 | Billing | `AWS::Events::EventBus` named after the Stripe partner event source and rule `<prefix>-sanfreceipt-stripe` (`source` prefix `aws.partner/stripe.com`) that invokes the `billing` function asynchronously once per event (`RetryPolicy.MaximumEventAgeInSeconds` 86400, `DeadLetterConfig` to the DLQ; an `AWS::Lambda::Permission` lets `events.amazonaws.com` invoke the function only from this rule). `billing` has reserved concurrency 1 and `EventInvokeConfig` `MaximumRetryAttempts` 2 with `OnFailure` to SQS DLQ `<prefix>-sanfreceipt-billing-dlq` (14 days, no SSE). The DLQ policy enforces TLS and allows `sqs:SendMessage` from `events.amazonaws.com` only for this rule (012-security.md) |
 | Logs | `/aws/lambda/<prefix>-sanfreceipt-api`, `/aws/lambda/<prefix>-sanfreceipt-billing`, `/aws/apigateway/<prefix>-sanfreceipt-http-access`, 30 days |
 
-The browser talks to freee's API directly for deals, partners and receipt metadata; those requests never reach AWS. The backend calls freee only for OAuth and for the receipt file it reads, Vercel AI Gateway for paid readings, Claude Code with the user's own subscription token for subscription readings, and the National Tax Agency Web-API for registration numbers. Lambda reaches them over the internet (no VPC).
+The browser talks to freee's API directly for deals, partners and receipt metadata; those requests never reach AWS. The backend calls freee only for OAuth and for the receipt file it reads, Vercel AI Gateway for paid readings, optionally the OpenAI-compatible Boundless inference endpoint when `openai-api-key` is set, Claude Code with the user's own subscription token for subscription readings, and the National Tax Agency Web-API for registration numbers. Lambda reaches them over the internet (no VPC).
 
 ## Lambda functions
 
 | Function | Trigger | Image command | Timeout / memory | Environment | Table permissions |
 |----------|---------|---------------|------------------|-------------|-------------------|
-| `api` | HTTP API `$default` | `sanfreceipt.api.app.lambda::handleRequest` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `JAVA_TOOL_OPTIONS`, `SANFRECEIPT_ALLOWED_SOURCES`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` |
+| `api` | HTTP API `$default` | `sanfreceipt.api.app.lambda::handleRequest` | 60 s / 2048 MB | `SANFRECEIPT_APP_ORIGIN`, `SANFRECEIPT_TABLE`, `JAVA_TOOL_OPTIONS`, `SANFRECEIPT_ALLOWED_SOURCES`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`, `FREEE_CLIENT_ID`, `FREEE_CLIENT_SECRET_SSM_PARAM`, `FREEE_ACCOUNTS_BASE`, `FREEE_API_BASE`, `NTA_API_BASE`, `NTA_APPLICATION_ID_SSM_PARAM`, `AI_GATEWAY_BASE_URL`, `AI_GATEWAY_API_KEY_SSM_PARAM`, `AI_GATEWAY_MODEL`, `OPENAI_API_BASE_URL`, `OPENAI_API_MODEL`, `OPENAI_REASONING_EFFORT`, `OPENAI_API_KEY_SSM_PARAM`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA`, `STRIPE_PORTAL_CONFIG` | `GetItem`, `PutItem`, `UpdateItem`, `DeleteItem`, `Query`, `ConditionCheckItem` |
 | `billing` | Stripe rule (asynchronous, one event per invocation, reserved concurrency 1) | `sanfreceipt.api.app.billing_lambda::handleRequest` | 30 s / 1024 MB | `SANFRECEIPT_TABLE`, `JAVA_TOOL_OPTIONS`, `STRIPE_API_BASE`, `STRIPE_SECRET_KEY_SSM_PARAM`, `STRIPE_PRICES_PRO`, `STRIPE_PRICES_MAX`, `STRIPE_PRICES_ULTRA` | `GetItem`, `Query`, `PutItem` and `DeleteItem` on the table |
 
 - `SANFRECEIPT_APP_ORIGIN` is `https://<custom domain>` with the certificate and the HTTP API's `execute-api` URL without it.
@@ -38,6 +38,7 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 - The sizes and the timeout of `api` follow sanfreceipt README "Deployment (AWS Lambda)": a reading with a Claude subscription runs Claude Code in the function. The HTTP API answers the browser within 30 s; a reading takes 5 to 10 s.
 - The app writes items in transactions (`TransactWriteItems`); IAM authorizes a transaction through the item actions above.
 - `AI_GATEWAY_MODEL` is the stack parameter `AiGatewayModel` (default `anthropic/claude-opus-5.5`, `SANFRECEIPT_AI_GATEWAY_MODEL` overrides it).
+- `OPENAI_API_BASE_URL` (`https://api.inference.boundless.network/v1`), `OPENAI_API_MODEL` and `OPENAI_REASONING_EFFORT` (`none`) reach `api` only when the SSM parameter `openai-api-key` exists, together with `OPENAI_API_KEY_SSM_PARAM`. `OPENAI_API_MODEL` is the stack parameter `OpenAiApiModel` (default `moonshotai/kimi-k3.1-pro`, `SANFRECEIPT_OPENAI_API_MODEL` overrides it). Without `openai-api-key`, the function has none of them and uses Vercel AI Gateway alone.
 - `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID` and `AUTH_DOMAIN` import the `cognito` stack's exports `<prefix>-UserPool`, `<prefix>-SanfreceiptUserPoolClient` and `<prefix>-UserPoolDomain` (the hosted UI domain, `<env>-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`).
 - The other values come from SSM (next section).
 
@@ -68,9 +69,9 @@ The stack fixes these names; the app (sanfreceipt `apps/api`, its DynamoDB store
 
 ## SSM parameters
 
-All are parameters under `/<prefix>/sanfreceipt/`, created by hand before `deploy sanfreceipt`. `deploy sanfreceipt` reads them with `aws ssm get-parameters` and stops with the list of missing required names. The optional `nta-application-id` enables registry lookup. Without it, the API has neither NTA setting nor permission to read the parameter. Invoice numbers remain unverified. Deploy again after setting the ID.
+All are parameters under `/<prefix>/sanfreceipt/`, created by hand before `deploy sanfreceipt`. `deploy sanfreceipt` reads them with `aws ssm get-parameters` and stops with the list of missing required names. Two parameters are optional. The optional `nta-application-id` enables registry lookup; without it, the API has neither NTA setting nor permission to read the parameter, and invoice numbers remain unverified. Deploy again after setting the ID. The optional `openai-api-key` enables the OpenAI-compatible Boundless configuration; without it, the API has none of its variables nor permission to read the parameter and uses Vercel AI Gateway alone. Deploy again after setting it.
 
-- The four secrets (`freee-client-secret`, `ai-gateway-api-key`, `nta-application-id`, `stripe-secret-key`) are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
+- The five secrets (`freee-client-secret`, `ai-gateway-api-key`, `openai-api-key`, `nta-application-id`, `stripe-secret-key`) are `String`, like every other parameter (no KMS key). A function gets the parameter name in `<variable>_SSM_PARAM` and reads the value once at cold start with `GetParameters`; its role has `ssm:GetParameters` on exactly the secret parameters the function reads and no `kms:` permission. A new value reaches a function at its next cold start.
 - The template references each of the others with a versioned dynamic reference (`{{resolve:ssm:/<prefix>/sanfreceipt/<name>:<version>}}`), so a new value changes the template and reaches the functions on the next `deploy sanfreceipt`.
 
 | Name | Type | Value | Variable | Functions |
@@ -78,7 +79,8 @@ All are parameters under `/<prefix>/sanfreceipt/`, created by hand before `deplo
 | `freee-client-id` | String | Client ID of the freee app | `FREEE_CLIENT_ID` | api |
 | `freee-client-secret` | String (secret) | Client secret of the freee app | `FREEE_CLIENT_SECRET_SSM_PARAM` | api |
 | `ai-gateway-api-key` | String (secret) | Vercel AI Gateway API key for paid readings | `AI_GATEWAY_API_KEY_SSM_PARAM` | api |
-| `nta-application-id` | String (secret) | National Tax Agency Web-API application ID | `NTA_APPLICATION_ID_SSM_PARAM` | api |
+| `openai-api-key` | String (secret), optional | API key for the OpenAI-compatible Boundless inference endpoint | `OPENAI_API_KEY_SSM_PARAM` | api (only when present) |
+| `nta-application-id` | String (secret), optional | National Tax Agency Web-API application ID | `NTA_APPLICATION_ID_SSM_PARAM` | api (only when present) |
 | `stripe-secret-key` | String (secret) | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
 | `stripe-price-pro` | String | Price ID of `Sanfreceipt Pro` (USD 20 a month, lookup key `sanfreceipt_pro`) | `STRIPE_PRICES_PRO` | api, billing |
 | `stripe-price-max` | String | Price ID of `Sanfreceipt Max` (USD 100 a month, lookup key `sanfreceipt_max`) | `STRIPE_PRICES_MAX` | api, billing |
@@ -113,7 +115,7 @@ Steps for a new environment, in order. Steps 1 to 8 assume the `cognito` stack a
    The script builds with `--provenance=false`, which keeps the push a single image manifest as Lambda requires.
 3. Certificate: `deploy sanfreceipt-certificate`. The stack waits for DNS validation: read the record with `aws acm describe-certificate --certificate-arn <arn> --query 'Certificate.DomainValidationOptions[].ResourceRecord'` and add it to the `sancode.dev` zone in Cloudflare as a CNAME, DNS only.
 4. Stripe (test mode on dev, live mode on prd): products `Sanfreceipt Pro`, `Sanfreceipt Max`, `Sanfreceipt Ultra` with monthly USD prices (20, 100, 200) and a customer portal configuration for the three prices, both made by sanfreceipt `scripts/stripe-setup.mjs`, a restricted key (Customers read, Products read, Prices read, PaymentMethods read, Checkout Sessions write, Customer Portal write, Subscriptions read/write), and the event destination in the dashboard (Developers → Workbench → Webhooks → Add destination → Amazon EventBridge; events `customer.subscription.created`, `customer.subscription.updated`, `customer.subscription.deleted`, snapshot payload; name `<prefix>-sanfreceipt-billing`, the AWS account ID and `ap-northeast-1`). The destination's source name is also listed by `aws events list-event-sources`.
-5. SSM: set the nine required parameters above and the optional NTA ID when available.
+5. SSM: set the nine required parameters above, and optionally `openai-api-key` and the NTA ID when available.
 6. Stack, with the image tag of step 2:
 
    ```bash

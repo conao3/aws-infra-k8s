@@ -1,6 +1,8 @@
 (ns conao3.aws-infra-k8s.sanfreceipt-test
   "The sanfreceipt template, its Cognito sign-in contract and its cognito client, generated offline."
   (:require
+   [cheshire.core :as json]
+   [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
    [conao3.aws-infra-k8s.cognito :as cognito]
    [conao3.aws-infra-k8s.sanfreceipt :as sanfreceipt]
@@ -104,6 +106,63 @@
       (is (= enabled? (boolean (re-find #"nta-application-id" (pr-str (statements stack :ApiFunctionRole))))))
       (is (not (re-find #"nta-application-id" (pr-str (statements stack :BillingFunctionRole)))))
       (is (every? env [:FREEE_CLIENT_SECRET_SSM_PARAM :AI_GATEWAY_API_KEY_SSM_PARAM :STRIPE_SECRET_KEY_SSM_PARAM])))))
+
+(deftest boundless-openai-configuration-is-a-unit
+  (doseq [[versions enabled?] [[{} false]
+                               [{"nta-application-id" 1} false]
+                               [{"openai-api-key" 1} true]
+                               [{"nta-application-id" 1 "openai-api-key" 7} true]]]
+    (testing (str "ssm-versions " (pr-str versions))
+      (let [stack (sanfreceipt/cfn {:image-uri image :ssm-versions versions})
+            env (get-in (properties stack :ApiFunction) [:Environment :Variables])
+            billing-env (get-in (properties stack :BillingFunction) [:Environment :Variables])
+            openai-vars [:OPENAI_API_BASE_URL :OPENAI_API_MODEL :OPENAI_REASONING_EFFORT :OPENAI_API_KEY_SSM_PARAM]]
+        (is (= enabled? (every? env openai-vars)))
+        ;; billing never gets any of the OpenAI variables, whether or not api does
+        (is (not-any? billing-env openai-vars))
+        (is (not (contains? env :OPENAI_API_KEY)))
+        (is (= enabled? (boolean (re-find #"openai-api-key" (pr-str (statements stack :ApiFunctionRole))))))
+        (is (not (re-find #"openai-api-key" (pr-str (statements stack :BillingFunctionRole)))))
+        ;; the OpenAI switch is independent of the registry (NTA) switch
+        (is (= (contains? versions "nta-application-id") (contains? env :NTA_API_BASE)))
+        (when enabled?
+          (is (= "https://api.inference.boundless.network/v1" (:OPENAI_API_BASE_URL env)))
+          (is (= {:Ref :OpenAiApiModel} (:OPENAI_API_MODEL env)))
+          (is (= "none" (:OPENAI_REASONING_EFFORT env)))
+          (is (= {"Fn::Sub" "/${Prefix}/sanfreceipt/openai-api-key"} (:OPENAI_API_KEY_SSM_PARAM env))))))))
+
+(deftest the-openai-model-is-a-stack-parameter-like-ai-gateway-model
+  (let [template (template)]
+    (is (= {:Type "String" :Default "moonshotai/kimi-k3.1-pro"}
+           (get-in template [:Parameters :OpenAiApiModel])))
+    (is (= {:Ref :OpenAiApiModel}
+           (get-in (properties template :ApiFunction) [:Environment :Variables :OPENAI_API_MODEL])))))
+
+(deftest deploy-reads-openai-api-key-as-optional
+  (let [ssm-values @#'sanfreceipt/ssm-values
+        required (remove #{"nta-application-id" "openai-api-key"} (mapv first @#'sanfreceipt/ssm-parameters))
+        get-parameters (fn [present]
+                         (fn [& args]
+                           (let [args (if (map? (first args)) (rest args) args)
+                                 names (->> args
+                                            (drop-while #(not= "--names" %))
+                                            (rest)
+                                            (take-while #(not= "--query" %)))]
+                             {:out (json/generate-string
+                                    ;; the CLI's --query Parameters[*]... answers a bare array of the parameters
+                                    (vec (for [name names
+                                               :when (contains? present (last (str/split name #"/")))]
+                                               {:name name :version 1 :value "v"})))})))]
+    (testing "the required parameters alone pass without the optional ones"
+      (with-redefs [util/eshell (get-parameters (set required))]
+        (is (= (set (keys (ssm-values "dev-k8s"))) (set required)))))
+    (testing "a missing required parameter still stops the deploy"
+      (with-redefs [util/eshell (get-parameters (disj (set required) "freee-client-id"))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"create the SSM parameters"
+                              (ssm-values "dev-k8s")))))
+    (testing "openai-api-key is read with its version when present"
+      (with-redefs [util/eshell (get-parameters (conj (set required) "openai-api-key"))]
+        (is (= {:version 1 :value "v"} (get-in (ssm-values "dev-k8s") ["openai-api-key"])))))))
 
 (deftest api-signs-in-with-the-shared-cognito-user-pool
   (let [api (get-in (properties (template) :ApiFunction) [:Environment :Variables])]

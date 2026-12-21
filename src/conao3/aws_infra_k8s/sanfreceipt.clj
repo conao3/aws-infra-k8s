@@ -28,6 +28,9 @@
 (def billing-max-retries 2)
 (def log-retention-days 30)
 (def default-ai-gateway-model "anthropic/claude-opus-5.5")
+(def openai-api-base-url "https://api.inference.boundless.network/v1")
+(def default-openai-api-model "moonshotai/kimi-k3.1-pro")
+(def default-openai-reasoning-effort "none")
 (def freee-accounts-base "https://accounts.secure.freee.co.jp")
 (def freee-api-base "https://api.freee.co.jp")
 (def nta-api-base "https://web-api.invoice-kohyo.nta.go.jp")
@@ -49,6 +52,7 @@
   [["freee-client-id" "FREEE_CLIENT_ID" #{:api}]
    ["freee-client-secret" "FREEE_CLIENT_SECRET" #{:api}]
    ["ai-gateway-api-key" "AI_GATEWAY_API_KEY" #{:api}]
+   ["openai-api-key" "OPENAI_API_KEY" #{:api}]
    ["nta-application-id" "NTA_APPLICATION_ID" #{:api}]
    ["stripe-secret-key" "STRIPE_SECRET_KEY" #{:api :billing}]
    ["stripe-price-pro" "STRIPE_PRICES_PRO" #{:api :billing}]
@@ -57,7 +61,7 @@
    ["stripe-portal-config" "STRIPE_PORTAL_CONFIG" #{:api}]
    ["stripe-event-source" nil #{}]])
 
-(def secret-parameters #{"freee-client-secret" "ai-gateway-api-key" "nta-application-id" "stripe-secret-key"})
+(def secret-parameters #{"freee-client-secret" "ai-gateway-api-key" "openai-api-key" "nta-application-id" "stripe-secret-key"})
 
 (defn- ssm-name [prefix name] (format "/%s/sanfreceipt/%s" prefix name))
 
@@ -76,13 +80,21 @@
             (when-let [v (get versions name)] (str ":" v))
             "}}")))
 
+(def optional-ssm-parameters #{"nta-application-id" "openai-api-key"})
+
 (defn- registry-enabled? [versions]
   (or (nil? versions) (contains? versions "nta-application-id")))
 
+(defn- openai-enabled? [versions]
+  (or (nil? versions) (contains? versions "openai-api-key")))
+
 (defn- function-parameters [versions]
-  (if (registry-enabled? versions)
+  (if (nil? versions)
     ssm-parameters
-    (remove #(= "nta-application-id" (first %)) ssm-parameters)))
+    (remove (fn [[name]]
+              (and (contains? optional-ssm-parameters name)
+                   (not (contains? versions name))))
+            ssm-parameters)))
 
 (defn- ssm-env [versions function]
   (c.util/ssm-env "sanfreceipt" (function-parameters versions) secret-parameters #(ssm-ref versions %) function))
@@ -283,6 +295,10 @@
        :STRIPE_API_BASE stripe-api-base
        :AI_GATEWAY_MODEL {:Ref :AiGatewayModel}}
       (when (registry-enabled? versions) {:NTA_API_BASE nta-api-base})
+      (when (openai-enabled? versions)
+        {:OPENAI_API_BASE_URL openai-api-base-url
+         :OPENAI_API_MODEL {:Ref :OpenAiApiModel}
+         :OPENAI_REASONING_EFFORT default-openai-reasoning-effort})
       (ssm-env versions :api))}}})
 
 (defn resource-billing-function [image-uri versions]
@@ -398,6 +414,7 @@
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
      {:AiGatewayModel {:Type "String" :Default default-ai-gateway-model}
+      :OpenAiApiModel {:Type "String" :Default default-openai-api-model}
       :ApiDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
       ;; Stripe のイベント送信先 (Amazon EventBridge) が作るパートナーイベントソースの名前 (aws.partner/stripe.com/ed_...)
@@ -465,7 +482,8 @@
     (str repository ":" tag)))
 
 (defn- ssm-values
-  "SSM パラメータ `/<prefix>/sanfreceipt/*` を全部読み、名前から {:version :value} への写像を返す。国税庁の照会用 ID 以外は必須。"
+  "SSM パラメータ `/<prefix>/sanfreceipt/*` を全部読み、名前から {:version :value} への写像を返す。
+   国税庁の照会用 ID と OpenAI 互換 API のキー以外は必須。"
   [prefix]
   (let [names (mapv (fn [[name]] (ssm-name prefix name)) ssm-parameters)
         found (->> (partition-all 10 names)
@@ -476,7 +494,7 @@
                                  (json/parse-string true))))
                    (into {} (map (fn [{:keys [name version value]}]
                                    [(last (str/split name #"/")) {:version version :value value}]))))
-        missing (remove #(or (= % (ssm-name prefix "nta-application-id"))
+        missing (remove #(or (contains? optional-ssm-parameters (last (str/split % #"/")))
                             (found (last (str/split % #"/")))) names)]
     (when (seq missing)
       (throw (ex-info (str "create the SSM parameters (String) first: " (str/join " " missing))
@@ -539,6 +557,7 @@
                 (cond-> {:Env (:env param)
                          :Prefix prefix
                          :AiGatewayModel (or (System/getenv "SANFRECEIPT_AI_GATEWAY_MODEL") default-ai-gateway-model)
+                         :OpenAiApiModel (or (System/getenv "SANFRECEIPT_OPENAI_API_MODEL") default-openai-api-model)
                          :StripeEventSourceName (get-in values ["stripe-event-source" :value])}
                   ;; カスタムドメインは、証明書のスタック (`deploy sanfreceipt-certificate`) があれば作る
                   cert
