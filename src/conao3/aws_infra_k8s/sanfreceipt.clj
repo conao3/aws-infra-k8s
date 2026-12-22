@@ -27,7 +27,7 @@
 (def billing-rule-max-event-age-sec 86400)
 (def billing-max-retries 2)
 (def log-retention-days 30)
-(def default-ai-gateway-model "anthropic/claude-opus-5.5")
+(def default-ai-gateway-model "anthropic/claude-opus-5.6")
 (def openai-api-base-url "https://api.inference.boundless.network/v1")
 (def default-openai-api-model "moonshotai/kimi-k3.1-pro")
 (def default-openai-reasoning-effort "none")
