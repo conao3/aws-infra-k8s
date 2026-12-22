@@ -11,7 +11,7 @@ The `sanchoris` module builds the AWS side of [sanchoris](https://github.com/san
 | Work queue | SQS FIFO `<prefix>-sanchoris-work.fifo` (content-based deduplication for the schedules, visibility timeout 720 s = 6 x the worker timeout, `maxReceiveCount` 5) and DLQ `-work-dlq.fifo`; standard queue `-dispatcher-dlq` for stream records the dispatcher gave up on |
 | Timers | EventBridge Scheduler group `<prefix>-sanchoris` and the role that lets schedules send to the work queue. The stack has no recurring schedule. The dispatcher keeps at most one one-time schedule per owner in the group, named by the owner hash, at the owner's next deadline (sanchoris `docs/architecture.md`「Owner timers」); it alone has `scheduler:CreateSchedule`, `UpdateSchedule` and `DeleteSchedule` on the group's schedules, `iam:PassRole` of the scheduler role to `scheduler.amazonaws.com` (grant `schedules`), and `SANCHORIS_SCHEDULE_GROUP` and `SANCHORIS_SCHEDULER_ROLE_ARN` (environment group `scheduler`). One-time schedules delete themselves after they run |
 | HTTP API | API Gateway HTTP API (`$default` stage and the one route `$default`, 50 requests/s, burst 100, JSON access logs). The api checks the Cognito ID tokens, the webhook signatures, the OAuth states and the signatures of the Worker channel's presence reports itself |
-| Compute | Three Lambda functions (`functions`, below), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens and the deletion of an owner's state row deletes the owner's one-time schedule; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
+| Compute | Four Lambda functions (`functions`, below: three Java 21 control-plane functions plus the Node.js 22 streaming LLM proxy Function URL), the event source mapping of the work queue (batch 1) and the one of the stream of `main` (`INSERT`, `MODIFY` and `REMOVE`, so that deletions reach the screens and the deletion of an owner's state row deletes the owner's one-time schedule; batch 100, bisect on error, 10 retries, failures to `dispatcher-dlq`) |
 | Workspaces | VPC `10.1.0.0/16` with three public subnets, one per Availability Zone of ap-northeast-1 (`10.1.0.0/24`, `10.1.1.0/24`, `10.1.2.0/24`; `SANCHORIS_ECS_SUBNETS` lists all three, so `RunTask` places a Workspace in whichever zone has Fargate or Fargate Spot capacity); a security group without ingress, so that Workspaces do not reach each other, and free egress; ECR repository `<prefix>-sanchoris-workspace` (scan on push; `latest-amd64` is protected, untagged images expire after 1 day, and at most 2 additional images are kept so total retention is capped at 3 versions); ECS cluster `<prefix>-sanchoris` (Fargate and Fargate Spot, Container Insights off); one x86_64 task definition `<prefix>-sanchoris-workspace-x86_64` (1 vCPU / 4 GiB / 30 GiB) with one essential container `workspace` running the image of sanchoris `infra/clojure/Dockerfile` as user `0`, so that the supervisor prepares file ownership and starts the agent as UID 10001 without capabilities; no task role, no log driver, no volumes, no environment and no secrets (sanchoris `cloud/transport` refuses any other task definition) |
 | Logs | One log group per Lambda and the access log group of the HTTP API, with 30 days retention. Workspaces write no CloudWatch logs (their task definition has no log driver) |
 
@@ -19,7 +19,7 @@ The `worker` function has the Fargate target in its environment (group `ecs`): `
 
 ## Lambda functions
 
-All three functions run on `java21` with the handler `sanchoris.lambda.Handler::handleRequest`. SAM publishes each function with `AutoPublishAlias: live` and SnapStart (`PublishedVersions`). The HTTP integration, its invoke permission, and both event source mappings reference the respective `live` aliases. The API serves the web UI from the classpath under `resources/public/` in `control.zip`.
+The three control-plane functions (`api`, `worker`, `dispatcher`) run on `java21` with the handler `sanchoris.lambda.Handler::handleRequest`. SAM publishes each with `AutoPublishAlias: live` and SnapStart (`PublishedVersions`). The HTTP integration, its invoke permission, and both event source mappings reference the respective `live` aliases. The API serves the web UI from the classpath under `resources/public/` in `control.zip`. The fourth function (`llm`) runs on `nodejs22.x` (`index.handler`, no SnapStart) behind a Lambda Function URL (`AuthType: NONE`, `InvokeMode: RESPONSE_STREAM`) to stream requests for the built-in Boundless model.
 
 The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.clj`): each entry has a name, the artifact (`code`), timeout, memory, the environment groups (`env-vars`), the SSM values it needs (`secrets`), and the permission groups (`grant-statements`).
 
@@ -28,13 +28,15 @@ The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.cl
 | `api` | sanchoris `target/lambda/control.zip` (with the screens) | The HTTP API | 29 s / 1769 MB | 50 |
 | `worker` | the same | The work queue (`MaximumConcurrency` = `WorkerMaxConcurrency`, default 5) | 120 s / 1024 MB | `WorkerMaxConcurrency` |
 | `dispatcher` | the same | The stream of `main` | 60 s / 1024 MB | 10 |
+| `llm` | sanchoris `target/lambda/llm.zip` | Function URL (`RESPONSE_STREAM`) | 900 s / 256 MB | 20 |
 
 [Lambda allocates CPU in proportion to memory](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html). The API gets one vCPU equivalent for JVM startup and interactive requests. The worker and dispatcher get about 0.58 vCPU each to limit the cost of waiting for ECS, the channel and other services.
 
-Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (65 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
+Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (85 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
 - `api`: the HTTP API stage throttle (50 requests per second) at one second a request is 50; the p99 duration of the api in prd is about 0.2 s (two weeks of December 2026), so the margin covers slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx.
 - `worker`: equal to the `MaximumConcurrency` of the work queue's event source mapping, as [the Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html) asks (a lower reserve throttles messages). It also bounds the `ecs:RunTask` calls and the DynamoDB writes the worker makes at once.
 - `dispatcher`: one invocation per open shard of the stream of `main` (4 in dev and in prd in December 2026); 10 covers the shards that splits add. A throttled shard stops until it gets a slot, so keep this above the open shard count (`aws dynamodbstreams describe-stream`).
+- `llm`: caps simultaneous streaming requests to the built-in Boundless model at 20 so unbounded traffic cannot exhaust the account's Lambda concurrency.
 
 The control plane keeps its store in the `store` bucket (`SANCHORIS_STORE_BUCKET`) under `clj-store/v1/<namespace>/`. Each function deletes an object when the change it makes or reads stops an item from naming it: the dispatcher deletes the object of a state item that a stream record shows replaced, a writer deletes the uploads of a transaction that did not commit, and the function that removes a file from an account deletes its attachment object (sanchoris `docs/architecture.md`「Objects that no item names」). `api` and `dispatcher` therefore have `s3:DeleteObject` on `store` `clj-store/*` and `records` `attachments/*` (grant `delete-store-objects`), and `worker` on both buckets (grant `delete-objects`). Versioning is off, so a deleted object cannot be restored. Before it deletes store objects, a function logs each key as an `object_delete` JSON line in its log group `/aws/lambda/<prefix>-sanchoris-<function>`, kept 30 days. To list what the dispatcher deleted: `aws logs filter-log-events --log-group-name /aws/lambda/<prefix>-sanchoris-dispatcher --filter-pattern '{ $.event = "object_delete" }'`.
 
@@ -59,7 +61,7 @@ Tables with `appendOnly` get `PutItem`, `GetItem`, `Query` and `ConditionCheckIt
    | `llm-key` | `SANCHORIS_LLM_KEY` (api, worker and llm; 32 random bytes in unpadded base64url, signs short-lived Bearer tokens for the built-in Boundless LLM proxy) | `SANCHORIS_LLM_KEY_SSM_PARAM` |
    | `boundless-api-key` | `BOUNDLESS_API_KEY` (llm only; Boundless API key swapped in server-side by the streaming Lambda Function URL) | `BOUNDLESS_API_KEY_SSM_PARAM` |
 
-3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the one package of the three functions built there by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace).
+3. sanchoris checked out at `~/ghq/github.com/sancode-org/sanchoris` (or `SANCHORIS_DIR`), with the control-plane package built by `nix develop --command make build-web` and `nix develop --command infra/lambda/package target/lambda app1` (`app1` is the store namespace), and the LLM proxy package built by `infra/llm/package target/lambda`.
 4. The ECS service-linked role `AWSServiceRoleForECS` exists in the account (`aws iam create-service-linked-role --aws-service-name ecs.amazonaws.com`).
 
 ## Stripe
@@ -99,7 +101,7 @@ nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanchoris
 SANCHORIS_EXECUTE=<change set> nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanchoris
 ```
 
-Set `SANCHORIS_LAMBDA_ZIP` to the absolute path of another package to deploy it instead.
+Set `SANCHORIS_LAMBDA_ZIP` or `SANCHORIS_LLM_ZIP` to the absolute path of another package to deploy it instead.
 
 The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint` when the template differs from the last one that passed, uploads the artifacts and the packaged template to the SAM source bucket (stack `aws-sam-cli-managed-default`; `--template-url` takes up to 1 MB, where `--template-body` stops at 51,200 bytes), creates a change set of `<prefix>-sanchoris` and prints its changes with their replacements. The second one executes the change set it named, after the changes were read. `clojure -M -m conao3.aws-infra-k8s template sanchoris` only writes the template (with the Sign in with Apple key, without SSM versions), without calling AWS.
 
@@ -131,11 +133,11 @@ The stack has no CloudWatch alarms and no SNS topic: as for every san* product, 
 | What | Where | Look for |
 |------|-------|----------|
 | DLQs | `ApproximateNumberOfMessagesVisible` of `<prefix>-sanchoris-work-dlq.fifo` and `<prefix>-sanchoris-dispatcher-dlq` (`aws sqs get-queue-attributes`) | any message: recover it as below |
-| Functions | `Errors` and `Throttles` (sum, last 24 hours) of `api`, `worker` and `dispatcher` in `AWS/Lambda` | any error or throttle; then the function's log |
+| Functions | `Errors` and `Throttles` (sum, last 24 hours) of `api`, `worker`, `dispatcher` and `llm` in `AWS/Lambda` | any error or throttle; then the function's log |
 | Stream | `IteratorAge` (maximum, last 24 hours) of the dispatcher | more than a few minutes: the stream is behind, and records the dispatcher has not taken are lost 24 hours after they were written |
 | HTTP API | `5xx` of the HTTP API in `AWS/ApiGateway` | any 5xx; then the api's log |
 | Live channel | Errors and exceptions of the Worker `<env>-sanchoris-channel` in the Cloudflare dashboard (Workers observability) | any error; then the Worker's logs and the api's log of `POST /channel/presence` |
-| Logs | `/aws/lambda/<prefix>-sanchoris-{api,worker,dispatcher}` | `ERROR` lines and `"level":"error"` |
+| Logs | `/aws/lambda/<prefix>-sanchoris-{api,worker,dispatcher,llm}` | `ERROR` lines and `"level":"error"` |
 
 A message in `dispatcher-dlq` has to be handled **within 24 hours** of its `approximateArrivalOfFirstRecord` (see below). A check once a day can find it after most of those 24 hours have passed, or after they are over: look at `dispatcher-dlq` first, and when the records are already gone, follow the last paragraph of [dispatcher-dlq](#dispatcher-dlq).
 
@@ -179,7 +181,7 @@ After the 24 hours the records are gone. The items of `main` still hold their cu
 
 ## Stopping dev
 
-To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris` (all one-time schedules of owners and Host connections), put the reserved concurrency of the three functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the functions that still get requests count `Throttles`. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings, delete the one-time schedules left disabled, and run sanchoris `scripts/sweep-owners dev-k8s-sanchoris-main <namespace> <work queue URL>`, which sends one `owner.sweep` per user: it acts on the deadlines that passed while dev was stopped, and the dispatcher creates each owner's schedule again from its commit. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency and the event source mappings after it.
+To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris` (all one-time schedules of owners and Host connections), put the reserved concurrency of the four functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the functions that still get requests count `Throttles`. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10, `llm` 20) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings, delete the one-time schedules left disabled, and run sanchoris `scripts/sweep-owners dev-k8s-sanchoris-main <namespace> <work queue URL>`, which sends one `owner.sweep` per user: it acts on the deadlines that passed while dev was stopped, and the dispatcher creates each owner's schedule again from its commit. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency and the event source mappings after it.
 
 ## Environments
 
