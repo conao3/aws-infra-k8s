@@ -158,7 +158,7 @@
            (reserved :WorkerFunction)
            (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
 
-(deftest all-functions-reach-the-worker-channel
+(deftest api-and-dispatcher-reach-the-worker-channel
   (let [t (template)
         env (fn [function] (get-in t [:Resources function :Properties :Environment :Variables]))
         worker-url (fn [scheme path] {"Fn::If" ["HasChannelDomain" {"Fn::Sub" (str scheme "://${ChannelDomainName}" path)} ""]})]
@@ -169,11 +169,41 @@
       (is (= #{:SANCHORIS_CHANNEL_CONNECT_URL :SANCHORIS_CHANNEL_NOTIFY_URL :SANCHORIS_CHANNEL_ENV}
              (set (filter #(str/starts-with? (name %) "SANCHORIS_CHANNEL_") (keys (dissoc (env function) :SANCHORIS_CHANNEL_KEY_SSM_PARAM)))))
           function))
-    (doseq [function [:ApiFunction :DispatcherFunction :WorkerFunction]]
+    (doseq [function [:ApiFunction :DispatcherFunction]]
       (is (= "/${Prefix}/sanchoris/channel-key"
              (get-in (env function) [:SANCHORIS_CHANNEL_KEY_SSM_PARAM "Fn::Sub"]))
-          "the key is read at cold start, never put in the template")
-      (is (nil? (:SANCHORIS_CHANNEL_KEY (env function)))))))
+          "the key is read at cold start, never put in the template"))
+    (is (nil? (:SANCHORIS_CHANNEL_KEY_SSM_PARAM (env :WorkerFunction))))
+    (is (nil? (:SANCHORIS_CHANNEL_KEY (env :ApiFunction))))))
+
+(deftest llm-proxy-function-streams-with-isolated-secrets
+  (let [t (template)
+        resources (:Resources t)
+        llm (get-in resources [:LlmFunction :Properties])
+        env (fn [function] (get-in resources [function :Properties :Environment :Variables]))]
+    (is (= "nodejs22.x" (:Runtime llm)))
+    (is (= "index.handler" (:Handler llm)))
+    (is (= 900 (:Timeout llm)))
+    (is (= 256 (:MemorySize llm)))
+    (is (= 20 (:ReservedConcurrentExecutions llm)))
+    (is (= {:AuthType "NONE" :InvokeMode "RESPONSE_STREAM"} (:FunctionUrlConfig llm)))
+    (is (not (contains? llm :SnapStart)))
+    (is (= "/${Prefix}/sanchoris/llm-key"
+           (get-in (env :LlmFunction) [:SANCHORIS_LLM_KEY_SSM_PARAM "Fn::Sub"])))
+    (is (= "/${Prefix}/sanchoris/boundless-api-key"
+           (get-in (env :LlmFunction) [:BOUNDLESS_API_KEY_SSM_PARAM "Fn::Sub"])))
+    (is (= #{"logs:CreateLogStream" "logs:PutLogEvents" "ssm:GetParameters"}
+           (set (map first (role-actions t :LlmFunctionRole)))))
+    (doseq [function [:ApiFunction :WorkerFunction]]
+      (is (= {"Fn::GetAtt" [:LlmFunctionUrl :FunctionUrl]} (:SANCHORIS_LLM_URL (env function))))
+      (is (= {:Ref :Env} (:SANCHORIS_LLM_ENV (env function))))
+      (is (= "/${Prefix}/sanchoris/llm-key"
+             (get-in (env function) [:SANCHORIS_LLM_KEY_SSM_PARAM "Fn::Sub"])))
+      (is (nil? (:BOUNDLESS_API_KEY_SSM_PARAM (env function)))))
+    (is (nil? (:SANCHORIS_LLM_KEY_SSM_PARAM (env :DispatcherFunction))))
+    (is (nil? (:BOUNDLESS_API_KEY_SSM_PARAM (env :DispatcherFunction))))
+    (is (= {"Fn::GetAtt" [:LlmFunctionUrl :FunctionUrl]}
+           (get-in t [:Outputs :SanchorisLlmUrl :Value])))))
 
 (deftest the-stack-has-no-websocket-channel
   (let [t (template)

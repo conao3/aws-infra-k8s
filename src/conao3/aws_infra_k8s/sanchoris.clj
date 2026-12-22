@@ -53,25 +53,32 @@
 ;; dispatcher は main の stream の開いたシャード (dev、prd とも 4) が分割で増える分を見込んだ 10
 
 (def common-env [:store :work-queue :channel :public-url :github-api])
-(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"
-                     "SANCHORIS_CHANNEL_KEY"])
+(def common-secrets ["GITHUB_APP_ID" "GITHUB_APP_PRIVATE_KEY" "SANCHORIS_CREDENTIAL_KEY"])
 
 (def functions
   [{:id "Api" :name "api" :timeout http-timeout-sec :memory 1769
-    :env (into common-env [:cognito :allowed-sources])
-    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"])
+    :env (into common-env [:cognito :allowed-sources :llm])
+    :secrets (into common-secrets ["GITHUB_APP_CLIENT_ID" "GITHUB_APP_CLIENT_SECRET" "GITHUB_WEBHOOK_SECRET"
+                                   "SANCHORIS_CHANNEL_KEY" "SANCHORIS_LLM_KEY"])
     :grants [:tables :store :records :delete-store-objects]
     :reserved 50}
    {:id "Worker" :name "worker" :timeout worker-timeout-sec :memory 1024
-    :env (into common-env [:ecs])
-    :secrets common-secrets
+    :env (into common-env [:ecs :llm])
+    :secrets (conj common-secrets "SANCHORIS_LLM_KEY")
     :grants [:tables :store :records :delete-objects :work-consume :work-send :ecs]
     :reserved {:Ref :WorkerMaxConcurrency}}
    {:id "Dispatcher" :name "dispatcher" :timeout dispatcher-timeout-sec :memory 1024
     :env (into common-env [:scheduler])
-    :secrets common-secrets
+    :secrets (conj common-secrets "SANCHORIS_CHANNEL_KEY")
     :grants [:tables :store :records :delete-store-objects :stream :work-send :schedules]
-    :reserved 10}])
+    :reserved 10}
+   {:id "Llm" :name "llm" :timeout 900 :memory 256
+    :runtime "nodejs22.x" :handler "index.handler"
+    :env [:llm-env]
+    :secrets ["SANCHORIS_LLM_KEY" "BOUNDLESS_API_KEY"]
+    :grants []
+    :reserved 20
+    :function-url {:AuthType "NONE" :InvokeMode "RESPONSE_STREAM"}}])
 
 (def api-function "Api")
 (def work-function "Worker")
@@ -88,9 +95,13 @@
    ["GITHUB_APP_CLIENT_SECRET" "github-app-client-secret"]
    ["GITHUB_WEBHOOK_SECRET" "github-webhook-secret"]
    ["SANCHORIS_CREDENTIAL_KEY" "credential-key"]
-   ;; Cloudflare Worker sanchoris-channel と共有する HMAC 鍵 (32 バイトの base64url)。api はチケットと Host 用 LLM トークンに署名して
-   ;; Worker からの presence 報告を検証し、worker は Cloud Workspace 用 LLM トークンに署名し、dispatcher は通知に署名する。同じ値を Worker の secret CHANNEL_KEY に置く
-   ["SANCHORIS_CHANNEL_KEY" "channel-key"]])
+   ;; Cloudflare Worker sanchoris-channel と共有する HMAC 鍵 (32 バイトの base64url)。api はチケットに署名して
+   ;; Worker からの presence 報告を検証し、dispatcher は通知に署名する。同じ値を Worker の secret CHANNEL_KEY に置く
+   ["SANCHORIS_CHANNEL_KEY" "channel-key"]
+   ;; 組み込み Boundless LLM プロキシ (LlmFunction) と api / worker が共有する HMAC 鍵 (32 バイトの base64url)
+   ["SANCHORIS_LLM_KEY" "llm-key"]
+   ;; Boundless API キー。LlmFunction だけが SSM から読み、他関数や Workspace には渡さない
+   ["BOUNDLESS_API_KEY" "boundless-api-key"]])
 
 (def stripe-secrets
   [["SANCHORIS_STRIPE_SECRET_KEY" "stripe-secret-key"]
@@ -113,6 +124,8 @@
     "GITHUB_WEBHOOK_SECRET"
     "SANCHORIS_CREDENTIAL_KEY"
     "SANCHORIS_CHANNEL_KEY"
+    "SANCHORIS_LLM_KEY"
+    "BOUNDLESS_API_KEY"
     "SANCHORIS_STRIPE_SECRET_KEY"
     "SANCHORIS_STRIPE_WEBHOOK_SECRET"
     "APPLE_PRIVATE_KEY"})
@@ -507,6 +520,10 @@
     :channel {:SANCHORIS_CHANNEL_CONNECT_URL (channel-url "wss" "/v1/connect")
               :SANCHORIS_CHANNEL_NOTIFY_URL (channel-url "https" "/v1/notify")
               :SANCHORIS_CHANNEL_ENV {:Ref :Env}}
+    ;; 組み込み Boundless LLM プロキシ (LlmFunction の Function URL) と環境名
+    :llm {:SANCHORIS_LLM_URL (get-att :LlmFunctionUrl :FunctionUrl)
+          :SANCHORIS_LLM_ENV {:Ref :Env}}
+    :llm-env {:SANCHORIS_LLM_ENV {:Ref :Env}}
     :work-queue {:SANCHORIS_WORK_QUEUE_URL {:Ref :WorkQueue}
                  :SANCHORIS_WORK_QUEUE_ARN (get-att :WorkQueue :Arn)}
     ;; owner ごとの 1 回限りのスケジュールの置き場所と、それが作業キューへ送るときのロール (dispatcher だけ)
@@ -606,24 +623,28 @@
    :Architectures ["x86_64"]
    :Handler "sanchoris.lambda.Handler::handleRequest"})
 
-(defn resource-function [f table-spec code-zip]
-  {:Type "AWS::Serverless::Function"
-   :DependsOn [(name (function-log-group-id f))]
-   :Properties
-   {:FunctionName (prefix-name (:name f))
-    :CodeUri code-zip
-    :AutoPublishAlias "live"
-    :SnapStart {:ApplyOn "PublishedVersions"}
-    :Timeout (:timeout f)
-    :MemorySize (:memory f)
-    :ReservedConcurrentExecutions (:reserved f)
-    :Role (get-att (function-role-id f) :Arn)
-    :Environment {:Variables (into (apply merge (:ssm-env f) (map #(env-vars % table-spec) (:env f)))
-                                   (for [env-name (:secrets f)]
-                                     (if (ssm-cold-start-secrets env-name)
-                                       [(keyword (str env-name "_SSM_PARAM"))
-                                        (c.util/ssm-param-path "sanchoris" (env->ssm-name env-name))]
-                                       [(keyword env-name) {:Ref (secret-parameter-id env-name)}])))}}})
+(defn resource-function [f table-spec code-zip llm-zip]
+  (let [java? (nil? (:runtime f))]
+    {:Type "AWS::Serverless::Function"
+     :DependsOn [(name (function-log-group-id f))]
+     :Properties
+     (cond-> {:FunctionName (prefix-name (:name f))
+              :CodeUri (if java? code-zip llm-zip)
+              :Timeout (:timeout f)
+              :MemorySize (:memory f)
+              :ReservedConcurrentExecutions (:reserved f)
+              :Role (get-att (function-role-id f) :Arn)
+              :Environment {:Variables (into (apply merge (:ssm-env f) (map #(env-vars % table-spec) (:env f)))
+                                             (for [env-name (:secrets f)]
+                                               (if (ssm-cold-start-secrets env-name)
+                                                 [(keyword (str env-name "_SSM_PARAM"))
+                                                  (c.util/ssm-param-path "sanchoris" (env->ssm-name env-name))]
+                                                 [(keyword env-name) {:Ref (secret-parameter-id env-name)}])))}}
+       java? (assoc :AutoPublishAlias "live"
+                    :SnapStart {:ApplyOn "PublishedVersions"})
+       (:runtime f) (assoc :Runtime (:runtime f))
+       (:handler f) (assoc :Handler (:handler f))
+       (:function-url f) (assoc :FunctionUrlConfig (:function-url f)))}))
 
 ;; --- Lambda のトリガー (作業キュー、DynamoDB Streams) ---
 
@@ -730,7 +751,7 @@
 
 ;; --- テンプレート ---
 
-(defn- function-resources [table-spec code-zip stripe? apple? ssm-versions]
+(defn- function-resources [table-spec code-zip llm-zip stripe? apple? ssm-versions]
   (into {}
         (mapcat (fn [f]
                   (let [f (cond-> f
@@ -743,13 +764,14 @@
                                                            [(keyword env-name) (ssm-ref ssm-versions ssm-name)])))))]
                     [[(function-log-group-id f) (resource-log-group (sub (str "/aws/lambda/${Prefix}-sanchoris-" (:name f))))]
                      [(function-role-id f) (resource-function-role f table-spec)]
-                     [(function-id f) (resource-function f table-spec code-zip)]]))
+                     [(function-id f) (resource-function f table-spec code-zip llm-zip)]]))
                 functions)))
 
 (defn cfn
   "stripe? で Stripe の秘密と ID を api に渡し、apple? で api に Sign in with Apple の鍵を渡す。
    ssm-versions は SSM パラメータの名前からバージョンへの写像 (nil ならバージョンを付けない)。"
-  [{:keys [table-spec code-zip stripe? apple? ssm-versions]}]
+  [{:keys [table-spec code-zip llm-zip stripe? apple? ssm-versions]
+    :or {llm-zip "dist/lambda/llm.zip"}}]
   (a.cfn/template
    {:Globals {:Function function-globals}
     :Parameters
@@ -810,7 +832,7 @@
      (into {} (for [{:keys [id] :as architecture} workspace-architectures]
                 [(keyword (str "WorkspaceTaskDefinition" id)) (resource-workspace-task-definition architecture)]))
 
-     (function-resources table-spec code-zip stripe? apple? ssm-versions)
+     (function-resources table-spec code-zip llm-zip stripe? apple? ssm-versions)
      {:WorkEventSource (resource-work-event-source)}
      (into {} (for [table (stream-tables table-spec)]
                 [(keyword (str (:logicalId table) "StreamEventSource")) (resource-stream-event-source table)]))
@@ -832,6 +854,7 @@
        (into {} (for [table (:tables table-spec)]
                   [(keyword (str "Sanchoris" (:logicalId table))) {:Ref (table-id table)}]))
        {:SanchorisPublicUrl (public-url)
+        :SanchorisLlmUrl (get-att :LlmFunctionUrl :FunctionUrl)
         :SanchorisStoreBucket {:Ref :StoreBucket}
         :SanchorisRecordsBucket {:Ref :RecordsBucket}
         :SanchorisWorkQueueUrl {:Ref :WorkQueue}
@@ -898,11 +921,14 @@
                                (fs/expand-home "~/ghq/github.com/sancode-org/sanchoris")))
         tables-file (fs/path dir "infra" "tables.json")
         code-zip (or (System/getenv "SANCHORIS_LAMBDA_ZIP")
-                     (str (fs/path dir "target" "lambda" "control.zip")))]
+                     (str (fs/path dir "target" "lambda" "control.zip")))
+        llm-zip (or (System/getenv "SANCHORIS_LLM_ZIP")
+                    (str (fs/path dir "target" "lambda" "llm.zip")))]
     (when-not (fs/exists? tables-file)
       (throw (ex-info (format "table definitions not found: %s" tables-file) {:file (str tables-file)})))
     {:table-spec (read-tables tables-file)
-     :code-zip (str (fs/absolutize code-zip))}))
+     :code-zip (str (fs/absolutize code-zip))
+     :llm-zip (str (fs/absolutize llm-zip))}))
 
 (defmacro ^:private timed [step & body]
   `(let [t0# (System/nanoTime)
@@ -1011,6 +1037,8 @@
             change-set (str "sanchoris-" (System/currentTimeMillis))]
         (when-not (fs/exists? (:code-zip input))
           (throw (ex-info (format "build the Lambda package in sanchoris first (%s)" (:code-zip input)) {:file (:code-zip input)})))
+        (when-not (fs/exists? (:llm-zip input))
+          (throw (ex-info (format "build the LLM Lambda package in sanchoris first (%s)" (:llm-zip input)) {:file (:llm-zip input)})))
         (timed "sam validate --lint" (lint file))
         (timed "stack status" (c.util/ensure-stack-deployable stack-name))
         (timed "sam package"
