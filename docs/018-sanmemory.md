@@ -8,7 +8,7 @@ The `sanmemory` module defines the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Web Console / MCP Client / Sanchoris"] --> CF["Cloudflare DNS + Access (dev-sanmemory / sanmemory.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 ($default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (x86_64 JVM Clojure provided.al2023, 1024 MB, 29s)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanmemory-api (x86_64 JVM Clojure provided.al2023, 2048 MB, 29s)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanmemoryUserPoolClient)"]
   ApiFn --> MainTbl["DynamoDB: <prefix>-sanmemory-main (PAY_PER_REQUEST, PITR, DeletionProtection, Stream)"]
   ApiFn --> AuditTbl["DynamoDB: <prefix>-sanmemory-audit (append-only, IAM Deny Update/Delete, TTL off)"]

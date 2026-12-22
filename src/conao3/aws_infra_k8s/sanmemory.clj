@@ -25,7 +25,7 @@
    [java.util.zip ZipFile]))
 
 (def api-timeout-sec 29)
-(def api-memory-mb 1024)
+(def api-memory-mb 2048)
 (def http-integration-timeout-ms 30000)
 (def billing-timeout-sec 60)
 (def billing-memory-mb 1024)
