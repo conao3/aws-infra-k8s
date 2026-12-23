@@ -306,6 +306,20 @@
           (is (not-any? #(re-matches #"(?i)dynamodb:(Scan|.*[*].*)" %)
                         (mapcat actions (filter #(= "Allow" (:Effect %)) (function-statements template f))))))))))
 
+(deftest no-scheduled-lambda-invocations
+  (doseq [[module template] (templates)]
+    (testing module
+      (is (empty? (resources-of-type template #{"AWS::Scheduler::Schedule"}))
+          "AWS::Scheduler::Schedule resources")
+      (is (empty? (filter #(contains? (:Properties %) :ScheduleExpression)
+                          (resources-of-type template #{"AWS::Events::Rule"})))
+          "AWS::Events::Rule resources with ScheduleExpression")
+      (is (empty? (for [[id f] (lambda-functions template)
+                        [event-id event] (get-in f [:Properties :Events])
+                        :when (#{"Schedule" "ScheduleV2"} (:Type event))]
+                    [id event-id (:Type event)]))
+          "Lambda event sources of type Schedule or ScheduleV2"))))
+
 (deftest no-secrets-manager-dynamic-references
   (doseq [[module template] (templates)]
     (is (not (str/includes? (json/generate-string template) "resolve:secretsmanager:")) module)))

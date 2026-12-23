@@ -1,6 +1,7 @@
 (ns conao3.aws-infra-k8s
   (:require
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.deploy-guard :as c.deploy-guard]
    [conao3.aws-infra-k8s.network :as c.network]
    [conao3.aws-infra-k8s.routing :as c.routing]
    [conao3.aws-infra-k8s.security-group :as c.security-group]
@@ -94,25 +95,25 @@
                    "sanpitch-certificate" (c.certificate/deploy-sanpitch param)
 
                    ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanrecap" (c.sanrecap/deploy param)
+                   "sanrecap" (c.deploy-guard/deploy-with-guard "sanrecap" param #(c.sanrecap/deploy param))
                    ;; k8s に載せない (API Gateway + Lambda + DynamoDB + S3 + SQS + EventBridge Scheduler + ECS Fargate)。`all` には含めない
-                   "sanchoris" (c.sanchoris/deploy param)
+                   "sanchoris" (c.deploy-guard/deploy-with-guard "sanchoris" param #(c.sanchoris/deploy param))
                    ;; k8s に載せない (API Gateway の HTTP API + コンテナイメージの Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
                    "sanfreceipt-repository" (c.sanfreceipt/deploy-repository param)
-                   "sanfreceipt" (c.sanfreceipt/deploy param)
+                   "sanfreceipt" (c.deploy-guard/deploy-with-guard "sanfreceipt" param #(c.sanfreceipt/deploy param))
                    ;; k8s に載せない (API Gateway の HTTP API + Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanimmerse" (c.sanimmerse/deploy param)
+                   "sanimmerse" (c.deploy-guard/deploy-with-guard "sanimmerse" param #(c.sanimmerse/deploy param))
                    "sanimmerse-agent-upload" (c.sanimmerse/deploy-agent-upload param)
                    "sanlang-repository" (c.sanlang/deploy-repository param)
-                   "sanlang" (c.sanlang/deploy param)
+                   "sanlang" (c.deploy-guard/deploy-with-guard "sanlang" param #(c.sanlang/deploy param))
                    ;; k8s に載せない (API Gateway HTTP API + Rust Lambda + DynamoDB main/audit + S3 + Stripe EventBridge)
-                   "sanmemory" (c.sanmemory/deploy param)
+                   "sanmemory" (c.deploy-guard/deploy-with-guard "sanmemory" param #(c.sanmemory/deploy param))
                    ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
-                   "sanlab" (c.sanlab/deploy param)
+                   "sanlab" (c.deploy-guard/deploy-with-guard "sanlab" param #(c.sanlab/deploy param))
                    ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
-                   "sanpdf" (c.sanpdf/deploy param)
+                   "sanpdf" (c.deploy-guard/deploy-with-guard "sanpdf" param #(c.sanpdf/deploy param))
                    ;; k8s に載せない (API Gateway HTTP API + JVM Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanpitch" (c.sanpitch/deploy param)
+                   "sanpitch" (c.deploy-guard/deploy-with-guard "sanpitch" param #(c.sanpitch/deploy param))
                    "all" (do
                            (run ["deploy" "network"] param)
                            (run ["deploy" "routing"] param)
