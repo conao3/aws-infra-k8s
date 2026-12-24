@@ -20,7 +20,7 @@
    [conao3.aws-infra-k8s.sanpitch :as sanpitch]
    [conao3.aws-infra-k8s.sanplan-resources :as sanplan-resources]
    [conao3.aws-infra-k8s.sanrecap :as sanrecap]
-   [conao3.aws-infra-k8s.stackfarm :as stackfarm]
+   [conao3.aws-infra-k8s.sanstackfarm :as sanstackfarm]
    [conao3.aws-infra-k8s.util :as util]))
 
 ;; Minimal stand-in for sanchoris's infra/tables.json (a main table with a stream and an append-only audit table),
@@ -62,7 +62,7 @@
                                                :stripe? stripe? :apple? stripe? :license? stripe? :ssm-versions nil})]
                   ["sanpdf" (sanpdf/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanpitch" (sanpitch/cfn {:code-uri "dist/api.zip" :stripe? stripe? :ssm-versions nil})]
-                  ["stackfarm" (stackfarm/cfn {:code-uri "dist/api.zip" :apple? stripe? :appstore? stripe? :ssm-versions nil})]
+                  ["sanstackfarm" (sanstackfarm/cfn {:code-uri "dist/api.zip" :apple? stripe? :appstore? stripe? :ssm-versions nil})]
                   ["sanlab" (sanlab/cfn {:code-uri "dist/lambda" :stripe? stripe? :ssm-versions nil})]
                   ["sanrecap" (sanrecap/cfn {:code-uri "dist/lambda" :stripe? stripe? :cloudflare-only? false})]
                   ["sanimmerse" (sanimmerse/cfn {:code-uri "dist/lambda" :stripe? stripe? :apple? stripe? :ssm-versions nil})]
@@ -93,13 +93,13 @@
     "SANCHORIS_STRIPE_SECRET_KEY" "SANCHORIS_STRIPE_WEBHOOK_SECRET" "OPENAI_API_KEY" "APPSTORE_PRIVATE_KEY"})
 
 (deftest covers-every-san-stack
-  (is (= #{"cognito" "sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"}
+  (is (= #{"cognito" "sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"}
          (set (map (comp #(str/replace % #"-without-ssm$" "") first) (templates))))))
 
 (deftest sqs-server-side-encryption-is-off
   (let [templates (into {} (templates))]
     (testing "every product stack with Stripe (and sanfreceipt) has queues, so the check is not vacuous"
-      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (pos? (count (queues (templates module)))) module)))
     (doseq [[module template] templates
             [id queue] (queues template)]
@@ -124,7 +124,7 @@
 (deftest no-kms-actions
   (let [templates (into {} (templates))]
     (testing "the check sees the role statements of every stack with Lambda functions"
-      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (seq (policy-statements (templates module))) module)))
     (doseq [[module template] templates]
       (is (empty? (filter #(str/starts-with? (str/lower-case %) "kms:") (mapcat actions (policy-statements template))))
@@ -136,7 +136,7 @@
 (deftest secrets-read-at-cold-start-have-ssm-get-parameters
   (let [templates (into {} (templates))]
     (testing "Stripe variants have `_SSM_PARAM` variables, so the check is not vacuous"
-      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names (templates module))) module)))
     (doseq [[module template] templates
             :when (some #(str/ends-with? % "_SSM_PARAM") (environment-variable-names template))]
@@ -177,7 +177,7 @@
          (parameter-of resource))))
 
 (deftest each-function-reads-exactly-the-parameters-it-is-given
-  (doseq [module ["sanmemory" "sanimmerse" "sanchoris" "sanpitch" "stackfarm"]
+  (doseq [module ["sanmemory" "sanimmerse" "sanchoris" "sanpitch" "sanstackfarm"]
           :let [template ((into {} (templates)) module)]
           [id function] (lambda-functions template)]
     (testing (str module " " (name id))
@@ -188,7 +188,7 @@
 
 (deftest the-api-gets-the-sign-in-with-apple-key
   (let [templates (into {} (templates))]
-    (doseq [product ["sanmemory" "sanimmerse" "sanchoris" "stackfarm"]]
+    (doseq [product ["sanmemory" "sanimmerse" "sanchoris" "sanstackfarm"]]
       (testing product
         (let [functions (into {} (lambda-functions (templates product)))
               api (:ApiFunction functions)
@@ -203,7 +203,7 @@
               (is (not-any? apple-key-variables (map name (keys (get-in f [:Properties :Environment :Variables]))))
                   (name id)))))))
     (testing "without the parameters no function gets it"
-      (doseq [module ["sanmemory-without-ssm" "sanimmerse-without-ssm" "sanchoris-without-ssm" "stackfarm-without-ssm"]]
+      (doseq [module ["sanmemory-without-ssm" "sanimmerse-without-ssm" "sanchoris-without-ssm" "sanstackfarm-without-ssm"]]
         (is (not-any? apple-key-variables (environment-variable-names (templates module))) module)))))
 
 (deftest sign-in-with-apple-references-pin-the-parameter-versions
@@ -226,7 +226,7 @@
 (deftest dynamodb-uses-the-default-aws-owned-key
   (let [templates (into {} (templates))]
     (testing "every product stack with tables is checked, so the check is not vacuous"
-      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (pos? (count (tables (templates module)))) module)))
     (doseq [[module template] templates
             [id table] (tables template)]
@@ -243,7 +243,7 @@
            action))))
 
 (def product-tables
-  {"sanlab" :SanlabTable "sanpdf" :SanpdfTable "sanpitch" :MainTable "stackfarm" :MainTable
+  {"sanlab" :SanlabTable "sanpdf" :SanpdfTable "sanpitch" :MainTable "sanstackfarm" :MainTable
    "sanfreceipt" :Table "sanmemory" :MainTable "sanchoris" :MainTable
    "sanrecap" :ControlTable "sanimmerse" :ControlTable "sanlang" :ControlTable})
 
@@ -329,7 +329,7 @@
 (deftest no-plaintext-secrets-in-lambda-environment
   (let [templates (into {} (templates))]
     (testing "the check sees the environment of every stack with Lambda functions"
-      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "stackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
+      (doseq [module ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanchoris" "sanlang"]]
         (is (seq (environment-variable-names (templates module))) module)))
     (doseq [[module template] templates]
       (is (empty? (filter plaintext-secret-names (environment-variable-names template))) module))))

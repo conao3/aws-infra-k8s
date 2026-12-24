@@ -1,13 +1,13 @@
-(ns conao3.aws-infra-k8s.stackfarm
-  "Serverless AWS stack for sancode-org/stackfarm (arcade idle farm market iOS game) in ap-northeast-1:
-   - API Gateway HTTP API v2 behind Cloudflare (custom domain dev-stackfarm.sancode.dev / stackfarm.sancode.dev)
+(ns conao3.aws-infra-k8s.sanstackfarm
+  "Serverless AWS stack for sancode-org/sanstackfarm (arcade idle farm market iOS game) in ap-northeast-1:
+   - API Gateway HTTP API v2 behind Cloudflare (custom domain dev-sanstackfarm.sancode.dev / sanstackfarm.sancode.dev)
    - JVM Clojure x86_64 Lambda `api` (provided.al2023, bundled JRE, `bootstrap` at the zip root) serving
      /graphql, /health, /webhooks/apple, and static web assets
-   - DynamoDB on-demand `<prefix>-stackfarm-main` (pk/sk + gsi1 + gsi2 + TTL `ttl`, PITR on prd, DeletionProtection)
-   - Optional Sign in with Apple keys (SSM `/<prefix>/stackfarm/apple-{key-id,team-id,private-key}`)
-   - Optional App Store Server API v2 & Notifications V2 path (SSM `/<prefix>/stackfarm/appstore-*`):
+   - DynamoDB on-demand `<prefix>-sanstackfarm-main` (pk/sk + gsi1 + gsi2 + TTL `ttl`, PITR on prd, DeletionProtection)
+   - Optional Sign in with Apple keys (SSM `/<prefix>/sanstackfarm/apple-{key-id,team-id,private-key}`)
+   - Optional App Store Server API v2 & Notifications V2 path (SSM `/<prefix>/sanstackfarm/appstore-*`):
      `api` verifies JWS notifications and invokes `billing` Lambda asynchronously (same zip, reserved concurrency 1,
-     2 retries, on-failure -> `<prefix>-stackfarm-billing-dlq`). No Lambda runs on a schedule.
+     2 retries, on-failure -> `<prefix>-sanstackfarm-billing-dlq`). No Lambda runs on a schedule.
    Zero CloudWatch Alarms, zero notification SNS topics, no KMS and no Secrets Manager per san-products.md."
   (:require
    [babashka.fs :as fs]
@@ -33,9 +33,9 @@
 (def architecture "x86_64")
 (def api-handler "api")
 (def billing-handler "billing")
-(def default-bundle-id "dev.sancode.stackfarm")
+(def default-bundle-id "dev.sancode.sanstackfarm")
 
-;; SSM parameters under /<prefix>/stackfarm/<name> (all Standard String, no KMS).
+;; SSM parameters under /<prefix>/sanstackfarm/<name> (all Standard String, no KMS).
 ;; Names in secret-parameters reach Lambda only as `<ENV>_SSM_PARAM` and are read via ssm:GetParameters at cold start.
 (def apple-parameters
   [["apple-key-id" "APPLE_KEY_ID" #{:api}]
@@ -51,24 +51,24 @@
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
-(defn- prefix-name [suffix] (sub (str "${Prefix}-stackfarm-" suffix)))
-(defn- ssm-name [prefix name] (format "/%s/stackfarm/%s" prefix name))
+(defn- prefix-name [suffix] (sub (str "${Prefix}-sanstackfarm-" suffix)))
+(defn- ssm-name [prefix name] (format "/%s/sanstackfarm/%s" prefix name))
 
 (defn- ssm-ref
   "Dynamic SSM reference. Pins the parameter version when present in versions so a value change updates the Lambda on the next deploy."
   [versions name]
-  (sub (str "{{resolve:ssm:/${Prefix}/stackfarm/" name
+  (sub (str "{{resolve:ssm:/${Prefix}/sanstackfarm/" name
             (when-let [v (get versions name)] (str ":" v))
             "}}")))
 
 (defn- ssm-env [parameters versions function]
-  (c.util/ssm-env "stackfarm" parameters secret-parameters #(ssm-ref versions %) function))
+  (c.util/ssm-env "sanstackfarm" parameters secret-parameters #(ssm-ref versions %) function))
 
 (defn- secret-statements
   "Read access (`ssm:GetParameters`) to the exact secret parameters function reads."
   [function apple? appstore?]
   (c.util/ssm-secret-statements
-   "stackfarm"
+   "sanstackfarm"
    (c.util/ssm-secret-names
     (concat (when apple? apple-parameters)
             (when appstore? appstore-parameters))
@@ -166,7 +166,7 @@
    :Properties
    {:AssumeRolePolicyDocument (lambda-assume-role)
     :Policies
-    [{:PolicyName "stackfarm-api"
+    [{:PolicyName "sanstackfarm-api"
       :PolicyDocument
       {:Version "2012-10-17"
        :Statement
@@ -186,7 +186,7 @@
    :Properties
    {:AssumeRolePolicyDocument (lambda-assume-role)
     :Policies
-    [{:PolicyName "stackfarm-billing"
+    [{:PolicyName "sanstackfarm-billing"
       :PolicyDocument
       {:Version "2012-10-17"
        :Statement
@@ -223,15 +223,15 @@
     :Environment
     {:Variables
      (merge
-      {:STACKFARM_TABLE {:Ref :MainTable}
-       :STACKFARM_PUBLIC_URL (public-url)
-       :STACKFARM_BUNDLE_ID default-bundle-id
+      {:SANSTACKFARM_TABLE {:Ref :MainTable}
+       :SANSTACKFARM_PUBLIC_URL (public-url)
+       :SANSTACKFARM_BUNDLE_ID default-bundle-id
        ;; With a custom domain, the app rejects requests whose source IP is outside Cloudflare's IPv4 ranges.
-       :STACKFARM_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
+       :SANSTACKFARM_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
       (when apple? (ssm-env apple-parameters versions :api))
       (when appstore?
         (merge
-         {:STACKFARM_BILLING_FUNCTION {:Ref :BillingFunction}}
+         {:SANSTACKFARM_BILLING_FUNCTION {:Ref :BillingFunction}}
          (ssm-env appstore-parameters versions :api))))}}})
 
 (defn resource-billing-function [code-uri versions]
@@ -250,8 +250,8 @@
     :Environment
     {:Variables
      (merge
-      {:STACKFARM_TABLE {:Ref :MainTable}
-       :STACKFARM_BUNDLE_ID default-bundle-id}
+      {:SANSTACKFARM_TABLE {:Ref :MainTable}
+       :SANSTACKFARM_BUNDLE_ID default-bundle-id}
       (ssm-env appstore-parameters versions :billing))}
     :ReservedConcurrentExecutions 1
     :EventInvokeConfig
@@ -353,8 +353,8 @@
 
     :Resources
     (merge
-     {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-stackfarm-api"))
-      :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-stackfarm-http-access"))
+     {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanstackfarm-api"))
+      :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanstackfarm-http-access"))
       :MainTable (resource-main-table)
       :ApiFunctionRole (resource-api-role apple? appstore?)
       :ApiFunction (resource-api-function code-uri apple? appstore? ssm-versions)
@@ -366,7 +366,7 @@
       :ApiDomainNameResource (resource-domain-name)
       :ApiMapping (resource-api-mapping)}
      (when appstore?
-       {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-stackfarm-billing"))
+       {:BillingLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanstackfarm-billing"))
         :BillingDlq (resource-billing-dlq)
         :BillingDlqPolicy (resource-billing-dlq-policy)
         :BillingFunctionRole (resource-billing-role)
@@ -375,23 +375,23 @@
     :Outputs
     (merge
      (a.cfn/list-outputs
-      {:StackfarmApiEndpoint (get-att :HttpApi :ApiEndpoint)
-       :StackfarmPublicUrl (public-url)
-       :StackfarmMainTable {:Ref :MainTable}})
-     {:StackfarmApiDomainTarget
+      {:SansanstackfarmApiEndpoint (get-att :HttpApi :ApiEndpoint)
+       :SansanstackfarmPublicUrl (public-url)
+       :SansanstackfarmMainTable {:Ref :MainTable}})
+     {:SansanstackfarmApiDomainTarget
       {:Condition "UseApiDomain"
        :Value (get-att :ApiDomainNameResource :RegionalDomainName)
-       :Export {:Name (sub "${Prefix}-StackfarmApiDomainTarget")}}}
+       :Export {:Name (sub "${Prefix}-SansanstackfarmApiDomainTarget")}}}
      (when appstore?
        (a.cfn/list-outputs
-        {:StackfarmBillingDlqUrl {:Ref :BillingDlq}})))}))
+        {:SansanstackfarmBillingDlqUrl {:Ref :BillingDlq}})))}))
 
 (defn template
-  "Writes target/cfn/stackfarm.json (with Apple and App Store) and stackfarm-without-ssm.json (without)
+  "Writes target/cfn/sanstackfarm.json (with Apple and App Store) and sanstackfarm-without-ssm.json (without)
    without calling AWS (placeholder CodeUri, no SSM versions)."
   [_param]
-  (doseq [[path ssm?] [["target/cfn/stackfarm.json" true]
-                       ["target/cfn/stackfarm-without-ssm.json" false]]
+  (doseq [[path ssm?] [["target/cfn/sanstackfarm.json" true]
+                       ["target/cfn/sanstackfarm-without-ssm.json" false]]
           :let [file (fs/file path)]]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
@@ -408,20 +408,20 @@
 (defn getenv [k] (System/getenv k))
 
 (defn lambda-zip
-  "The Lambda zip (`STACKFARM_LAMBDA_ZIP`, default the stackfarm checkout's target/lambda/api.zip). Stops when the file
+  "The Lambda zip (`SANSTACKFARM_LAMBDA_ZIP`, default the sanstackfarm checkout's target/lambda/api.zip). Stops when the file
    is missing or has no `bootstrap` at its root."
   []
-  (let [zip (fs/absolutize (fs/expand-home (or (getenv "STACKFARM_LAMBDA_ZIP")
-                                               "~/ghq/github.com/sancode-org/stackfarm/target/lambda/api.zip")))]
+  (let [zip (fs/absolutize (fs/expand-home (or (getenv "SANSTACKFARM_LAMBDA_ZIP")
+                                               "~/ghq/github.com/sancode-org/sanstackfarm/target/lambda/api.zip")))]
     (when-not (fs/regular-file? zip)
-      (throw (ex-info (format "build the stackfarm Lambda zip first (%s)" zip) {:path (str zip)})))
+      (throw (ex-info (format "build the sanstackfarm Lambda zip first (%s)" zip) {:path (str zip)})))
     (with-open [z (ZipFile. (fs/file zip))]
       (when-not (.getEntry z "bootstrap")
         (throw (ex-info (format "%s has no bootstrap at its root" zip) {:path (str zip)}))))
     (str zip)))
 
 (defn- fetch-ssm-group
-  "{:versions {name version} :values {name value}} when every parameter under `/<prefix>/stackfarm/` exists, else nil."
+  "{:versions {name version} :values {name value}} when every parameter under `/<prefix>/sanstackfarm/` exists, else nil."
   [prefix params]
   (let [names (mapv (fn [[n]] (ssm-name prefix n)) params)
         found (-> (apply c.util/eshell {:out :string}
@@ -434,27 +434,27 @@
        :values (into {} (map (fn [p] [(last (str/split (:Name p) #"/")) (:Value p)]) found))})))
 
 (defn- find-certificate-arn [prefix]
-  (or (getenv "STACKFARM_CERTIFICATE_ARN")
+  (or (getenv "SANSTACKFARM_CERTIFICATE_ARN")
       (let [exports (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1")
                         :out
                         (json/parse-string keyword)
                         :Exports)
-            export-name (str prefix "-StackfarmCertificateArn")]
+            export-name (str prefix "-SansanstackfarmCertificateArn")]
         (some #(when (= (:Name %) export-name) (:Value %)) exports))
       ""))
 
 (defn deploy [param]
   (let [zip (lambda-zip)
         prefix (:prefix param)
-        stack-name (str prefix "-stackfarm")
-        _ (c.util/ensure-trimmed-ssm-values (format "/%s/stackfarm/" prefix))
+        stack-name (str prefix "-sanstackfarm")
+        _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanstackfarm/" prefix))
         apple-ssm (fetch-ssm-group prefix apple-parameters)
         appstore-ssm (fetch-ssm-group prefix appstore-parameters)
         apple? (boolean apple-ssm)
         appstore? (boolean appstore-ssm)
         versions (merge (:versions apple-ssm) (:versions appstore-ssm))
         cert-arn (find-certificate-arn prefix)
-        file (fs/file "target/cfn/stackfarm.json")]
+        file (fs/file "target/cfn/sanstackfarm.json")]
     (fs/create-dirs (fs/parent file))
     (c.util/eprintln (format "Write: %s" (fs/path file)))
     (with-open [w (io/writer file)]
@@ -468,7 +468,7 @@
     (c.util/ensure-stack-deployable stack-name)
     (let [overrides {:Env (:env param)
                      :Prefix prefix
-                     :ApiDomainName (:stackfarm-domain-name param)
+                     :ApiDomainName (:sanstackfarm-domain-name param)
                      :CertificateArn cert-arn}]
       (c.util/eshell "sam" "deploy"
                      "--template-file" (str (fs/path file))

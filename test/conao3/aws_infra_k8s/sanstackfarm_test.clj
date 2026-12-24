@@ -1,18 +1,18 @@
-(ns conao3.aws-infra-k8s.stackfarm-test
-  "The stackfarm stack contract with the app (environment variables, IAM permissions, DynamoDB schema, and StoreKit 2 billing)."
+(ns conao3.aws-infra-k8s.sanstackfarm-test
+  "The sanstackfarm stack contract with the app (environment variables, IAM permissions, DynamoDB schema, and StoreKit 2 billing)."
   (:require
    [babashka.fs :as fs]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.test :refer [deftest is testing]]
-   [conao3.aws-infra-k8s.stackfarm :as stackfarm]
+   [conao3.aws-infra-k8s.sanstackfarm :as sanstackfarm]
    [conao3.aws-infra-k8s.util :as util])
   (:import
    (java.util.zip ZipEntry ZipOutputStream)))
 
 (defn- cfn [{:keys [apple? appstore? versions] :or {apple? false appstore? false}}]
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
-    (stackfarm/cfn {:code-uri "dist/api.zip"
+    (sanstackfarm/cfn {:code-uri "dist/api.zip"
                     :apple? apple?
                     :appstore? appstore?
                     :ssm-versions versions})))
@@ -30,7 +30,7 @@
 
 (deftest api-environment-contract
   (testing "without SSM parameters"
-    (is (= #{:STACKFARM_TABLE :STACKFARM_PUBLIC_URL :STACKFARM_BUNDLE_ID :STACKFARM_ALLOWED_SOURCES}
+    (is (= #{:SANSTACKFARM_TABLE :SANSTACKFARM_PUBLIC_URL :SANSTACKFARM_BUNDLE_ID :SANSTACKFARM_ALLOWED_SOURCES}
            (set (keys (env (cfn {}) :ApiFunction))))))
   (testing "with Sign in with Apple and App Store Server API"
     (let [template (cfn {:apple? true
@@ -38,17 +38,17 @@
                          :versions {"apple-key-id" 2 "appstore-key-id" 4}})
           api-env (env template :ApiFunction)
           billing-env (env template :BillingFunction)]
-      (is (= #{:STACKFARM_TABLE :STACKFARM_PUBLIC_URL :STACKFARM_BUNDLE_ID :STACKFARM_ALLOWED_SOURCES
+      (is (= #{:SANSTACKFARM_TABLE :SANSTACKFARM_PUBLIC_URL :SANSTACKFARM_BUNDLE_ID :SANSTACKFARM_ALLOWED_SOURCES
                :APPLE_KEY_ID :APPLE_TEAM_ID :APPLE_PRIVATE_KEY_SSM_PARAM
-               :STACKFARM_BILLING_FUNCTION :APPSTORE_KEY_ID :APPSTORE_ISSUER_ID :APPSTORE_PRIVATE_KEY_SSM_PARAM}
+               :SANSTACKFARM_BILLING_FUNCTION :APPSTORE_KEY_ID :APPSTORE_ISSUER_ID :APPSTORE_PRIVATE_KEY_SSM_PARAM}
              (set (keys api-env))))
-      (is (= #{:STACKFARM_TABLE :STACKFARM_BUNDLE_ID
+      (is (= #{:SANSTACKFARM_TABLE :SANSTACKFARM_BUNDLE_ID
                :APPSTORE_KEY_ID :APPSTORE_ISSUER_ID :APPSTORE_PRIVATE_KEY_SSM_PARAM}
              (set (keys billing-env))))
-      (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/stackfarm/apple-key-id:2}}"} (:APPLE_KEY_ID api-env)))
-      (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/stackfarm/appstore-key-id:4}}"} (:APPSTORE_KEY_ID api-env)))
-      (is (= {"Fn::Sub" "/${Prefix}/stackfarm/appstore-private-key"} (:APPSTORE_PRIVATE_KEY_SSM_PARAM billing-env)))
-      (is (= "dev.sancode.stackfarm" (:STACKFARM_BUNDLE_ID api-env))))))
+      (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanstackfarm/apple-key-id:2}}"} (:APPLE_KEY_ID api-env)))
+      (is (= {"Fn::Sub" "{{resolve:ssm:/${Prefix}/sanstackfarm/appstore-key-id:4}}"} (:APPSTORE_KEY_ID api-env)))
+      (is (= {"Fn::Sub" "/${Prefix}/sanstackfarm/appstore-private-key"} (:APPSTORE_PRIVATE_KEY_SSM_PARAM billing-env)))
+      (is (= "dev.sancode.sanstackfarm" (:SANSTACKFARM_BUNDLE_ID api-env))))))
 
 (deftest dynamodb-single-table-shape
   (let [props (properties (cfn {}) :MainTable)
@@ -85,7 +85,7 @@
     (is (false? (get-in with-iap [:Resources :BillingDlq :Properties :SqsManagedSseEnabled])))))
 
 (deftest lambda-zip-checks-bootstrap
-  (let [dir (fs/create-temp-dir {:prefix "stackfarm-zip-test-"})
+  (let [dir (fs/create-temp-dir {:prefix "sanstackfarm-zip-test-"})
         good (fs/path dir "good.zip")
         bad (fs/path dir "bad.zip")]
     (try
@@ -96,9 +96,9 @@
       (with-open [z (ZipOutputStream. (io/output-stream (fs/file bad)))]
         (.putNextEntry z (ZipEntry. "other.txt"))
         (.closeEntry z))
-      (with-redefs [stackfarm/getenv (fn [k] (when (= k "STACKFARM_LAMBDA_ZIP") (str good)))]
-        (is (= (str good) (stackfarm/lambda-zip))))
-      (with-redefs [stackfarm/getenv (fn [k] (when (= k "STACKFARM_LAMBDA_ZIP") (str bad)))]
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no bootstrap" (stackfarm/lambda-zip))))
+      (with-redefs [sanstackfarm/getenv (fn [k] (when (= k "SANSTACKFARM_LAMBDA_ZIP") (str good)))]
+        (is (= (str good) (sanstackfarm/lambda-zip))))
+      (with-redefs [sanstackfarm/getenv (fn [k] (when (= k "SANSTACKFARM_LAMBDA_ZIP") (str bad)))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"no bootstrap" (sanstackfarm/lambda-zip))))
       (finally
         (fs/delete-tree dir)))))

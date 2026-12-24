@@ -109,7 +109,7 @@
   (is (= "/tmp/xdg/aws-infra-k8s/dev-deploys.edn"
          (deploy-guard/state-file {"XDG_STATE_HOME" "/tmp/xdg"}))))
 
-(deftest stackfarm-is-guarded-with-artifact-env
-  (is (deploy-guard/guarded-target? "stackfarm"))
-  (is (= {"STACKFARM_LAMBDA_ZIP" "/tmp/api.zip"}
-         (deploy-guard/artifact-env "stackfarm" {"STACKFARM_LAMBDA_ZIP" "/tmp/api.zip" "OTHER" "1"}))))
+(deftest sanstackfarm-is-guarded-with-artifact-env
+  (is (deploy-guard/guarded-target? "sanstackfarm"))
+  (is (= {"SANSTACKFARM_LAMBDA_ZIP" "/tmp/api.zip"}
+         (deploy-guard/artifact-env "sanstackfarm" {"SANSTACKFARM_LAMBDA_ZIP" "/tmp/api.zip" "OTHER" "1"}))))

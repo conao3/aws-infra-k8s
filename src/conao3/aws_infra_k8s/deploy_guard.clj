@@ -13,10 +13,10 @@
    (java.util UUID)))
 
 (def guarded-targets
-  #{"sanrecap" "sanchoris" "sanfreceipt" "sanimmerse" "sanlang" "sanmemory" "sanlab" "sanpdf" "sanpitch" "stackfarm"})
+  #{"sanrecap" "sanchoris" "sanfreceipt" "sanimmerse" "sanlang" "sanmemory" "sanlab" "sanpdf" "sanpitch" "sanstackfarm"})
 
 (def ^:private artifact-env-pattern
-  #"^(?:SAN[A-Z0-9]+|STACKFARM)_(?:LAMBDA_ZIP|LAMBDA_DIR|LLM_ZIP|CLI_BIN|WEB_DIST|WEB_DIR|IMAGE_TAG|WORKSPACE_IMAGE_TAG|API_CODE_BUCKET|API_CODE_KEY|DIST|DIR|ZIP|JAR|BIN)$")
+  #"^SAN[A-Z0-9]+_(?:LAMBDA_ZIP|LAMBDA_DIR|LLM_ZIP|CLI_BIN|WEB_DIST|WEB_DIR|IMAGE_TAG|WORKSPACE_IMAGE_TAG|API_CODE_BUCKET|API_CODE_KEY|DIST|DIR|ZIP|JAR|BIN)$")
 
 (defn guarded-target? [target]
   (contains? guarded-targets target))
