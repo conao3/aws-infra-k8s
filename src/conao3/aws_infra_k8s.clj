@@ -29,7 +29,8 @@
    [conao3.aws-infra-k8s.sanmemory :as c.sanmemory]
    [conao3.aws-infra-k8s.sanlab :as c.sanlab]
    [conao3.aws-infra-k8s.sanpdf :as c.sanpdf]
-   [conao3.aws-infra-k8s.sanpitch :as c.sanpitch])
+   [conao3.aws-infra-k8s.sanpitch :as c.sanpitch]
+   [conao3.aws-infra-k8s.stackfarm :as c.stackfarm])
   (:gen-class))
 
 (defn parse-args [args]
@@ -53,7 +54,8 @@
                    "sanmemory" (c.sanmemory/template param)
                    "sanlab" (c.sanlab/template param)
                    "sanpdf" (c.sanpdf/template param)
-                   "sanpitch" (c.sanpitch/template param))
+                   "sanpitch" (c.sanpitch/template param)
+                   "stackfarm" (c.stackfarm/template param))
       "deploy" (let [target (first rest-args)
                      parsed-args (parse-args (rest rest-args))
                      param (merge param parsed-args)]
@@ -93,6 +95,7 @@
                    "sanlab-preview-certificate" (c.certificate/deploy-sanlab-preview param)
                    "sanpdf-certificate" (c.certificate/deploy-sanpdf param)
                    "sanpitch-certificate" (c.certificate/deploy-sanpitch param)
+                   "stackfarm-certificate" (c.certificate/deploy-stackfarm param)
 
                    ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
                    "sanrecap" (c.deploy-guard/deploy-with-guard "sanrecap" param #(c.sanrecap/deploy param))
@@ -114,6 +117,8 @@
                    "sanpdf" (c.deploy-guard/deploy-with-guard "sanpdf" param #(c.sanpdf/deploy param))
                    ;; k8s に載せない (API Gateway HTTP API + JVM Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
                    "sanpitch" (c.deploy-guard/deploy-with-guard "sanpitch" param #(c.sanpitch/deploy param))
+                   ;; k8s に載せない (API Gateway HTTP API + JVM Lambda + DynamoDB + StoreKit 2 非同期 billing)。`all` には含めない
+                   "stackfarm" (c.deploy-guard/deploy-with-guard "stackfarm" param #(c.stackfarm/deploy param))
                    "all" (do
                            (run ["deploy" "network"] param)
                            (run ["deploy" "routing"] param)
@@ -151,6 +156,7 @@
                                 (format "*.%s-sanlab.sancodeusercontent.dev" env))
         sanpdf-domain (if (= env "prd") "sanpdf.sancode.dev" (format "%s-sanpdf.sancode.dev" env))
         sanpitch-domain (if (= env "prd") "sanpitch.sancode.dev" (format "%s-sanpitch.sancode.dev" env))
+        stackfarm-domain (if (= env "prd") "stackfarm.sancode.dev" (format "%s-stackfarm.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
                       ["admin" "n8n"]
@@ -168,6 +174,7 @@
                :sanlab-preview-domain-name sanlab-preview-domain
                :sanpdf-domain-name sanpdf-domain
                :sanpitch-domain-name sanpitch-domain
+               :stackfarm-domain-name stackfarm-domain
                :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
                :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
                                        (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))

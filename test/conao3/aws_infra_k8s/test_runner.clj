@@ -8,6 +8,7 @@
    [conao3.aws-infra-k8s.sanpdf-test]
    [conao3.aws-infra-k8s.sanlab-test]
    [conao3.aws-infra-k8s.sanpitch-test]
+   [conao3.aws-infra-k8s.stackfarm-test]
    [conao3.aws-infra-k8s.sanrecap-test]
    [conao3.aws-infra-k8s.sanlang-test]
    [conao3.aws-infra-k8s.sanimmerse-test]
@@ -21,6 +22,7 @@
                                         'conao3.aws-infra-k8s.deploy-guard-test
                                         'conao3.aws-infra-k8s.sanchoris-test 'conao3.aws-infra-k8s.sanpdf-test
                                         'conao3.aws-infra-k8s.sanlab-test 'conao3.aws-infra-k8s.sanpitch-test
+                                        'conao3.aws-infra-k8s.stackfarm-test
                                         'conao3.aws-infra-k8s.sanrecap-test 'conao3.aws-infra-k8s.sanimmerse-test
                                         'conao3.aws-infra-k8s.sanfreceipt-test 'conao3.aws-infra-k8s.sanmemory-test
                                         'conao3.aws-infra-k8s.sanseek-test 'conao3.aws-infra-k8s.util-test)]

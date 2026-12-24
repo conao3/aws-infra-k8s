@@ -3,9 +3,9 @@
 misconfigurations:
   # --- san* CloudFormation templates generated into target/cfn-check/ (clojure -M:write-templates) ---
   - id: AWS-0096
-    paths: ["target/cfn-check/san*.json"]
+    paths: ["target/cfn-check/san*.json", "target/cfn-check/stackfarm*.json"]
     statement: >-
-      Server-side encryption is off on every san* queue and DLQ (SqsManagedSseEnabled false, enforced by
+      Server-side encryption is off on every san* and stackfarm queue and DLQ (SqsManagedSseEnabled false, enforced by
       policy_test.clj): they carry transient job and billing events only and their queue policies require TLS
       (docs/012-security.md). The check passes only with SSE-KMS, which bills KMS requests.
   - id: AWS-0132
