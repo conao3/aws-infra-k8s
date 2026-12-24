@@ -375,16 +375,16 @@
     :Outputs
     (merge
      (a.cfn/list-outputs
-      {:SansanstackfarmApiEndpoint (get-att :HttpApi :ApiEndpoint)
-       :SansanstackfarmPublicUrl (public-url)
-       :SansanstackfarmMainTable {:Ref :MainTable}})
-     {:SansanstackfarmApiDomainTarget
+      {:SanstackfarmApiEndpoint (get-att :HttpApi :ApiEndpoint)
+       :SanstackfarmPublicUrl (public-url)
+       :SanstackfarmMainTable {:Ref :MainTable}})
+     {:SanstackfarmApiDomainTarget
       {:Condition "UseApiDomain"
        :Value (get-att :ApiDomainNameResource :RegionalDomainName)
-       :Export {:Name (sub "${Prefix}-SansanstackfarmApiDomainTarget")}}}
+       :Export {:Name (sub "${Prefix}-SanstackfarmApiDomainTarget")}}}
      (when appstore?
        (a.cfn/list-outputs
-        {:SansanstackfarmBillingDlqUrl {:Ref :BillingDlq}})))}))
+        {:SanstackfarmBillingDlqUrl {:Ref :BillingDlq}})))}))
 
 (defn template
   "Writes target/cfn/sanstackfarm.json (with Apple and App Store) and sanstackfarm-without-ssm.json (without)
@@ -439,7 +439,7 @@
                         :out
                         (json/parse-string keyword)
                         :Exports)
-            export-name (str prefix "-SansanstackfarmCertificateArn")]
+            export-name (str prefix "-SanstackfarmCertificateArn")]
         (some #(when (= (:Name %) export-name) (:Value %)) exports))
       ""))
 

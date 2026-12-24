@@ -24,7 +24,7 @@ The `billing` Lambda and `billing-dlq` exist only when all three App Store Serve
 
 | Stack | Command | Contents |
 |---|---|---|
-| `<prefix>-sanstackfarm-certificate` | `deploy sanstackfarm-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanstackfarm.sancode.dev` / `sanstackfarm.sancode.dev`, export `<prefix>-SansanstackfarmCertificateArn` |
+| `<prefix>-sanstackfarm-certificate` | `deploy sanstackfarm-certificate` | Regional ACM certificate in `ap-northeast-1` for `dev-sanstackfarm.sancode.dev` / `sanstackfarm.sancode.dev`, export `<prefix>-SanstackfarmCertificateArn` |
 | `<prefix>-sanstackfarm` | `deploy sanstackfarm` | HTTP API v2, `api` Lambda, DynamoDB `<prefix>-sanstackfarm-main`, CloudWatch log groups (30 d prd / 7 d dev), and with App Store SSM parameters the async `billing` Lambda and `<prefix>-sanstackfarm-billing-dlq` |
 
 ## AWS Resources
@@ -68,5 +68,5 @@ Secrets Manager is not used. Parameters live under `/<prefix>/sanstackfarm/`.
 1. `DEPLOY_ENV=dev AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy sanstackfarm-certificate` and add the ACM DNS validation CNAME in Cloudflare.
 2. Put SSM Standard `String` parameters under `/dev-k8s/sanstackfarm/` as needed (optional for initial boot without Apple / App Store verification).
 3. Build `target/lambda/api.zip` (`bootstrap` at root) in `sancode-org/sanstackfarm` and run `DEPLOY_ENV=dev AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy sanstackfarm`.
-4. Add proxied CNAME `dev-sanstackfarm.sancode.dev` -> `SansanstackfarmApiDomainTarget` and protect `dev-sanstackfarm.sancode.dev` with Cloudflare Access (bypass `/webhooks/apple` if testing Apple S2S callbacks on dev).
+4. Add proxied CNAME `dev-sanstackfarm.sancode.dev` -> `SanstackfarmApiDomainTarget` and protect `dev-sanstackfarm.sancode.dev` with Cloudflare Access (bypass `/webhooks/apple` if testing Apple S2S callbacks on dev).
 5. After verifying dev, deploy `prd` with the identical artifact (enforced by `deploy_guard.clj`).

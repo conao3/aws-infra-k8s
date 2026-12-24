@@ -153,9 +153,9 @@
                        :output-key :SanpitchCertificateArn}))
 
 (defn deploy-sanstackfarm
-  "Sansanstackfarm regional HTTP API certificate (ap-northeast-1)."
+  "Sanstackfarm regional HTTP API certificate (ap-northeast-1)."
   [param]
   (deploy-stack param {:stack-name (str (:prefix param) "-sanstackfarm-certificate")
                        :region "ap-northeast-1"
                        :domain-name (:sanstackfarm-domain-name param)
-                       :output-key :SansanstackfarmCertificateArn}))
+                       :output-key :SanstackfarmCertificateArn}))
