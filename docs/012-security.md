@@ -9,8 +9,8 @@ This document describes the security measures implemented in the aws-infra-k8s p
 ### Network Security
 
 #### ALB
-- **CloudFront-only access**: SecurityGroup allows access only from CloudFront IP ranges
-- **Configuration**: `src/conao3/aws_infra_k8s/alb.clj`
+- **Cloudflare-only access**: the security group accepts ports 80 and 443 only from the Cloudflare IPv6 ranges in `resources/cloudflare-ips.edn` (updated with `make update-cloudflare-ips`), and the ALB has no public IPv4 address
+- **Configuration**: `src/conao3/aws_infra_k8s/security_group.clj`, `src/conao3/aws_infra_k8s/alb.clj`
 
 #### EC2
 - **Private subnet placement**: Instances in private subnet, not directly accessible from internet
@@ -18,8 +18,8 @@ This document describes the security measures implemented in the aws-infra-k8s p
 - **Configuration**: `src/conao3/aws_infra_k8s/cluster.clj`
 
 #### WAF
-- **Applied to CloudFront**: Blocks malicious traffic
-- **Configuration**: `src/conao3/aws_infra_k8s/waf.clj`
+- **Cluster**: none. No WAF web ACL is attached to the ALB
+- **sanrecap**: optional, with `SANRECAP_ENABLE_WAF=true` (see [013-sanrecap.md](./013-sanrecap.md))
 
 ### Instance Security
 
@@ -93,9 +93,9 @@ Apart from the privileged `efs-plugin`, every container has `allowPrivilegeEscal
 
 ### SSL/TLS
 
-#### CloudFront
-- **ACM certificate**: *.sancode.dev wildcard certificate
-- **TLS 1.2+**: Older protocols disabled
+#### ALB
+- **ACM certificate**: `*.sancode.dev` wildcard certificate
+- **TLS 1.2+**: `ELBSecurityPolicy-TLS13-1-2-2021-06`; HTTP redirects to HTTPS
 
 #### k3s
 - **Internal communication encryption**: k3s automatically generates and manages TLS certificates

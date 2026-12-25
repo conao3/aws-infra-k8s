@@ -35,7 +35,7 @@ EOF
 
 cmd_deploy() {
   if ! kind get clusters | grep -q "^${CLUSTER_NAME}$"; then
-    echo "Error: Cluster ${CLUSTER_NAME} does not exist. Run 'bin/k8s/local up' first." >&2
+    echo "Error: Cluster ${CLUSTER_NAME} does not exist. Run 'bin/k8s-local up' first." >&2
     exit 1
   fi
 
@@ -43,6 +43,8 @@ cmd_deploy() {
 
   MANIFESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/k8s"
 
+  # Keep the credentials out of the trace.
+  set +x
   : "${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER before deploying}"
   : "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD before deploying}"
 
@@ -51,6 +53,7 @@ cmd_deploy() {
     --from-literal=password="${GRAFANA_ADMIN_PASSWORD}" \
     --dry-run=client \
     -o yaml | kubectl apply -f -
+  set -x
 
   kubectl apply -k "${MANIFESTS_DIR}/traefik/"
   kubectl apply -k "${MANIFESTS_DIR}/app1/"
@@ -81,7 +84,7 @@ cmd_deploy() {
 
 cmd_token() {
   if ! kind get clusters | grep -q "^${CLUSTER_NAME}$"; then
-    echo "Error: Cluster ${CLUSTER_NAME} does not exist. Run 'bin/k8s/local up' first." >&2
+    echo "Error: Cluster ${CLUSTER_NAME} does not exist. Run 'bin/k8s-local up' first." >&2
     exit 1
   fi
 
@@ -100,7 +103,7 @@ cmd_down() {
 
 cmd_help() {
   cat <<EOF
-Usage: bin/k8s/local <command>
+Usage: bin/k8s-local <command>
 
 Commands:
   up       Create local kind cluster
@@ -115,10 +118,10 @@ Environment Variables:
   GRAFANA_ADMIN_PASSWORD Grafana admin password for deploy
 
 Examples:
-  bin/k8s/local up
-  bin/k8s/local deploy
-  bin/k8s/local token
-  bin/k8s/local down
+  bin/k8s-local up
+  bin/k8s-local deploy
+  bin/k8s-local token
+  bin/k8s-local down
 EOF
 }
 
@@ -139,9 +142,9 @@ case "${1:-help}" in
     cmd_help
     ;;
   *)
-    echo "Error: Unknown command '${1}'"
-    echo ""
-    cmd_help
+    echo "Error: Unknown command '${1}'" >&2
+    echo "" >&2
+    cmd_help >&2
     exit 1
     ;;
 esac

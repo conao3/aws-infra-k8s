@@ -65,8 +65,14 @@ k8s/
 │   └── ingress.yaml
 ├── app2/
 │   └── ...                              # Sample application 2
-└── app3/
-    └── ...                              # Sample application 3
+├── app3/
+│   └── ...                              # Sample application 3
+├── app-admin/
+│   └── ...                              # Admin page behind Cloudflare Access
+├── sanplan/
+│   └── ...                              # Sanplan (dev only)
+└── n8n/
+    └── ...                              # n8n workflows
 ```
 
 ## Root Kustomization
@@ -87,6 +93,9 @@ resources:
   - app1
   - app2
   - app3
+  - app-admin
+  - sanplan
+  - n8n
 ```
 
 ## Component Kustomizations
@@ -138,19 +147,19 @@ AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
 
 The script:
-1. Finds healthy EC2 instance in AutoScaling Group
-2. Copies all manifests to the instance
-3. Substitutes EFS_FILE_SYSTEM_ID in storageclass.yaml
-4. Runs `kubectl apply -k /tmp/k8s-manifests/`
+1. Checks `target/kubeconfig` and the Kubernetes API on localhost:6443, both provided by `bin/k8s port-forward` (or `port-forward-warmup`)
+2. Copies the manifests to a temporary directory and fills their placeholders (see [Variable Substitution](#variable-substitution))
+3. Leaves out `sanplan` on prd
+4. Applies the `ecr-secret`, `grafana-admin`, `cli-proxy-api-client` and `n8n-github` Secrets
+5. Runs `kubectl apply -k` on the temporary directory
 
 ### Deploy Specific Component
 
-Deploy only one component:
+Components without placeholders can be applied alone:
 
 ```bash
 kubectl apply -k k8s/traefik/
-kubectl apply -k k8s/prometheus/
-kubectl apply -k k8s/app1/
+kubectl apply -k k8s/grafana/
 ```
 
 ## Benefits
@@ -166,23 +175,9 @@ No need to manually order `kubectl apply` commands.
 
 ### 2. Single Command Deployment
 
-Instead of multiple commands:
+One command applies every component, independent of the order of the files:
 
 ```bash
-# Old way (order-dependent)
-kubectl apply -f traefik/namespace.yaml
-kubectl apply -f traefik/rbac.yaml
-kubectl apply -f traefik/service.yaml
-kubectl apply -f traefik/deployment.yaml
-kubectl apply -f app1/
-kubectl apply -f app2/
-# ... many more commands
-```
-
-Now just one command:
-
-```bash
-# New way (order-independent)
 kubectl apply -k k8s/
 ```
 
@@ -238,15 +233,7 @@ AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 
 ## Variable Substitution
 
-Some values need to be substituted at deployment time (e.g., EFS File System ID).
-
-The deployment script handles this:
-
-```bash
-# In bin/k8s deploy
-sed -i 's/${EFS_FILE_SYSTEM_ID}/${EFS_FILE_SYSTEM_ID}/g' \
-  /tmp/k8s-manifests/aws-efs-csi-driver/storageclass.yaml
-```
+Some values are known only at deployment time. `bin/k8s deploy` replaces these placeholders in the copied manifests: `${EFS_FILE_SYSTEM_ID}`, `${PREFIX}`, `${AWS_ACCOUNT_ID}`, `${ADMIN_HOST}`, `${APP1_HOST}`, `${APP2_HOST}`, `${APP3_HOST}`, `${SANPLAN_HOST}`, `${N8N_HOST}`, `${COGNITO_USER_POOL_ID}`, `${COGNITO_CLIENT_ID}` and `${STRIPE_BILLING_QUEUE_URL}`.
 
 The StorageClass uses placeholder:
 
@@ -276,6 +263,7 @@ resources:
 - admin-user.yaml
 patchesStrategicMerge:
 - service-patch.yaml
+- deployment-patch.yaml
 ```
 
 This demonstrates Kustomize's ability to:

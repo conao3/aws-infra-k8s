@@ -1,30 +1,23 @@
 (ns conao3.aws-infra-k8s.test-runner
-  "Runs every clojure.test namespace (`clojure -M:test`). Offline: no AWS calls."
+  "Runs every `*_test.clj` namespace under test/ (`clojure -M:test`), or only the given ones
+   (`clojure -M:test conao3.aws-infra-k8s.util-test`). Offline: no AWS calls."
   (:require
-   [clojure.test :refer [run-tests]]
-   [conao3.aws-infra-k8s.policy-test]
-   [conao3.aws-infra-k8s.deploy-guard-test]
-   [conao3.aws-infra-k8s.sanchoris-test]
-   [conao3.aws-infra-k8s.sanpdf-test]
-   [conao3.aws-infra-k8s.sanlab-test]
-   [conao3.aws-infra-k8s.sanpitch-test]
-   [conao3.aws-infra-k8s.sanstackfarm-test]
-   [conao3.aws-infra-k8s.sanrecap-test]
-   [conao3.aws-infra-k8s.sanlang-test]
-   [conao3.aws-infra-k8s.sanimmerse-test]
-   [conao3.aws-infra-k8s.sanfreceipt-test]
-   [conao3.aws-infra-k8s.sanmemory-test]
-   [conao3.aws-infra-k8s.sanseek-test]
-   [conao3.aws-infra-k8s.util-test]))
+   [babashka.fs :as fs]
+   [clojure.string :as str]
+   [clojure.test :refer [run-tests]]))
 
-(defn -main [& _]
-  (let [{:keys [fail error]} (run-tests 'conao3.aws-infra-k8s.sanlang-test 'conao3.aws-infra-k8s.policy-test
-                                        'conao3.aws-infra-k8s.deploy-guard-test
-                                        'conao3.aws-infra-k8s.sanchoris-test 'conao3.aws-infra-k8s.sanpdf-test
-                                        'conao3.aws-infra-k8s.sanlab-test 'conao3.aws-infra-k8s.sanpitch-test
-                                        'conao3.aws-infra-k8s.sanstackfarm-test
-                                        'conao3.aws-infra-k8s.sanrecap-test 'conao3.aws-infra-k8s.sanimmerse-test
-                                        'conao3.aws-infra-k8s.sanfreceipt-test 'conao3.aws-infra-k8s.sanmemory-test
-                                        'conao3.aws-infra-k8s.sanseek-test 'conao3.aws-infra-k8s.util-test)]
+(defn test-namespaces []
+  (->> (fs/glob "test" "**_test.clj")
+       (map #(-> (str (fs/relativize "test" %))
+                 (str/replace #"\.clj$" "")
+                 (str/replace "/" ".")
+                 (str/replace "_" "-")
+                 symbol))
+       sort))
+
+(defn -main [& names]
+  (let [namespaces (or (seq (map symbol names)) (test-namespaces))
+        _ (apply require namespaces)
+        {:keys [test fail error]} (apply run-tests namespaces)]
     (shutdown-agents)
-    (System/exit (if (pos? (+ fail error)) 1 0))))
+    (System/exit (if (or (zero? test) (pos? (+ fail error))) 1 0))))

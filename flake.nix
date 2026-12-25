@@ -88,7 +88,20 @@
         };
 
         treefmt.config = {
-          programs.alejandra.enable = true;
+          programs = {
+            alejandra.enable = true;
+            actionlint.enable = true;
+            shellcheck = {
+              enable = true;
+              includes = [
+                "bin/*"
+                "bin/ssh/*"
+                "docker/app-admin/entrypoint.sh"
+                "nixos/scripts/*.sh"
+              ];
+            };
+          };
+          settings.formatter.shellcheck.options = ["--severity=warning"];
         };
       };
     };

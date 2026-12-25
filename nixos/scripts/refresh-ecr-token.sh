@@ -1,3 +1,4 @@
+#!/usr/bin/env bash
 set -euo pipefail
 
 log() {
@@ -57,7 +58,7 @@ get_imds_token() {
 TOKEN=$(get_imds_token)
 
 REGION=$(imds_get "/latest/meta-data/placement/region" \
-  -H "X-aws-ec2-metadata-token: ${TOKEN}")
+  -H "X-aws-ec2-metadata-token: ${TOKEN}") || true
 
 if [ -z "${REGION}" ]; then
   log "ERROR: Failed to get AWS region from IMDS"
@@ -66,7 +67,7 @@ fi
 
 ACCOUNT_ID=$(imds_get "/latest/dynamic/instance-identity/document" \
   -H "X-aws-ec2-metadata-token: ${TOKEN}" | \
-  grep accountId | cut -d'"' -f4)
+  grep accountId | cut -d'"' -f4) || true
 
 if [ -z "${ACCOUNT_ID}" ]; then
   log "ERROR: Failed to get AWS account ID from IMDS"
@@ -75,9 +76,9 @@ fi
 
 ECR_ENDPOINT="${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 
-ECR_PASSWORD=$(aws ecr get-login-password --region "${REGION}" 2>&1)
-if [ $? -ne 0 ]; then
-  log "ERROR: Failed to get ECR login password: ${ECR_PASSWORD}"
+# stderr goes to the journal: a warning must not become part of the password.
+if ! ECR_PASSWORD=$(aws ecr get-login-password --region "${REGION}"); then
+  log "ERROR: Failed to get ECR login password"
   exit 1
 fi
 
@@ -96,7 +97,8 @@ configs:
       password: "${ECR_PASSWORD}"
 EOF
 
-mkdir -p /etc/rancher/k3s
-mv "${TEMP_FILE}" /etc/rancher/k3s/registries.yaml
+REGISTRIES_FILE="${REGISTRIES_FILE:-/etc/rancher/k3s/registries.yaml}"
+mkdir -p "$(dirname "${REGISTRIES_FILE}")"
+mv "${TEMP_FILE}" "${REGISTRIES_FILE}"
 
 log "ECR credentials refreshed for ${ECR_ENDPOINT}"

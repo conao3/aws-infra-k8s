@@ -9,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # .github/workflows/actions.lock matches every `uses:` and each locked tag still resolves to its locked commit.
   actions-lock:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -21,13 +26,20 @@ jobs:
 
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: cachix/install-nix-action@v32.1.1
         with:
           extra_nix_config: |
             experimental-features = nix-command flakes
+
+      # alejandra, shellcheck and actionlint, configured in flake.nix.
+      - name: Format and lint
+        run: nix build .#checks.x86_64-linux.treefmt --no-link --print-build-logs
 
       # Offline: every test stubs external commands, so no AWS credentials are needed (or present).
       - name: Test
@@ -45,4 +57,4 @@ jobs:
           done
 
       - name: Trivy
-        run: nix run nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
+        run: nix run --inputs-from . nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .

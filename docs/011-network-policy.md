@@ -92,7 +92,7 @@ Provides Kubernetes resource state as metrics to Prometheus.
 ## Traffic Flow Diagram
 
 ```
-[Internet/CloudFront]
+[Internet/Cloudflare]
     ↓
 [Traefik (traefik namespace)]
     ↓ (port 8080)

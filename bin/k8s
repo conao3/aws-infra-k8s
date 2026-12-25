@@ -5,29 +5,41 @@ PREFIX="${PREFIX:-dev-k8s}"
 ASG_NAME="${PREFIX}-node"
 KEY_FILE="${HOME}/.ssh/${PREFIX}-keypair.pem"
 
-get_instance_info() {
-  local filter="${1:-}"
-  local query
+# The value of a CloudFormation export, or an empty string when it does not exist. `--output text` applies the query to
+# each page of the exports and prints `None` for a page without a match.
+export_value() {
+  aws cloudformation list-exports \
+    --query "Exports[?Name=='$1'].Value | [0]" \
+    --output text | awk '$0 != "" && $0 != "None" && !found { print; found = 1 }'
+}
 
-  case "${filter}" in
+# Sets INSTANCE_ID and PRIVATE_IP: `healthy` takes a healthy InService node, `warmup` the most recently launched node.
+get_instance_info() {
+  case "$1" in
     healthy)
-      query="AutoScalingGroups[0].Instances[?HealthStatus==\`Healthy\` && LifecycleState==\`InService\`].InstanceId | [0]"
+      INSTANCE_ID=$(aws autoscaling describe-auto-scaling-groups \
+        --auto-scaling-group-names "${ASG_NAME}" \
+        --query "AutoScalingGroups[0].Instances[?HealthStatus==\`Healthy\` && LifecycleState==\`InService\`].InstanceId | [0]" \
+        --output text)
       ;;
     warmup)
-      query="AutoScalingGroups[0].Instances[?LifecycleState==\`InService\` || LifecycleState==\`Pending:Wait\`] | sort_by(@, &LaunchTime) | [-1].InstanceId"
-      ;;
-    *)
-      query="AutoScalingGroups[0].Instances[0].InstanceId"
+      local instance_ids
+      read -r -a instance_ids <<< "$(aws autoscaling describe-auto-scaling-groups \
+        --auto-scaling-group-names "${ASG_NAME}" \
+        --query "AutoScalingGroups[0].Instances[?LifecycleState==\`InService\` || LifecycleState==\`Pending:Wait\`].InstanceId" \
+        --output text)"
+      INSTANCE_ID=""
+      if [ "${#instance_ids[@]}" -gt 0 ] && [ "${instance_ids[0]}" != "None" ]; then
+        INSTANCE_ID=$(aws ec2 describe-instances \
+          --instance-ids "${instance_ids[@]}" \
+          --query "sort_by(Reservations[].Instances[], &LaunchTime)[-1].InstanceId" \
+          --output text)
+      fi
       ;;
   esac
 
-  INSTANCE_ID=$(aws autoscaling describe-auto-scaling-groups \
-    --auto-scaling-group-names "${ASG_NAME}" \
-    --query "${query}" \
-    --output text)
-
   if [ -z "${INSTANCE_ID}" ] || [ "${INSTANCE_ID}" = "None" ]; then
-    echo "Error: No instance found in AutoScaling Group ${ASG_NAME}" >&2
+    echo "Error: No $1 instance found in AutoScaling Group ${ASG_NAME}" >&2
     exit 1
   fi
 
@@ -37,8 +49,32 @@ get_instance_info() {
     --output text)
 }
 
+# Writes the admin kubeconfig of the node (SSH_OPTS, PRIVATE_IP) to $1, readable by the user only.
+fetch_kubeconfig() {
+  local kubeconfig_file="$1"
+  local temp_file
+
+  mkdir -p "$(dirname "${kubeconfig_file}")"
+  temp_file=$(mktemp "${kubeconfig_file}.XXXXXX")
+  if ! ssh "${SSH_OPTS[@]}" "root@${PRIVATE_IP}" "cat /etc/rancher/k3s/k3s.yaml" |
+    sed 's|server: https://.*:6443|server: https://localhost:6443|' > "${temp_file}"; then
+    rm -f "${temp_file}"
+    echo "Error: Could not read the kubeconfig from ${INSTANCE_ID}" >&2
+    exit 1
+  fi
+  mv "${temp_file}" "${kubeconfig_file}"
+}
+
 cmd_deploy() {
   local kubeconfig_file="target/kubeconfig"
+
+  # Keep the credentials out of the trace.
+  set +x
+  : "${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER before deploying}"
+  : "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD before deploying}"
+  : "${CLI_PROXY_API_KEY:?Set CLI_PROXY_API_KEY before deploying}"
+  : "${GITHUB_TOKEN:?Set GITHUB_TOKEN before deploying}"
+  set -x
 
   if [ ! -f "${kubeconfig_file}" ]; then
     echo "Error: ${kubeconfig_file} not found." >&2
@@ -58,11 +94,9 @@ cmd_deploy() {
 
   cp -r "${MANIFESTS_DIR}"/* "${TEMP_DIR}/"
 
-  EFS_FILE_SYSTEM_ID=$(aws cloudformation list-exports \
-    --query "Exports[?Name=='${PREFIX}-EfsFileSystemId'].Value" \
-    --output text)
+  EFS_FILE_SYSTEM_ID=$(export_value "${PREFIX}-EfsFileSystemId")
 
-  if [ -z "${EFS_FILE_SYSTEM_ID}" ] || [ "${EFS_FILE_SYSTEM_ID}" = "None" ]; then
+  if [ -z "${EFS_FILE_SYSTEM_ID}" ]; then
     echo "Error: EFS File System ID not found in CloudFormation exports" >&2
     exit 1
   fi
@@ -92,15 +126,9 @@ cmd_deploy() {
     sed -i.bak '/^[[:space:]]*- sanplan$/d' "${TEMP_DIR}/kustomization.yaml"
   fi
 
-  COGNITO_USER_POOL_ID=$(aws cloudformation list-exports \
-    --query "Exports[?Name=='${PREFIX}-UserPool'].Value" \
-    --output text)
-  COGNITO_CLIENT_ID=$(aws cloudformation list-exports \
-    --query "Exports[?Name=='${PREFIX}-UserPoolClient'].Value" \
-    --output text)
-  STRIPE_BILLING_QUEUE_URL=$(aws cloudformation list-exports \
-    --query "Exports[?Name=='${PREFIX}-SanplanBillingQueueUrl'].Value" \
-    --output text)
+  COGNITO_USER_POOL_ID=$(export_value "${PREFIX}-UserPool")
+  COGNITO_CLIENT_ID=$(export_value "${PREFIX}-UserPoolClient")
+  STRIPE_BILLING_QUEUE_URL=$(export_value "${PREFIX}-SanplanBillingQueueUrl")
 
   find "${TEMP_DIR}" -type f -name '*.yaml' -exec sed -i \
     -e "s/\${PREFIX}/${PREFIX}/g" \
@@ -118,11 +146,6 @@ cmd_deploy() {
 
   set +x
   echo "Refreshing Kubernetes secrets..."
-  : "${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER before deploying}"
-  : "${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD before deploying}"
-  : "${CLI_PROXY_API_KEY:?Set CLI_PROXY_API_KEY before deploying}"
-  : "${GITHUB_TOKEN:?Set GITHUB_TOKEN before deploying}"
-
   local aws_account_id
   local aws_region
   local ecr_password
@@ -173,12 +196,15 @@ cmd_get_dashboard_token() {
     exit 1
   fi
 
-  mkdir -p target
-  KUBECONFIG="${kubeconfig_file}" kubectl create token dashboard-admin -n kubernetes-dashboard --duration=87600h | tee "${token_file}"
+  # A file from an earlier run keeps its mode, so write to a new one.
+  local temp_file
+  temp_file=$(mktemp "${token_file}.XXXXXX")
+  KUBECONFIG="${kubeconfig_file}" kubectl create token dashboard-admin -n kubernetes-dashboard --duration=87600h | tee "${temp_file}"
+  mv "${temp_file}" "${token_file}"
 }
 
 cmd_port_forward_warmup() {
-  get_instance_info "warmup"
+  get_instance_info warmup
 
   local kubeconfig_file="target/kubeconfig"
 
@@ -194,10 +220,7 @@ cmd_port_forward_warmup() {
     -o PasswordAuthentication=no
   )
 
-  ssh "${SSH_OPTS[@]}" "root@${PRIVATE_IP}" "cat /etc/rancher/k3s/k3s.yaml" | \
-    sed 's|server: https://.*:6443|server: https://localhost:6443|' > "${kubeconfig_file}"
-
-  chmod 600 "${kubeconfig_file}"
+  fetch_kubeconfig "${kubeconfig_file}"
 
   echo "Kubeconfig saved to: ${kubeconfig_file}"
   echo ""
@@ -217,7 +240,7 @@ cmd_port_forward_warmup() {
 }
 
 cmd_port_forward() {
-  get_instance_info
+  get_instance_info healthy
 
   local kubeconfig_file="target/kubeconfig"
 
@@ -234,10 +257,7 @@ cmd_port_forward() {
     -o PasswordAuthentication=no
   )
 
-  ssh "${SSH_OPTS[@]}" "root@${PRIVATE_IP}" "cat /etc/rancher/k3s/k3s.yaml" | \
-    sed 's|server: https://.*:6443|server: https://localhost:6443|' > "${kubeconfig_file}"
-
-  chmod 600 "${kubeconfig_file}"
+  fetch_kubeconfig "${kubeconfig_file}"
 
   echo "Kubeconfig saved to: ${kubeconfig_file}"
   echo ""
@@ -372,8 +392,10 @@ Environment Variables:
   PREFIX                Resource prefix (default: dev-k8s)
   AWS_PROFILE           AWS profile to use
   GRAFANA_ADMIN_USER    Grafana admin username for deploy
-  GRAFANA_ADMIN_PASSWORD Grafana admin password for deploy
+  GRAFANA_ADMIN_PASSWORD  Grafana admin password for deploy
   CLI_PROXY_API_KEY     CLIProxyAPI Bearer API key for n8n workflows
+  GITHUB_TOKEN          GitHub token for n8n workflows
+  DEPLOY_ENV            Environment whose host names deploy uses, dev or prd (default: PREFIX up to the first "-")
 
 Local kubectl access (healthy instance):
   Terminal 1: AWS_PROFILE=conao3.dev.k8s bin/k8s port-forward
@@ -406,7 +428,7 @@ case "${1:-help}" in
   *)
     echo "Error: Unknown command '${1}'" >&2
     echo "" >&2
-    cmd_help
+    cmd_help >&2
     exit 1
     ;;
 esac

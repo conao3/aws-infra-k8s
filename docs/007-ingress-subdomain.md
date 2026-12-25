@@ -5,7 +5,7 @@ This document describes how to configure Traefik Ingress Controller for multi-su
 ## Architecture
 
 ```
-Internet → CloudFront → ALB → Traefik (NodePort 30080) → Ingress Rules → Services → Pods
+Internet → Cloudflare → ALB → Traefik (NodePort 30080) → Ingress Rules → Services → Pods
 ```
 
 **Routing Example**:
@@ -64,136 +64,28 @@ spec:
               number: 80
 ```
 
-## Multi-Subdomain Setup
+## Host Names
 
-To use custom domains with CloudFront, follow these steps:
+`bin/k8s deploy` fills the `${..._HOST}` placeholders of the Ingress manifests: `<app>.sancode.dev` on prd, `<env>-<app>.sancode.dev` elsewhere (app-admin uses `admin`).
 
-### 1. Create ACM Certificate
+- **TLS**: the ALB serves the ACM certificate `*.sancode.dev`, which the `alb` stack creates in ap-northeast-1. It is DNS-validated: add the validation CNAME in Cloudflare (DNS only) while the stack is creating.
+- **DNS**: each host name is a proxied CNAME in Cloudflare that points at the DNS name of the ALB. The security group of the ALB accepts only Cloudflare, so a DNS-only record does not work.
 
-Create a wildcard certificate in **us-east-1** (required for CloudFront):
-
-```bash
-aws acm request-certificate \
-  --domain-name "*.example.com" \
-  --validation-method DNS \
-  --region us-east-1 \
-  --profile conao3.dev.k8s
-```
-
-Get the certificate ARN:
+Read the DNS name of the ALB:
 
 ```bash
-aws acm list-certificates --region us-east-1 --profile conao3.dev.k8s
+AWS_PROFILE=conao3.dev.k8s aws cloudformation describe-stacks \
+  --stack-name dev-k8s-alb \
+  --query 'Stacks[0].Outputs[?OutputKey==`LoadBalancerDnsName`].OutputValue' \
+  --output text
 ```
 
-Add the DNS validation record to Route53 and wait for validation to complete.
-
-### 2. Configure Route53
-
-Create A records for each subdomain pointing to CloudFront:
+Verify:
 
 ```bash
-DISTRIBUTION_DOMAIN=$(aws cloudformation describe-stacks \
-  --stack-name dev-k8s-cloudfront \
-  --region us-east-1 \
-  --query 'Stacks[0].Outputs[?OutputKey==`DistributionDomainName`].OutputValue' \
-  --output text \
-  --profile conao3.dev.k8s)
-
-aws route53 change-resource-record-sets \
-  --hosted-zone-id ZXXXXXXXXXXXXX \
-  --change-batch '{
-    "Changes": [
-      {
-        "Action": "CREATE",
-        "ResourceRecordSet": {
-          "Name": "app1.example.com",
-          "Type": "A",
-          "AliasTarget": {
-            "HostedZoneId": "Z2FDTNDATAQYW2",
-            "DNSName": "'${DISTRIBUTION_DOMAIN}'",
-            "EvaluateTargetHealth": false
-          }
-        }
-      },
-      {
-        "Action": "CREATE",
-        "ResourceRecordSet": {
-          "Name": "app2.example.com",
-          "Type": "A",
-          "AliasTarget": {
-            "HostedZoneId": "Z2FDTNDATAQYW2",
-            "DNSName": "'${DISTRIBUTION_DOMAIN}'",
-            "EvaluateTargetHealth": false
-          }
-        }
-      },
-      {
-        "Action": "CREATE",
-        "ResourceRecordSet": {
-          "Name": "app3.example.com",
-          "Type": "A",
-          "AliasTarget": {
-            "HostedZoneId": "Z2FDTNDATAQYW2",
-            "DNSName": "'${DISTRIBUTION_DOMAIN}'",
-            "EvaluateTargetHealth": false
-          }
-        }
-      }
-    ]
-  }' \
-  --profile conao3.dev.k8s
-```
-
-**Note**: `Z2FDTNDATAQYW2` is the CloudFront hosted zone ID (constant for all CloudFront distributions).
-
-### 3. Update CloudFront Distribution
-
-Add the ACM certificate and alternate domain names to CloudFront.
-
-#### Option A: Manual (AWS Console)
-
-1. Go to CloudFront console
-2. Select your distribution
-3. Click "Edit"
-4. Add alternate domain names: `app1.example.com`, `app2.example.com`, `app3.example.com`
-5. Select the ACM certificate created in step 1
-6. Save changes
-
-#### Option B: Automated (Update cloudfront.clj)
-
-Edit `src/conao3/aws_infra_k8s/cloudfront.clj` and add:
-
-```clojure
-:DistributionConfig
-{
- ;; ... existing config ...
- :ViewerCertificate
- {:AcmCertificateArn "arn:aws:acm:us-east-1:ACCOUNT_ID:certificate/CERT_ID"
-  :SslSupportMethod "sni-only"
-  :MinimumProtocolVersion "TLSv1.2_2021"}
- :Aliases ["app1.example.com" "app2.example.com" "app3.example.com"]
-}
-```
-
-Then redeploy:
-
-```bash
-AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy cloudfront
-```
-
-### 4. Deploy Applications
-
-```bash
-AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
-```
-
-### 5. Verify
-
-```bash
-curl https://app1.example.com
-curl https://app2.example.com
-curl https://app3.example.com
+curl https://dev-app1.sancode.dev
+curl https://dev-app2.sancode.dev
+curl https://dev-app3.sancode.dev
 ```
 
 ## Add New Application
@@ -292,64 +184,30 @@ spec:
               number: 80
 ```
 
-### 2. Add Route53 Record
-
-```bash
-DISTRIBUTION_DOMAIN=$(aws cloudformation describe-stacks \
-  --stack-name dev-k8s-cloudfront \
-  --region us-east-1 \
-  --query 'Stacks[0].Outputs[?OutputKey==`DistributionDomainName`].OutputValue' \
-  --output text \
-  --profile conao3.dev.k8s)
-
-aws route53 change-resource-record-sets \
-  --hosted-zone-id ZXXXXXXXXXXXXX \
-  --change-batch '{
-    "Changes": [
-      {
-        "Action": "CREATE",
-        "ResourceRecordSet": {
-          "Name": "my-app.example.com",
-          "Type": "A",
-          "AliasTarget": {
-            "HostedZoneId": "Z2FDTNDATAQYW2",
-            "DNSName": "'${DISTRIBUTION_DOMAIN}'",
-            "EvaluateTargetHealth": false
-          }
-        }
-      }
-    ]
-  }' \
-  --profile conao3.dev.k8s
+**kustomization.yaml**:
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - service.yaml
+  - deployment.yaml
+  - ingress.yaml
+  - network-policy.yaml
 ```
 
-### 3. Update CloudFront Aliases
+Add `my-app` to the `resources` of `k8s/kustomization.yaml`.
 
-Add `my-app.example.com` to the CloudFront Aliases list (see step 3 above).
+### 2. Add the DNS Record
 
-### 4. Deploy
+Add a proxied CNAME for the host name in Cloudflare that points at the DNS name of the ALB (see [Host Names](#host-names)).
+
+### 3. Deploy
 
 ```bash
 AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
 
-## Access Without Custom Domain
-
-If you don't have a custom domain, you can still access applications via:
-
-**CloudFront URL** (no Host header required):
-```bash
-curl https://xxx.cloudfront.net/
-```
-
-This routes to the default healthcheck Ingress (app1).
-
-**With Host Header**:
-```bash
-curl -H "Host: app1.example.com" https://xxx.cloudfront.net/
-curl -H "Host: app2.example.com" https://xxx.cloudfront.net/
-curl -H "Host: app3.example.com" https://xxx.cloudfront.net/
-```
+A request whose host matches no Ingress goes to app1 through the `healthcheck` Ingress (`k8s/traefik/healthcheck-ingress.yaml`), which also answers the health checks of the ALB.
 
 ## Troubleshooting
 
@@ -378,9 +236,8 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node login 'kubectl get ingressclass'
 
 ### SSL/TLS Issues
 
-- Verify ACM certificate is validated
-- Check CloudFront ViewerCertificate configuration
-- Verify Route53 records point to CloudFront
+- Verify the ACM certificate of the `alb` stack is validated
+- Verify the Cloudflare record is proxied and points at the ALB
 
 ## Advanced Configuration
 
@@ -399,9 +256,7 @@ spec:
 
 ### Rate Limiting
 
-Rate limiting is configured at the CloudFront WAF level (2000 requests per 5 minutes per IP).
-
-For additional rate limiting at the Ingress level, configure Traefik middleware.
+No rate limit is configured for the cluster. To add one at the Ingress level, configure Traefik middleware.
 
 ### Basic Auth
 

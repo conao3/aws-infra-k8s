@@ -547,7 +547,7 @@
              :ssm-versions (:versions stripe-ssm)})
        w))
     (c.util/eshell "sam" "validate" "--lint" "--region" "ap-northeast-1" "--template-file" (str (fs/path file)))
-    (c.util/ensure-stack-deployable stack-name)
+    (c.util/ensure-stack-deployable stack-name "ap-northeast-1")
     (let [overrides (cond-> {:Env (:env param)
                              :Prefix prefix
                              :ApiDomainName (:sanpitch-domain-name param)

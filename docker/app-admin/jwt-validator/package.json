@@ -2,6 +2,10 @@
   "name": "cloudflare-jwt-validator",
   "version": "1.0.0",
   "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
   "dependencies": {
     "jsonwebtoken": "^9.0.3",
     "jwks-rsa": "^4.1.0"

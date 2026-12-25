@@ -14,19 +14,19 @@ Deploy all infrastructure components:
 AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy all
 ```
 
-This deploys:
-- **ap-northeast-1**: Network, ALB, Cluster (k3s), EFS, etc.
-- **us-east-1**: CloudFront + WAF (automatically deployed to us-east-1)
+This deploys, in ap-northeast-1: `network`, `routing`, `security-group`, `cognito`, `s3`, `vm-import`, `github-oidc-provider`, `ecr`, `efs`, `cluster`, `alb`, `eice`, `sanplan-resources` (dev only) and `cli-proxy-api-resources`.
 
-**CloudFront Free Plan Limits:**
-- 1M requests/month
-- 100GB data transfer/month
-- 5 WAF rules max (currently using 3)
-- No overage charges (performance throttling instead)
+Two things have to exist first:
+- the ACM certificate of the Cognito custom domain (`deploy certificate`, in us-east-1)
+- the AMI ID in the SSM parameter `/<prefix>/custom-ami-id`, which `cluster` reads ([004-nixos-ami.md](004-nixos-ami.md))
+
+`DEPLOY_ENV` selects the environment: `dev` (default) or `prd`. Any other value is refused.
 
 ## Deploy Individual Modules
 
 ### Available Modules
+
+`clojure -M -m conao3.aws-infra-k8s help` lists every target.
 
 **Infrastructure (ap-northeast-1):**
 - `s3` - S3 bucket for VM Import
@@ -38,8 +38,6 @@ This deploys:
 - `alb` - Application Load Balancer with Target Group
 - `eice` - EC2 Instance Connect Endpoint
 - `github-oidc-provider` - GitHub Actions OIDC provider (one per account)
-- `github-oidc` - IAM role `<prefix>-github-actions` for the `deploy-app-admin.yml` workflow, trusting that provider only for jobs in the GitHub environment `<env>` of this repository and allowing only image pushes to `<prefix>-app-admin`
-- `app-admin-repository` - ECR repository `<prefix>-app-admin` for the app-admin image
 - `ecr` - ECR repositories for CLIProxyAPI and Sanplan
 - `rds` - RDS PostgreSQL database
 - `cognito` - Shared Cognito User Pool (Google IdP, one app client per app; admin-create-user only). Every env uses a custom domain (`<env>-auth-k8s.sancode.dev`, prd `auth-k8s.sancode.dev`) with an ACM certificate in us-east-1 (`certificate` first)
@@ -52,9 +50,6 @@ This deploys:
 - `sanimmerse-certificate`, `sanimmerse` - sanimmerse cloud (ACM, API Gateway HTTP API + Lambda + DynamoDB + S3 downloads + Stripe events through EventBridge to a billing Lambda with a DLQ when the SSM settings exist). Requires `cognito` first; not included in `deploy all`. See [016-sanimmerse.md](016-sanimmerse.md)
 - `ssh-tunnel` - SSH tunnel instance (not included in `deploy all`)
 - `ami-builder` - Custom NixOS AMI builder: CodeBuild + Lambda (VM Import) + Step Functions; needs `s3` and `vm-import` (not included in `deploy all`). See [004-nixos-ami.md](004-nixos-ami.md)
-
-**Global Resources (us-east-1):**
-- `cloudfront` - CloudFront Distribution + WAF WebACL
 
 ### Deploy Single Module
 
@@ -76,11 +71,11 @@ Modules must be deployed in the following order:
 2. `network`
 3. `routing`
 4. `security-group`
-5. `cluster`, `eice`, `efs`
-6. `alb`
-7. `cloudfront`
+5. `efs`, `eice`
+6. `cluster` (needs `efs` and the custom AMI)
+7. `alb` (attaches its target group to the Auto Scaling group of `cluster`)
 
-The `deploy all` command handles dependencies automatically.
+The `deploy all` command follows this order. A module reads the values of the stacks it depends on from their CloudFormation exports and stops, naming them, when an export is missing.
 
 ## app-admin Image
 
@@ -95,15 +90,7 @@ gh run watch $(gh run list -R conao3/aws-infra-k8s --workflow=deploy-app-admin.y
 
 The job runs in the GitHub environment `dev` or `prd` (deployments only from `master`). It reads the environment variables `AWS_ROLE_ARN` (`arn:aws:iam::<account>:role/<prefix>-github-actions`) and `PREFIX` (`dev-k8s` or `prd-k8s`), and pushes `<prefix>-app-admin:<first 8 characters of the commit>` and `:latest`. For prd, the image links to the prd URLs.
 
-Each account needs these stacks:
-
-```bash
-AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy github-oidc-provider
-AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy app-admin-repository
-AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy github-oidc
-```
-
-The role trusts only the OIDC subject `repo:conao3/aws-infra-k8s:environment:<env>` and allows only `ecr:GetAuthorizationToken` and the push actions on `<prefix>-app-admin`.
+The account needs the GitHub OIDC provider (`deploy github-oidc-provider`), the ECR repository `<prefix>-app-admin` and the role `<prefix>-github-actions`. No module of this repository creates the repository or the role. The role should trust only the OIDC subject `repo:conao3/aws-infra-k8s:environment:<env>` and allow only `ecr:GetAuthorizationToken` and the push actions on `<prefix>-app-admin`.
 
 ## Root Account Resources
 
@@ -147,8 +134,18 @@ All root modules automatically use the `conao3.root` AWS profile.
 After the infrastructure is deployed, deploy Kubernetes applications:
 
 ```bash
+# Terminal 1: keep the Kubernetes API reachable on localhost:6443 and write target/kubeconfig
+AWS_PROFILE=conao3.dev.k8s bin/k8s port-forward
+
+# Terminal 2
+export GRAFANA_ADMIN_USER=admin
+export GRAFANA_ADMIN_PASSWORD='<strong-password>'
+export CLI_PROXY_API_KEY='<cli-proxy-api-key of dev-k8s-secret>'
+export GITHUB_TOKEN='<GitHub token for the n8n workflows>'
 AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
+
+The script stops before it calls AWS when one of the four variables is not set.
 
 This deploys:
 - Traefik Ingress Controller
@@ -156,6 +153,7 @@ This deploys:
 - Kubernetes Dashboard
 - Monitoring stack (Prometheus, Grafana, Node Exporter, kube-state-metrics)
 - AWS EFS CSI Driver
+- app-admin, n8n and, on dev, sanplan
 
 See [006-kubernetes-apps.md](006-kubernetes-apps.md) for details on each application.
 
@@ -182,17 +180,9 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node login 'kubectl get pods -A'
 
 ### Access Verification
 
-Get CloudFront URL:
-
 ```bash
-AWS_PROFILE=conao3.dev.k8s aws cloudformation describe-stacks \
-  --stack-name dev-k8s-cloudfront \
-  --region us-east-1 \
-  --query 'Stacks[0].Outputs[?OutputKey==`DistributionDomainName`].OutputValue' \
-  --output text
+curl https://dev-app1.sancode.dev/
 ```
-
-Access the URL in a browser to verify the application is running.
 
 ## Troubleshooting
 
@@ -242,9 +232,6 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node login \
   'kubectl delete --all deployments,services,ingresses -A'
 
 # Delete infrastructure stacks (in reverse order)
-AWS_PROFILE=conao3.dev.k8s aws cloudformation delete-stack \
-  --stack-name dev-k8s-cloudfront --region us-east-1
-
 AWS_PROFILE=conao3.dev.k8s aws cloudformation delete-stack \
   --stack-name dev-k8s-alb
 

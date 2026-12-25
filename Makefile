@@ -20,7 +20,7 @@ run:
 
 .PHONY: test
 test:
-	./aws-infra-k8s
+	clojure -M:test
 
 .PHONY: update-cloudflare-ips
 update-cloudflare-ips:

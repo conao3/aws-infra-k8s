@@ -143,7 +143,7 @@ case "${1:-login}" in
   *)
     echo "Error: Unknown command '${1}'" >&2
     echo "" >&2
-    cmd_help
+    cmd_help >&2
     exit 1
     ;;
 esac

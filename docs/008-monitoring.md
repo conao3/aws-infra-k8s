@@ -62,7 +62,7 @@ The monitoring stack consists of:
 
 **Features**:
 - Auto-configured Prometheus data source
-- Persistent storage via EFS (AWS) or local-path (kind)
+- Persistent storage on the `grafana-storage` PVC (the default StorageClass: k3s local-path on the node)
 - All dashboards, settings, and users persist across pod restarts
 
 **Credentials**: Set at deploy time via `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD`

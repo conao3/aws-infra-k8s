@@ -44,12 +44,8 @@
           (json/generate-stream writer)))
 
     (c.util/eshell {:env env} "sam" "validate" "--template-file" (str (fs/path file)))
-    (let [exports (->> (-> (c.util/eshell {:out :string :env env} "aws" "cloudformation" "list-exports" "--region" "ap-northeast-1")
-                           :out
-                           (json/parse-string keyword))
-                       :Exports
-                       (map (fn [elm] [(keyword (:Name elm)) (:Value elm)]))
-                       (into {}))]
+    (let [exports (c.util/required-exports {:env env :region "ap-northeast-1"} (-> param :prefix)
+                                           [:CostAnomalySnsTopicArn :ChatbotRoleArn])]
       (c.util/eshell {:env env} "sam" "deploy"
                      "--template-file" (str (fs/path file))
                      "--stack-name" stack-name
@@ -63,8 +59,8 @@
                            :Prefix (-> param :prefix)
                            :SlackWorkspaceId (-> param :slack-workspace-id)
                            :SlackChannelId (-> param :slack-channel-id)
-                           :SnsTopicArn (get exports (keyword (format "%s-%s" (-> param :prefix) "CostAnomalySnsTopicArn")))
-                           :ChatbotRoleArn (get exports (keyword (format "%s-%s" (-> param :prefix) "ChatbotRoleArn")))}
+                           :SnsTopicArn (:CostAnomalySnsTopicArn exports)
+                           :ChatbotRoleArn (:ChatbotRoleArn exports)}
                           (map (fn [[k v]]
                                  (format "%s=\"%s\"" (name k) v)))
                           (str/join " "))))))

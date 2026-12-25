@@ -64,8 +64,6 @@ services.k3s = {
 - NodePort + ALB is simpler and more reliable in AWS
 - ServiceLB (Klipper) is designed for bare metal, not cloud
 
-See [Architecture FAQ](001-architecture.md#why-disable-traefik-and-servicelb) for details.
-
 ## Build and Deploy Custom AMI
 
 The AMI is built in AWS by the `ami-builder` stack (`src/conao3/aws_infra_k8s/ami_builder.clj`), which is not included in `deploy all`. Its Step Functions state machine `<prefix>-ami-builder` runs:
@@ -243,14 +241,13 @@ aws ec2 get-console-output \
 
 ### Update NixOS Version
 
-Edit `nixos/hosts/ec2-image.nix` and update the NixOS version:
+The image is built from the `nixpkgs-nixos` input of `flake.nix`:
 
-```nix
-{
-  system.stateVersion = "25.11";  # Update version
-  # ...
-}
+```bash
+nix flake update nixpkgs-nixos
 ```
+
+`system.stateVersion` in `nixos/nixos-configuration.nix` is not the NixOS version; leave it as it is.
 
 ### Cleanup Old AMIs
 
@@ -259,7 +256,7 @@ List AMIs:
 ```bash
 aws ec2 describe-images \
   --owners self \
-  --filters "Name=name,Values=dev-k8s-*" \
+  --filters "Name=name,Values=nixos-custom-*" \
   --query 'Images[*].[ImageId,Name,CreationDate]' \
   --output table \
   --profile conao3.dev.k8s

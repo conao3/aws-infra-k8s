@@ -9,8 +9,8 @@ This project provides a modular approach to deploying AWS infrastructure for Kub
 ```
 Internet
   ↓ HTTPS
-CloudFront (CDN + WAF Free Plan)
-  ↓ HTTP (CloudFront Prefix List only)
+Cloudflare (DNS, proxy)
+  ↓ HTTPS (IPv6, Cloudflare IP ranges only)
 Application Load Balancer
   ↓ NodePort 30080
 Traefik Ingress Controller
@@ -24,20 +24,17 @@ Kubernetes Pods (k3s on NixOS)
 
 ### Edge Layer
 
-**CloudFront (CDN + WAF)**
-- Global content delivery network
-- HTTPS termination at edge locations
-- WAF with 3 rules (Rate Limit, Geo Block, SQLi Protection)
-- Free Plan: 1M requests/month, 100GB data transfer/month
-- DDoS protection enabled by default
+**Cloudflare**
+- DNS for `sancode.dev`, with the application host names proxied to the ALB
+- Terminates the visitors' HTTPS and connects to the ALB over IPv6
 
 ### Application Layer
 
 **Application Load Balancer**
-- HTTP-only traffic from CloudFront
-- Restricted access via CloudFront Managed Prefix List
-- Single target group pointing to Traefik (NodePort 30080)
-- Health checks on Traefik endpoint
+- Dual-stack without a public IPv4 address, in the public subnets
+- HTTPS listener (443) with an ACM certificate for `*.sancode.dev`; the HTTP listener (80) redirects to HTTPS
+- Its security group accepts only the Cloudflare IPv6 ranges (`resources/cloudflare-ips.edn`)
+- Single target group pointing to Traefik (NodePort 30080), with health checks on Traefik
 
 **Traefik Ingress Controller**
 - Kubernetes-native ingress controller
@@ -51,7 +48,7 @@ Kubernetes Pods (k3s on NixOS)
 - Single-node k3s cluster (can be scaled)
 - NixOS for declarative system configuration
 - Managed via AutoScaling Group
-- Custom AMI built with GitHub Actions
+- Custom AMI built in AWS by the `ami-builder` stack ([004-nixos-ami.md](004-nixos-ami.md))
 
 **Kubernetes Applications**
 - app1, app2, app3: Static HTML applications
@@ -64,24 +61,24 @@ Kubernetes Pods (k3s on NixOS)
 - Cost-effective persistent storage (~$0.19/GB/month)
 - Single-AZ deployment (ap-northeast-1a)
 - AWS EFS CSI Driver for dynamic provisioning
-- Used by Grafana for data persistence
+- Used by n8n for data persistence
 
 **EBS Volumes**
 - Root volume for EC2 instances
-- 10GB gp3 volumes
+- 30GB gp3 volumes
 
 ## Security Features
 
 ### Network Security
 
-1. **CloudFront → ALB Restriction**
-   - ALB accepts traffic only from CloudFront Managed Prefix List
-   - Prevents direct access to ALB
+1. **Cloudflare → ALB Restriction**
+   - The ALB accepts traffic only from the Cloudflare IPv6 ranges
+   - Prevents direct access to the ALB
 
 2. **Security Groups**
    - Minimal open ports
-   - ALB: Port 80 from CloudFront only
-   - EC2: Port 6443 (k8s API), 30000-32767 (NodePorts)
+   - ALB: ports 80 and 443 from Cloudflare only
+   - EC2: port 22 from the EC2 Instance Connect Endpoint, 30000-32767 (NodePorts) from the ALB, 6443 (k8s API) from the same security group
 
 3. **No Public IPs**
    - EC2 instances in private subnets
@@ -89,17 +86,12 @@ Kubernetes Pods (k3s on NixOS)
 
 ### Application Security
 
-1. **WAF Rules**
-   - Rate Limiting: 2000 requests/5min per IP
-   - Geographic Blocking: Allow only JP and US
-   - SQLi Protection: AWS Managed Rule Set
-
-2. **HTTPS Enforcement**
-   - HTTPS enforced at CloudFront edge
+1. **HTTPS Enforcement**
+   - TLS 1.2 or later on the ALB
    - HTTP → HTTPS redirect
 
-3. **DDoS Protection**
-   - Enabled by default on CloudFront
+2. **DDoS Protection**
+   - AWS Shield Standard, enabled by default
 
 ## Region Strategy
 
@@ -115,18 +107,10 @@ Main infrastructure region:
 
 ### us-east-1 (N. Virginia)
 
-Global resources:
-- CloudFront Distribution
-- WAF WebACL (must be in us-east-1 for CloudFront)
-- ACM certificates for CloudFront (if using custom domains)
+- ACM certificate of the Cognito custom domain (`certificate`)
+- Budget, Cost Anomaly Detection and Chatbot of the root account ([003-deployment.md](003-deployment.md#root-account-resources))
 
 ## Cost Optimization
-
-### Free Tier Usage
-
-- CloudFront: Free Plan (1M requests, 100GB transfer/month)
-- WAF: Free Plan (3 rules)
-- EICE: Included in EC2 pricing
 
 ### Cost-Effective Choices
 
@@ -141,10 +125,10 @@ Global resources:
 |----------|------|
 | EC2 t3.medium | ~$40 |
 | ALB | ~$18 |
-| EBS 10GB | ~$1 |
+| EBS 30GB | ~$3 |
 | EFS (per GB) | ~$0.19/GB |
 | Data Transfer | Variable |
-| **Total (minimal)** | **~$59/month** |
+| **Total (minimal)** | **~$61/month** |
 
 ## Scalability Considerations
 
@@ -178,5 +162,4 @@ Global resources:
 
 - [k3s Documentation](https://docs.k3s.io/)
 - [Traefik Documentation](https://doc.traefik.io/traefik/)
-- [AWS CloudFront Free Plan](https://aws.amazon.com/cloudfront/pricing/)
 - [AWS EFS Pricing](https://aws.amazon.com/efs/pricing/)

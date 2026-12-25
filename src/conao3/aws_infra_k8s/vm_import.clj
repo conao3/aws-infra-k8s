@@ -54,18 +54,10 @@
     (a.cfn/list-outputs
      {:VmImportRole {:Ref :VmImportRole}})}))
 
-(defn get-vm-import-bucket [prefix]
-  (-> (c.util/eshell {:out :string}
-                     "aws" "cloudformation" "list-exports"
-                     "--query" (format "Exports[?Name=='%s-VmImportBucket'].Value" prefix)
-                     "--output" "text")
-      :out
-      str/trim))
-
 (defn deploy [param]
   (let [file (fs/file "target/cfn/vm-import.json")
         stack-name (str (-> param :prefix) "-" "vm-import")
-        vm-import-bucket (get-vm-import-bucket (-> param :prefix))]
+        vm-import-bucket (:VmImportBucket (c.util/required-exports (-> param :prefix) [:VmImportBucket]))]
     (fs/create-dirs (fs/parent file))
 
     (c.util/eprintln (format "Write: %s" (fs/path file)))

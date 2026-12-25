@@ -56,15 +56,16 @@ See [007-ingress-subdomain.md](007-ingress-subdomain.md) for Ingress configurati
 - Ingress: Host-based routing
 
 **Hostnames**:
-- app1: `app1.example.com`
-- app2: `app2.example.com`
-- app3: `app3.example.com`
+- app1: `dev-app1.sancode.dev` (prd: `app1.sancode.dev`)
+- app2: `dev-app2.sancode.dev` (prd: `app2.sancode.dev`)
+- app3: `dev-app3.sancode.dev` (prd: `app3.sancode.dev`)
 
 **Add New App**:
 
 1. Create directory `k8s/my-app/`
-2. Add manifests (deployment.yaml, service.yaml, ingress.yaml)
-3. Deploy: `AWS_PROFILE=conao3.dev.k8s bin/k8s deploy`
+2. Add manifests (deployment.yaml, service.yaml, ingress.yaml, network-policy.yaml, kustomization.yaml)
+3. Add `my-app` to `k8s/kustomization.yaml`
+4. Deploy: `AWS_PROFILE=conao3.dev.k8s bin/k8s deploy`
 
 See [007-ingress-subdomain.md](007-ingress-subdomain.md#add-new-application) for details.
 
@@ -258,6 +259,8 @@ http://app3.example.local:30080
 ```bash
 export GRAFANA_ADMIN_USER=admin
 export GRAFANA_ADMIN_PASSWORD='<strong-password>'
+export CLI_PROXY_API_KEY='<cli-proxy-api-key of dev-k8s-secret>'
+export GITHUB_TOKEN='<GitHub token for the n8n workflows>'
 AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
 
@@ -269,12 +272,6 @@ To update an application:
 
 1. Edit manifests in `k8s/<app-name>/`
 2. Redeploy: `AWS_PROFILE=conao3.dev.k8s bin/k8s deploy`
-
-To update only a specific app:
-
-```bash
-AWS_PROFILE=conao3.dev.k8s bin/ssh/node login 'kubectl apply -f /tmp/k8s-manifests/app1/'
-```
 
 ## Troubleshooting
 

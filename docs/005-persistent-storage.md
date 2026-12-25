@@ -76,17 +76,18 @@ spec:
           claimName: my-app-storage
 ```
 
-### Example: Grafana
+### Example: n8n
 
-Grafana uses EFS for data persistence:
+n8n uses EFS for data persistence:
 
 ```yaml
-# k8s/grafana/pvc-efs.yaml
+# k8s/n8n/pvc.yaml
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: grafana-storage-efs
-  namespace: default
+  name: n8n-data
+  labels:
+    app: n8n
 spec:
   accessModes:
   - ReadWriteMany

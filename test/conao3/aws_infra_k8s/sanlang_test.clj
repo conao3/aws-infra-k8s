@@ -299,7 +299,7 @@
         stacks (atom [])
         trimmed (atom [])]
     (with-redefs [util/eshell (fn [& args] (swap! commands conj (vec args)))
-                  util/ensure-stack-deployable (fn [stack] (swap! stacks conj stack))
+                  util/ensure-stack-deployable (fn [stack region] (swap! stacks conj [stack region]))
                   util/ensure-trimmed-ssm-values (fn [path] (swap! trimmed conj path))
                   sanlang/ssm-values (fn [prefix] (is (= "dev-k8s" prefix)) stripe)]
       (with-out-str (sanlang/deploy deploy-param)))
@@ -313,7 +313,7 @@
   (let [{:keys [commands stacks trimmed template]} (run-deploy nil)]
     (is (= [["/approved/tools/cfn-lint" "--regions" "ap-northeast-1" "--template" "target/cfn/sanlang.json"]]
            (take 1 commands)))
-    (is (= ["dev-k8s-sanlang"] stacks))
+    (is (= [["dev-k8s-sanlang" "ap-northeast-1"]] stacks))
     (is (= [] trimmed))
     (is (= ["aws" "cloudformation" "deploy" "--region" "ap-northeast-1"] (take 5 (second commands))))
     (is (every? (set (second commands)) ["ImageTag=release-1" "ApiCodeBucket=artifacts"

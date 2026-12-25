@@ -8,12 +8,12 @@ AWS infrastructure management for Kubernetes using Clojure and CloudFormation.
 
 ## Overview
 
-This project provides a modular, cost-optimized approach to deploying Kubernetes infrastructure on AWS. Built on k3s with NixOS, it delivers a secure, production-ready platform with CloudFront CDN, WAF protection, and integrated monitoring.
+This project provides a modular, cost-optimized approach to deploying Kubernetes infrastructure on AWS. Built on k3s with NixOS, it delivers a secure, production-ready platform behind Cloudflare with integrated monitoring.
 
 ### Key Features
 
-- **Cost-Optimized**: ~$31/month for a complete k8s cluster with monitoring
-- **Secure by Default**: CloudFront WAF, DDoS protection, private subnets, EICE
+- **Cost-Optimized**: ~$61/month for a complete k8s cluster with monitoring
+- **Secure by Default**: ALB reachable only from Cloudflare, private subnets, EICE
 - **Production-Ready**: Multi-app hosting with subdomain routing via Traefik
 - **Fully Declarative**: Infrastructure as Code with Clojure + CloudFormation, NixOS for system config
 - **Complete Monitoring**: Prometheus, Grafana, Node Exporter, kube-state-metrics
@@ -24,8 +24,8 @@ This project provides a modular, cost-optimized approach to deploying Kubernetes
 ```
 Internet
   ↓ HTTPS
-CloudFront (CDN + WAF Free Plan)
-  ↓ HTTP (CloudFront Prefix List only)
+Cloudflare (DNS, proxy)
+  ↓ HTTPS (IPv6, Cloudflare IP ranges only)
 Application Load Balancer
   ↓ NodePort 30080
 Traefik Ingress Controller
@@ -36,23 +36,16 @@ k3s Cluster on NixOS (EC2)
 ```
 
 **Security Features**:
-- CloudFront accessible only from Cloudflare IPs (IP restriction)
-- CloudFront WAF with 4 optimized rules:
-  - Cloudflare IP Only (IP allowlist)
-  - Rate Limit (DDoS/brute-force protection, 2000 req/5min)
-  - AWS Managed Common RuleSet (SQLi, XSS, LFI, etc.)
-  - AWS Managed Known Bad Inputs (Log4Shell, etc.)
-- ALB accessible only from CloudFront (Managed Prefix List)
+- ALB accepts ports 80 and 443 only from the Cloudflare IPv6 ranges in `resources/cloudflare-ips.edn` and has no public IPv4 address
+- HTTPS on the ALB with an ACM certificate for `*.sancode.dev`; HTTP redirects to HTTPS
 - No public IPs on EC2 instances (access via EICE)
+- IMDSv2 required on EC2 instances
 - DDoS protection enabled by default (AWS Shield Standard)
-- HTTPS enforced at CloudFront edge
 
-**Cost Breakdown** (~$68/month):
+**Cost Breakdown** (~$61/month):
 - EC2 t3.medium: ~$40
 - ALB: ~$18
-- EBS 10GB: ~$1
-- CloudFront: $0 (Free tier)
-- WAF: ~$9 (Web ACL $5 + 4 rules $4)
+- EBS 30GB: ~$3
 - EFS: ~$0.19/GB
 
 ## Quick Start
@@ -80,7 +73,7 @@ See [docs/002-prerequisites.md](docs/002-prerequisites.md) for full setup instru
 ### Deploy Infrastructure
 
 ```bash
-# Deploy all infrastructure (VPC, ALB, k3s cluster, CloudFront, etc.)
+# Deploy all infrastructure (VPC, ALB, k3s cluster, EFS, etc.)
 AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy all
 
 # Deploy only the CLIProxyAPI build/deploy resources
@@ -93,19 +86,16 @@ AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy cli-proxy-a
 # Deploy Kubernetes applications (Traefik, apps, monitoring)
 export GRAFANA_ADMIN_USER=admin
 export GRAFANA_ADMIN_PASSWORD='<strong-password>'
+export CLI_PROXY_API_KEY='<cli-proxy-api-key of dev-k8s-secret>'
+export GITHUB_TOKEN='<GitHub token for the n8n workflows>'
 AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
 
 ### Access Your Cluster
 
 ```bash
-# Get CloudFront URL
-AWS_PROFILE=conao3.dev.k8s aws cloudformation describe-stacks \
-  --stack-name dev-k8s-cloudfront --region us-east-1 \
-  --query 'Stacks[0].Outputs[?OutputKey==`DistributionDomainName`].OutputValue' \
-  --output text
-
-# Access applications: https://xxx.cloudfront.net/
+# Access an application through Cloudflare
+curl https://dev-app1.sancode.dev/
 
 # Port forward Grafana
 AWS_PROFILE=conao3.dev.k8s bin/ssh/node grafana
@@ -159,8 +149,8 @@ AWS_PROFILE=conao3.dev.k8s AWS_REGION=ap-northeast-1 \
 
 | Application | Purpose | Access |
 |-------------|---------|--------|
-| **app1, app2, app3** | Sample static HTML apps | Via CloudFront (subdomain routing) |
-| **Traefik** | Ingress Controller | Via CloudFront / ALB only |
+| **app1, app2, app3** | Sample static HTML apps | Via Cloudflare and the ALB (subdomain routing) |
+| **Traefik** | Ingress Controller | Via Cloudflare and the ALB only |
 | **Prometheus** | Metrics collection | NodePort 30900 |
 | **Grafana** | Metrics visualization | NodePort 30300 (credentials set at deploy time) |
 | **Kubernetes Dashboard** | Cluster management UI | NodePort 31353 (HTTPS) |
@@ -172,14 +162,18 @@ AWS_PROFILE=conao3.dev.k8s AWS_REGION=ap-northeast-1 \
 `.github/workflows/ci.yml` runs on every push to `master` and every pull request, offline (no AWS credentials):
 
 ```bash
-# Unit tests and the cost/secret policy guards over every san* template (policy_test.clj)
+# Nix formatting, shellcheck and actionlint (flake.nix); `nix fmt` applies the formatting
+nix build .#checks.x86_64-linux.treefmt --no-link
+# Unit tests, the shell scripts against stub commands, and the cost/secret policy guards over every san* template (policy_test.clj)
 nix develop --command clojure -M:test
 # Every san* template, with and without Stripe/Apple, written to target/cfn-check/ and linted
 nix develop --command clojure -M:write-templates
 for t in target/cfn-check/*.json; do nix develop --command sam validate --lint --region ap-northeast-1 --template-file "$t"; done
 # Vulnerabilities, misconfigurations and secrets (accepted findings: .trivyignore.yaml, read through trivy.yaml)
-nix run nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
+nix run --inputs-from . nixpkgs#trivy -- fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
 ```
+
+`clojure -M:test <namespace>...` runs only those test namespaces. `.github/workflows/app-admin.yml` also runs the tests of the JWT validator (`npm ci && npm test` in `docker/app-admin/jwt-validator`).
 
 Run Trivy on a clean checkout: it scans the working tree, including untracked files.
 
@@ -213,7 +207,7 @@ bin/k8s-local down
 
 ## Available Modules
 
-### Infrastructure Modules (ap-northeast-1)
+`clojure -M -m conao3.aws-infra-k8s help` lists every target. The stacks are in ap-northeast-1, except `certificate`, which is in us-east-1.
 
 | Module | Description |
 |--------|-------------|
@@ -224,10 +218,13 @@ bin/k8s-local down
 | `alb` | Application Load Balancer |
 | `eice` | EC2 Instance Connect Endpoint |
 | `efs` | EFS One Zone for persistent storage |
+| `s3` | Buckets for VM Import and the Sanplan user data |
+| `vm-import` | VM Import service role `vmimport` (needs `s3`) |
+| `ecr` | ECR repositories for CLIProxyAPI and Sanplan |
+| `ami-builder` | Custom NixOS AMI builder (needs `s3` and `vm-import`, not in `all`) |
+| `certificate` | ACM certificate for the Cognito custom domain, in us-east-1 (not in `all`) |
 | `rds` | RDS PostgreSQL (optional) |
 | `cognito` | Shared Cognito User Pool with Google IdP and per-app clients (optional) |
-| `app-admin-repository` | ECR repository `<prefix>-app-admin` for the app-admin image |
-| `github-oidc` | IAM role `<prefix>-github-actions` that the `deploy-app-admin.yml` job in the GitHub environment `<env>` assumes; it can only push images to `<prefix>-app-admin` (needs `github-oidc-provider`) |
 | `github-oidc-provider` | GitHub Actions OIDC provider only, for the per-product roles (optional, one per account) |
 | `sanplan-resources` | Sanplan CodeBuild + Step Functions (optional) |
 | `cli-proxy-api-resources` | CLIProxyAPI CodeBuild + Step Functions (optional) |
@@ -237,12 +234,6 @@ bin/k8s-local down
 | `sanimmerse-agent-upload` | IAM role the sanimmerse `Deploy agent executables` workflow assumes to put the agent executables in the downloads bucket (optional, needs `github-oidc-provider` and `sanimmerse`, not in `all`) |
 | `sanpitch` | sanpitch: HTTP API + JVM Clojure Lambda + DynamoDB + S3 assets, Stripe events through an EventBridge rule invoking a billing Lambda when the SSM settings exist; separate `sanpitch-certificate` stack, needs `cognito`, not in `all`. See [021-sanpitch.md](docs/021-sanpitch.md). |
 | `sanlang` | Optional Sanlang server inference: regional REST streaming API, x86_64 container/zip Lambdas and DynamoDB usage, control and audit tables, Stripe events through an EventBridge rule invoking a billing Lambda when the SSM settings exist; separate `sanlang-repository` and `sanlang-certificate` stacks, needs `cognito`, not in `all`. See [017-sanlang.md](docs/017-sanlang.md). |
-
-### Global Modules (us-east-1)
-
-| Module | Description |
-|--------|-------------|
-| `cloudfront` | CloudFront Distribution + WAF |
 
 ### Deploy Single Module
 
@@ -259,13 +250,15 @@ AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy <module-nam
 # Then redeploy
 export GRAFANA_ADMIN_USER=admin
 export GRAFANA_ADMIN_PASSWORD='<strong-password>'
+export CLI_PROXY_API_KEY='<cli-proxy-api-key of dev-k8s-secret>'
+export GITHUB_TOKEN='<GitHub token for the n8n workflows>'
 AWS_PROFILE=conao3.dev.k8s bin/k8s deploy
 ```
 
 ### Add New Application
 
-1. Create `k8s/my-app/` with deployment.yaml, service.yaml, ingress.yaml
-2. Deploy: `GRAFANA_ADMIN_USER=admin GRAFANA_ADMIN_PASSWORD='<strong-password>' AWS_PROFILE=conao3.dev.k8s bin/k8s deploy`
+1. Create `k8s/my-app/` with deployment.yaml, service.yaml, ingress.yaml, network-policy.yaml and kustomization.yaml, and add `my-app` to `k8s/kustomization.yaml`
+2. Deploy as in [Update Applications](#update-applications)
 
 See [007-ingress-subdomain.md](docs/007-ingress-subdomain.md#add-new-application) for details.
 
@@ -285,12 +278,14 @@ AWS_PROFILE=conao3.dev.k8s bin/ssh/node login 'kubectl top nodes'
 ### Update Cloudflare IP List
 
 ```bash
-# Update Cloudflare IP ranges used for CloudFront WAF IP restriction
+# Update resources/cloudflare-ips.edn from the ranges that Cloudflare publishes
 make update-cloudflare-ips
 
-# Then redeploy CloudFront stack
-AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy cloudfront
+# Then redeploy the ALB security group
+AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy security-group
 ```
+
+The `sanrecap`, `sanchoris`, `sanmemory`, `sanpitch` and `sanstackfarm` templates read the same file; redeploy them as well.
 
 ### Push the app-admin Image
 
@@ -345,7 +340,7 @@ AWS_PROFILE=conao3.dev.k8s aws cloudformation describe-stack-events \
 
 ## Technologies Used
 
-- **Infrastructure**: AWS (EC2, VPC, ALB, CloudFront, EFS, WAF)
+- **Infrastructure**: AWS (EC2, VPC, ALB, EFS)
 - **Kubernetes**: k3s (lightweight Kubernetes)
 - **OS**: NixOS (declarative system configuration)
 - **Ingress**: Traefik (v2.11)
@@ -372,11 +367,12 @@ AWS_PROFILE=conao3.dev.k8s aws cloudformation describe-stack-events \
 │       ├── network.clj     # VPC, subnets
 │       ├── alb.clj         # Load balancer
 │       ├── cluster.clj     # k3s cluster
-│       └── cloudfront.clj  # CDN + WAF
+│       └── ...
 ├── bin/                     # Helper scripts
-│   ├── image               # AMI build/upload
-│   ├── k8s/                # k8s deployment scripts
-│   └── ssh/                # SSH access scripts
+│   ├── image               # Roll out the custom AMI
+│   ├── k8s                 # Deploy to and port-forward from the cluster
+│   ├── k8s-local           # The same manifests on a local kind cluster
+│   └── ssh/node            # SSH access
 └── README.md                # This file
 ```
 

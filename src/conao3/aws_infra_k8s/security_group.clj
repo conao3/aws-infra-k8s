@@ -124,12 +124,8 @@
           (json/generate-stream writer)))
 
     (c.util/eshell "sam" "validate" "--template-file" (str (fs/path file)))
-    (let [exports (->> (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports")
-                           :out
-                           (json/parse-string keyword))
-                       :Exports
-                       (map (fn [elm] [(keyword (:Name elm)) (:Value elm)]))
-                       (into {}))]
+    (let [exports (c.util/required-exports (-> param :prefix)
+                                           [:Vpc])]
       (c.util/ensure-stack-deployable stack-name)
       (c.util/eshell "sam" "deploy"
                      "--template-file" (str (fs/path file))
@@ -141,7 +137,7 @@
                      "--parameter-overrides"
                      (->> {:Env (-> param :env)
                            :Prefix (-> param :prefix)
-                           :Vpc (get exports (keyword (format "%s-%s" (-> param :prefix) (name :Vpc))))}
+                           :Vpc (:Vpc exports)}
                           (map (fn [[k v]]
                                  (format "%s=\"%s\"" (name k) v)))
                           (str/join " "))))))

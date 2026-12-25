@@ -2,6 +2,7 @@
   (:require
    [clojure.string :as str]
    [conao3.aws-infra-k8s.deploy-guard :as c.deploy-guard]
+   [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra-k8s.network :as c.network]
    [conao3.aws-infra-k8s.routing :as c.routing]
    [conao3.aws-infra-k8s.security-group :as c.security-group]
@@ -33,116 +34,136 @@
    [conao3.aws-infra-k8s.sanstackfarm :as c.sanstackfarm])
   (:gen-class))
 
-(defn parse-args [args]
-  (loop [remaining args
-         result {}]
-    (if (empty? remaining)
-      result
-      (let [[flag value & rest] remaining]
-        (if (str/starts-with? (or flag "") "--")
-          (recur rest (assoc result (keyword (subs flag 2)) value))
-          (recur rest result))))))
+(def template-targets
+  "Target name to the function that writes its template without calling AWS."
+  (sorted-map
+   "sanchoris" #'c.sanchoris/template
+   "sanfreceipt" #'c.sanfreceipt/template
+   "sanimmerse" #'c.sanimmerse/template
+   "sanlab" #'c.sanlab/template
+   "sanlang" #'c.sanlang/template
+   "sanmemory" #'c.sanmemory/template
+   "sanpdf" #'c.sanpdf/template
+   "sanpitch" #'c.sanpitch/template
+   "sanstackfarm" #'c.sanstackfarm/template))
+
+(defn- deploy-network [param]
+  (c.network/deploy (merge param {:vpc "10.0.0.0/16"})))
+
+(def deploy-targets
+  "Target name to its deploy function. Targets in deploy-guard/guarded-targets run through the dev-before-prd guard."
+  (sorted-map
+   ;; network
+   "network" #'deploy-network
+   "routing" #'c.routing/deploy
+   "security-group" #'c.security-group/deploy
+
+   ;; independent stacks
+   "cognito" #'c.cognito/deploy
+   "s3" #'c.s3/deploy
+   "vm-import" #'c.vm-import/deploy
+   "github-oidc-provider" #'c.github-oidc/deploy-provider
+   "ecr" #'c.ecr/deploy
+
+   ;; stacks that read the exports of network and security-group
+   "cluster" #'c.cluster/deploy
+   "alb" #'c.alb/deploy
+   "ssh-tunnel" #'c.ssh-tunnel/deploy
+   "ami-builder" #'c.ami-builder/deploy
+   "eice" #'c.eice/deploy
+   "rds" #'c.rds/deploy
+   "efs" #'c.efs/deploy
+   "sanplan-resources" #'c.sanplan-resources/deploy
+   "cli-proxy-api-resources" #'c.cli-proxy-api-resources/deploy
+   "electrobunmacs-resources" #'c.electrobunmacs-resources/deploy
+
+   ;; ACM certificates
+   "certificate" #'c.certificate/deploy
+   "sanrecap-certificate" #'c.certificate/deploy-sanrecap
+   "sanchoris-certificate" #'c.certificate/deploy-sanchoris
+   "sanfreceipt-certificate" #'c.certificate/deploy-sanfreceipt
+   "sanimmerse-certificate" #'c.certificate/deploy-sanimmerse
+   "sanlang-certificate" #'c.certificate/deploy-sanlang
+   "sanmemory-certificate" #'c.certificate/deploy-sanmemory
+   "sanlab-certificate" #'c.certificate/deploy-sanlab
+   "sanlab-preview-certificate" #'c.certificate/deploy-sanlab-preview
+   "sanpdf-certificate" #'c.certificate/deploy-sanpdf
+   "sanpitch-certificate" #'c.certificate/deploy-sanpitch
+   "sanstackfarm-certificate" #'c.certificate/deploy-sanstackfarm
+
+   ;; products outside k8s (API Gateway + Lambda + DynamoDB); never part of `all`
+   "sanrecap" #'c.sanrecap/deploy
+   "sanchoris" #'c.sanchoris/deploy
+   "sanfreceipt-repository" #'c.sanfreceipt/deploy-repository
+   "sanfreceipt" #'c.sanfreceipt/deploy
+   "sanimmerse" #'c.sanimmerse/deploy
+   "sanimmerse-agent-upload" #'c.sanimmerse/deploy-agent-upload
+   "sanlang-repository" #'c.sanlang/deploy-repository
+   "sanlang" #'c.sanlang/deploy
+   "sanmemory" #'c.sanmemory/deploy
+   "sanlab" #'c.sanlab/deploy
+   "sanpdf" #'c.sanpdf/deploy
+   "sanpitch" #'c.sanpitch/deploy
+   "sanstackfarm" #'c.sanstackfarm/deploy))
+
+(defn all-targets
+  "Targets of `deploy all` in env, each after the targets whose exports it reads."
+  [env]
+  (cond-> ["network" "routing" "security-group" "cognito" "s3" "vm-import" "github-oidc-provider" "ecr"
+           "efs" "cluster" "alb" "eice"]
+    (not= "prd" env) (conj "sanplan-resources")
+    true (conj "cli-proxy-api-resources")))
+
+(defn usage []
+  (str "Usage: clojure -M -m conao3.aws-infra-k8s <command>\n\n"
+       "Commands:\n"
+       "  deploy <target> [--name value ...]  Deploy a stack, or `all` for the cluster stacks\n"
+       "  template <target>                   Write the template of a product stack without calling AWS\n"
+       "  help                                Show this message\n\n"
+       "Environment variables:\n"
+       "  DEPLOY_ENV   dev (default) or prd\n"
+       "  AWS_PROFILE  AWS profile of that environment\n\n"
+       "Deploy targets:\n  all\n  " (str/join "\n  " (keys deploy-targets)) "\n\n"
+       "Template targets:\n  " (str/join "\n  " (keys template-targets))))
+
+(defn- unknown [kind value]
+  (c.util/usage-error (if value
+                        (format "unknown %s: %s (run `help` for the list)" kind value)
+                        (format "missing %s (run `help` for the list)" kind))))
 
 (defn run [args param]
-  (let [[command & rest-args] args]
+  (let [[command target & options] args]
     (case command
-      "template" (case (first rest-args)
-                   "sanchoris" (c.sanchoris/template param)
-                   "sanfreceipt" (c.sanfreceipt/template param)
-                   "sanimmerse" (c.sanimmerse/template param)
-                   "sanlang" (c.sanlang/template param)
-                   "sanmemory" (c.sanmemory/template param)
-                   "sanlab" (c.sanlab/template param)
-                   "sanpdf" (c.sanpdf/template param)
-                   "sanpitch" (c.sanpitch/template param)
-                   "sanstackfarm" (c.sanstackfarm/template param))
-      "deploy" (let [target (first rest-args)
-                     parsed-args (parse-args (rest rest-args))
-                     param (merge param parsed-args)]
-                 (case target
-                   ;; network
-                   "network" (c.network/deploy
-                              (merge param {:vpc "10.0.0.0/16"}))
-                   "routing" (c.routing/deploy param)
-                   "security-group" (c.security-group/deploy param)
+      ("help" "--help" "-h") (println (usage))
+      "template" (if-let [write-template (get template-targets target)]
+                   (write-template param)
+                   (throw (unknown "template target" target)))
+      "deploy" (let [options (c.util/parse-args options)
+                     _ (when (some #{:env :prefix} (keys options))
+                         (throw (c.util/usage-error "--env and --prefix cannot be set: select the environment with DEPLOY_ENV")))
+                     param (merge param options)]
+                 (if (= "all" target)
+                   (doseq [target (all-targets (:env param))]
+                     (run ["deploy" target] param))
+                   (let [deploy (or (get deploy-targets target)
+                                    (throw (unknown "deploy target" target)))]
+                     (if (c.deploy-guard/guarded-target? target)
+                       (c.deploy-guard/deploy-with-guard target param #(deploy param))
+                       (deploy param)))))
+      (throw (unknown "command" command)))))
 
-                   ;; other independent stacks
-                   "cognito" (c.cognito/deploy param)
-                   "s3" (c.s3/deploy param)
-                   "vm-import" (c.vm-import/deploy param)
-                   "github-oidc-provider" (c.github-oidc/deploy-provider param)
-                   "ecr" (c.ecr/deploy param)
+(defn deploy-env
+  "The environment named by the value of DEPLOY_ENV: dev when it is not set. Throws for anything but dev and prd."
+  [value]
+  (let [env (or value "dev")]
+    (when-not (#{"dev" "prd"} env)
+      (throw (c.util/usage-error (format "DEPLOY_ENV must be dev or prd, not \"%s\"" env))))
+    env))
 
-                   ;; depends on network
-                   "cluster" (c.cluster/deploy param)
-                   "alb" (c.alb/deploy param)
-                   "ssh-tunnel" (c.ssh-tunnel/deploy param)
-                   "ami-builder" (c.ami-builder/deploy param)
-                   "eice" (c.eice/deploy param)
-                   "rds" (c.rds/deploy param)
-                   "efs" (c.efs/deploy param)
-                   "sanplan-resources" (c.sanplan-resources/deploy param)
-                   "cli-proxy-api-resources" (c.cli-proxy-api-resources/deploy param)
-                   "electrobunmacs-resources" (c.electrobunmacs-resources/deploy param)
-                   "certificate" (c.certificate/deploy param)
-                   "sanrecap-certificate" (c.certificate/deploy-sanrecap param)
-                   "sanchoris-certificate" (c.certificate/deploy-sanchoris param)
-                   "sanfreceipt-certificate" (c.certificate/deploy-sanfreceipt param)
-                   "sanimmerse-certificate" (c.certificate/deploy-sanimmerse param)
-                   "sanlang-certificate" (c.certificate/deploy-sanlang param)
-                   "sanmemory-certificate" (c.certificate/deploy-sanmemory param)
-                   "sanlab-certificate" (c.certificate/deploy-sanlab param)
-                   "sanlab-preview-certificate" (c.certificate/deploy-sanlab-preview param)
-                   "sanpdf-certificate" (c.certificate/deploy-sanpdf param)
-                   "sanpitch-certificate" (c.certificate/deploy-sanpitch param)
-                   "sanstackfarm-certificate" (c.certificate/deploy-sanstackfarm param)
-
-                   ;; k8s に載せない (API Gateway + Cognito + WAF + Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanrecap" (c.deploy-guard/deploy-with-guard "sanrecap" param #(c.sanrecap/deploy param))
-                   ;; k8s に載せない (API Gateway + Lambda + DynamoDB + S3 + SQS + EventBridge Scheduler + ECS Fargate)。`all` には含めない
-                   "sanchoris" (c.deploy-guard/deploy-with-guard "sanchoris" param #(c.sanchoris/deploy param))
-                   ;; k8s に載せない (API Gateway の HTTP API + コンテナイメージの Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
-                   "sanfreceipt-repository" (c.sanfreceipt/deploy-repository param)
-                   "sanfreceipt" (c.deploy-guard/deploy-with-guard "sanfreceipt" param #(c.sanfreceipt/deploy param))
-                   ;; k8s に載せない (API Gateway の HTTP API + Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanimmerse" (c.deploy-guard/deploy-with-guard "sanimmerse" param #(c.sanimmerse/deploy param))
-                   "sanimmerse-agent-upload" (c.sanimmerse/deploy-agent-upload param)
-                   "sanlang-repository" (c.sanlang/deploy-repository param)
-                   "sanlang" (c.deploy-guard/deploy-with-guard "sanlang" param #(c.sanlang/deploy param))
-                   ;; k8s に載せない (API Gateway HTTP API + Rust Lambda + DynamoDB main/audit + S3 + Stripe EventBridge)
-                   "sanmemory" (c.deploy-guard/deploy-with-guard "sanmemory" param #(c.sanmemory/deploy param))
-                   ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
-                   "sanlab" (c.deploy-guard/deploy-with-guard "sanlab" param #(c.sanlab/deploy param))
-                   ;; k8s に載せない (API Gateway HTTP API + Lambda + DynamoDB + Stripe EventBridge)。`all` には含めない
-                   "sanpdf" (c.deploy-guard/deploy-with-guard "sanpdf" param #(c.sanpdf/deploy param))
-                   ;; k8s に載せない (API Gateway HTTP API + JVM Lambda + DynamoDB + S3 + Stripe EventBridge)。`all` には含めない
-                   "sanpitch" (c.deploy-guard/deploy-with-guard "sanpitch" param #(c.sanpitch/deploy param))
-                   ;; k8s に載せない (API Gateway HTTP API + JVM Lambda + DynamoDB + StoreKit 2 非同期 billing)。`all` には含めない
-                   "sanstackfarm" (c.deploy-guard/deploy-with-guard "sanstackfarm" param #(c.sanstackfarm/deploy param))
-                   "all" (do
-                           (run ["deploy" "network"] param)
-                           (run ["deploy" "routing"] param)
-                           (run ["deploy" "security-group"] param)
-                           (run ["deploy" "cognito"] param)
-                           (run ["deploy" "s3"] param)
-                           (run ["deploy" "vm-import"] param)
-                           (run ["deploy" "github-oidc-provider"] param)
-                           (run ["deploy" "ecr"] param)
-                           ;; (run ["deploy" "budget"] param)
-                           (run ["deploy" "cluster"] param)
-                           (run ["deploy" "alb"] param)
-                           ;; (run ["deploy" "ssh-tunnel"] param)
-                           ;; (run ["deploy" "ami-builder"] param)
-                           (run ["deploy" "eice"] param)
-                           (run ["deploy" "efs"] param)
-                           (when-not (= "prd" (:env param))
-                             (run ["deploy" "sanplan-resources"] param))
-                           (run ["deploy" "cli-proxy-api-resources"] param)
-                           ))))))
-
-(defn -main [& args]
-  (let [env (or (System/getenv "DEPLOY_ENV") "dev")
-        prefix (format "%s-%s" env "k8s")
+(defn environment-param
+  "Parameters shared by every target in env."
+  [env]
+  (let [prefix (format "%s-%s" env "k8s")
         cognito-domain (if (= env "prd") "auth-k8s.sancode.dev" (format "%s-auth-k8s.sancode.dev" env))
         sanrecap-domain (if (= env "prd") "sanrecap.sancode.dev" (format "%s-sanrecap.sancode.dev" env))
         sanchoris-domain (if (= env "prd") "sanchoris.sancode.dev" (format "%s-sanchoris.sancode.dev" env))
@@ -160,27 +181,30 @@
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
                       ["admin" "n8n"]
-                      ["dev-app1" "dev-app2" "dev-app3" "dev-admin" "dev-sanplan" "dev-n8n" "dev-cli-proxy-api"])
-        param {:env env
-               :prefix prefix
-               :domain-name cognito-domain
-               :sanrecap-domain-name sanrecap-domain
-               :sanchoris-domain-name sanchoris-domain
-               :sanchoris-channel-domain-name sanchoris-channel-domain
-               :sanfreceipt-domain-name sanfreceipt-domain
-               :sanimmerse-domain-name sanimmerse-domain
-               :sanmemory-domain-name sanmemory-domain
-               :sanlab-domain-name sanlab-domain
-               :sanlab-preview-domain-name sanlab-preview-domain
-               :sanpdf-domain-name sanpdf-domain
-               :sanpitch-domain-name sanpitch-domain
-               :sanstackfarm-domain-name sanstackfarm-domain
-               :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
-               :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
-                                       (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))
-               :sanseek-web-origin (System/getenv "SANSEEK_WEB_ORIGIN")
-               :alb-certificate-domain-name "*.sancode.dev"
-               :StripeEventSourceName stripe-event-source
-               :domain-aliases (str/join "," (map #(format "%s.sancode.dev" %) app-domains))}]
-    (run args param)
-    (shutdown-agents)))
+                      ["dev-app1" "dev-app2" "dev-app3" "dev-admin" "dev-sanplan" "dev-n8n" "dev-cli-proxy-api"])]
+    {:env env
+     :prefix prefix
+     :domain-name cognito-domain
+     :sanrecap-domain-name sanrecap-domain
+     :sanchoris-domain-name sanchoris-domain
+     :sanchoris-channel-domain-name sanchoris-channel-domain
+     :sanfreceipt-domain-name sanfreceipt-domain
+     :sanimmerse-domain-name sanimmerse-domain
+     :sanmemory-domain-name sanmemory-domain
+     :sanlab-domain-name sanlab-domain
+     :sanlab-preview-domain-name sanlab-preview-domain
+     :sanpdf-domain-name sanpdf-domain
+     :sanpitch-domain-name sanpitch-domain
+     :sanstackfarm-domain-name sanstackfarm-domain
+     :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
+     :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")
+                             (if (= env "prd") "https://sanlang.sancode.dev" (format "https://%s-sanlang.sancode.dev" env)))
+     :sanseek-web-origin (System/getenv "SANSEEK_WEB_ORIGIN")
+     :alb-certificate-domain-name "*.sancode.dev"
+     :StripeEventSourceName stripe-event-source
+     :domain-aliases (str/join "," (map #(format "%s.sancode.dev" %) app-domains))}))
+
+(defn -main [& args]
+  (let [status (c.util/run-cli #(run args (environment-param (deploy-env (System/getenv "DEPLOY_ENV")))))]
+    (shutdown-agents)
+    (when-not (zero? status) (System/exit status))))

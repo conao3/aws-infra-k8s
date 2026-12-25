@@ -15,6 +15,34 @@
       (apply eprintln args)))
   (apply process/shell args))
 
+(defn usage-error
+  "An ex-info for a wrong command line; `run-cli` prints its message without a stack trace."
+  [message]
+  (ex-info message {:type ::usage}))
+
+(defn parse-args
+  "Turns `--name value` pairs into a map. Throws a usage error for a flag without a value and for any other argument."
+  [args]
+  (loop [[flag value & more :as remaining] args
+         result {}]
+    (cond
+      (empty? remaining) result
+      (not (re-matches #"--.+" flag)) (throw (usage-error (str "unexpected argument: " flag)))
+      (or (nil? value) (str/starts-with? value "--")) (throw (usage-error (str "missing value for " flag)))
+      :else (recur more (assoc result (keyword (subs flag 2)) value)))))
+
+(defn run-cli
+  "Calls f. Prints the message of a usage error and returns 2; returns 0 when f returns. Any other exception propagates."
+  [f]
+  (try
+    (f)
+    0
+    (catch clojure.lang.ExceptionInfo e
+      (if (= ::usage (:type (ex-data e)))
+        (do (eprintln (str "Error: " (ex-message e)))
+            2)
+        (throw e)))))
+
 (defn find-export
   "exports (`aws cloudformation list-exports` の `Exports`) から名前が export-name の値を返す。無ければ nil。"
   [exports export-name]
@@ -29,6 +57,27 @@
       (json/parse-string true)
       :Exports
       (find-export export-name)))
+
+(defn required-exports
+  "Map of each key in ks to the value of the CloudFormation export `<prefix>-<key>`. Throws, naming them, when any is
+   missing, so that no stack is deployed with an empty parameter. opts are eshell options (`:env`); `:region` selects
+   the region of the exports (default: the region of the AWS profile)."
+  ([prefix ks] (required-exports {} prefix ks))
+  ([{:keys [region] :as opts} prefix ks]
+   (let [exports (-> (apply eshell (assoc (dissoc opts :region) :out :string)
+                            (cond-> ["aws" "cloudformation" "list-exports" "--output" "json"]
+                              region (conj "--region" region)))
+                     :out
+                     (json/parse-string true)
+                     :Exports)
+         export-name #(format "%s-%s" prefix (name %))
+         values (into {} (map (fn [k] [k (find-export exports (export-name k))])) ks)
+         missing (mapv export-name (filter #(str/blank? (values %)) ks))]
+     (when (seq missing)
+       (throw (ex-info (str "CloudFormation exports not found (deploy the stacks that export them first): "
+                            (str/join " " missing))
+                       {:missing missing})))
+     values)))
 
 (defn ensure-no-secure-strings
   "parameters (`aws ssm get-parameters*` の `Parameters`) に SecureString があれば名前を挙げて止める
@@ -58,7 +107,7 @@
                       {:untrimmed untrimmed})))))
 
 (defn ssm-param-path
-  "`/${Prefix}/<product>/<name>` (Fn::Sub) — the name a Lambda receives in `<ENV>_SSM_PARAM` and reads at cold start."
+  "`/${Prefix}/<product>/<name>` (Fn::Sub): the name a Lambda receives in `<ENV>_SSM_PARAM` and reads at cold start."
   [product name]
   {"Fn::Sub" (format "/${Prefix}/%s/%s" product name)})
 
@@ -93,42 +142,55 @@
       :Resource (mapv #(hash-map "Fn::Sub" (format "arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:parameter/${Prefix}/%s/%s" product %))
                       names)}]))
 
-(defn get-stack-status [stack-name]
-  (->> (or (-> (eshell {:out :string :continue true} "aws" "cloudformation" "describe-stacks" "--stack-name" stack-name)
-               :out
-               (json/parse-string keyword)
-               :Stacks)
-           [])
-       first
-       :StackStatus))
+(defn- region-args [region]
+  (when region ["--region" region]))
 
-(defn ensure-stack-deployable [stack-name]
-  (let [status (get-stack-status stack-name)]
-    (case status
-      "UPDATE_ROLLBACK_FAILED"
-      (do
-        (eprintln (format "Stack %s is in UPDATE_ROLLBACK_FAILED state. Attempting to continue rollback..." stack-name))
-        (eshell "aws" "cloudformation" "continue-update-rollback" "--stack-name" stack-name "--resources-to-skip" "")
-        (eprintln "Waiting for rollback to complete...")
-        (eshell "aws" "cloudformation" "wait" "stack-rollback-complete" "--stack-name" stack-name)
-        (eprintln "Rollback complete. Stack is now deployable."))
+(defn get-stack-status
+  "StackStatus of stack-name in region (default: the region of the AWS profile), or nil when the stack does not exist.
+   Throws when the status cannot be read (expired credentials, no permission)."
+  ([stack-name] (get-stack-status stack-name nil))
+  ([stack-name region]
+   (let [{:keys [exit out err]} (apply eshell {:out :string :err :string :continue true}
+                                       "aws" "cloudformation" "describe-stacks" "--stack-name" stack-name
+                                       "--output" "json" (region-args region))]
+     (cond
+       (zero? exit) (-> (json/parse-string out true) :Stacks first :StackStatus)
+       (str/includes? (str err) "does not exist") nil
+       :else (throw (ex-info (format "cannot read the status of stack %s: %s" stack-name (str/trim (str err)))
+                             {:stack-name stack-name :exit exit}))))))
 
-      "ROLLBACK_COMPLETE"
-      (do
-        (eprintln (format "Stack %s is in ROLLBACK_COMPLETE state. Deleting stack..." stack-name))
-        (eshell "aws" "cloudformation" "delete-stack" "--stack-name" stack-name)
-        (eprintln "Waiting for stack deletion to complete...")
-        (eshell "aws" "cloudformation" "wait" "stack-delete-complete" "--stack-name" stack-name)
-        (eprintln "Stack deleted. Ready to deploy."))
+(defn ensure-stack-deployable
+  "Brings stack-name in region (default: the region of the AWS profile) to a state that accepts a deploy, or throws when
+   that needs manual intervention."
+  ([stack-name] (ensure-stack-deployable stack-name nil))
+  ([stack-name region]
+   (let [status (get-stack-status stack-name region)
+         cloudformation (fn [& args]
+                          (apply eshell "aws" "cloudformation" (concat args ["--stack-name" stack-name] (region-args region))))]
+     (case status
+       "UPDATE_ROLLBACK_FAILED"
+       (do
+         (eprintln (format "Stack %s is in UPDATE_ROLLBACK_FAILED state. Attempting to continue rollback..." stack-name))
+         (cloudformation "continue-update-rollback")
+         (eprintln "Waiting for rollback to complete...")
+         (cloudformation "wait" "stack-rollback-complete")
+         (eprintln "Rollback complete. Stack is now deployable."))
 
-      "DELETE_FAILED"
-      (do
-        (eprintln (format "Stack %s is in DELETE_FAILED state. This requires manual intervention." stack-name))
-        (eprintln "Please check the stack in AWS Console and manually resolve the issue."))
+       "ROLLBACK_COMPLETE"
+       (do
+         (eprintln (format "Stack %s is in ROLLBACK_COMPLETE state. Deleting stack..." stack-name))
+         (cloudformation "delete-stack")
+         (eprintln "Waiting for stack deletion to complete...")
+         (cloudformation "wait" "stack-delete-complete")
+         (eprintln "Stack deleted. Ready to deploy."))
 
-      "DELETE_IN_PROGRESS"
-      (do
-        (eprintln "Waiting for stack deletion to complete...")
-        (eshell "aws" "cloudformation" "wait" "stack-delete-complete" "--stack-name" stack-name))
+       "DELETE_FAILED"
+       (throw (ex-info (format "stack %s is in DELETE_FAILED state: resolve it in the AWS console, then deploy again" stack-name)
+                       {:stack-name stack-name :status status}))
 
-      (eprintln (format "Stack %s status: %s" stack-name (or status "DOES_NOT_EXIST"))))))
+       "DELETE_IN_PROGRESS"
+       (do
+         (eprintln "Waiting for stack deletion to complete...")
+         (cloudformation "wait" "stack-delete-complete"))
+
+       (eprintln (format "Stack %s status: %s" stack-name (or status "DOES_NOT_EXIST")))))))

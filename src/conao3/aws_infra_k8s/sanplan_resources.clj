@@ -365,12 +365,8 @@
           (json/generate-stream writer)))
 
     (c.util/eshell "sam" "validate" "--template-file" (str (fs/path file)))
-    (let [exports (->> (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports")
-                           :out
-                           (json/parse-string keyword))
-                       :Exports
-                       (map (fn [elm] [(keyword (:Name elm)) (:Value elm)]))
-                       (into {}))]
+    (let [exports (c.util/required-exports (-> param :prefix)
+                                           [:Vpc :SubnetPriA :SubnetPriC :SubnetPriD :SecurityGroupApp :UserPool :UserPoolClient])]
       (c.util/ensure-stack-deployable stack-name)
       (c.util/eshell "sam" "deploy"
                      "--template-file" (str (fs/path file))
@@ -384,11 +380,7 @@
                            {:Env (-> param :env)
                             :Prefix (-> param :prefix)
                             :StripeEventSourceName (or (-> param :StripeEventSourceName) "")}
-                           (->> [:Vpc :SubnetPriA :SubnetPriC :SubnetPriD :SecurityGroupApp
-                                 :UserPool :UserPoolClient]
-                                (map (fn [k]
-                                       [k (get exports (keyword (format "%s-%s" (-> param :prefix) (name k))))]))
-                                (into {})))
+                           exports)
                           (map (fn [[k v]]
                                  (format "%s=\"%s\"" (name k) v)))
                           (str/join " "))))))

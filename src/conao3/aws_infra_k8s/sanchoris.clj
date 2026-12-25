@@ -1016,7 +1016,7 @@
       (aws "cloudformation" "create-change-set"
            "--stack-name" stack-name
            "--change-set-name" change-set
-           "--change-set-type" (if (c.util/get-stack-status stack-name) "UPDATE" "CREATE")
+           "--change-set-type" (if (c.util/get-stack-status stack-name "ap-northeast-1") "UPDATE" "CREATE")
            "--capabilities" "CAPABILITY_IAM" "CAPABILITY_AUTO_EXPAND"
            "--template-url" template-url
            "--parameters" (str "file://" file))
@@ -1040,7 +1040,7 @@
         (when-not (fs/exists? (:llm-zip input))
           (throw (ex-info (format "build the LLM Lambda package in sanchoris first (%s)" (:llm-zip input)) {:file (:llm-zip input)})))
         (timed "sam validate --lint" (lint file))
-        (timed "stack status" (c.util/ensure-stack-deployable stack-name))
+        (timed "stack status" (c.util/ensure-stack-deployable stack-name "ap-northeast-1"))
         (timed "sam package"
           (c.util/eshell "sam" "package" "--region" "ap-northeast-1" "--resolve-s3" "--use-json"
                          "--template-file" (str (fs/path file)) "--output-template-file" (str packaged)))

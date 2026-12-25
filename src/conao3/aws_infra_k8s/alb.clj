@@ -98,12 +98,8 @@
           (json/generate-stream writer)))
 
     (c.util/eshell "sam" "validate" "--template-file" (str (fs/path file)))
-    (let [exports (->> (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports")
-                           :out
-                           (json/parse-string keyword))
-                       :Exports
-                       (map (fn [elm] [(keyword (:Name elm)) (:Value elm)]))
-                       (into {}))]
+    (let [exports (c.util/required-exports (-> param :prefix)
+                                           [:Vpc :SubnetPubA :SubnetPubC :SubnetPubD :SecurityGroupAlb])]
       (c.util/ensure-stack-deployable stack-name)
       (c.util/eshell "sam" "deploy"
                      "--template-file" (str (fs/path file))
@@ -117,22 +113,13 @@
                            {:Env (-> param :env)
                             :Prefix (-> param :prefix)
                             :CertificateDomainName (-> param :alb-certificate-domain-name)}
-                           (->> [:Vpc :SubnetPubA :SubnetPubC :SubnetPubD :SecurityGroupAlb]
-                                (map (fn [k]
-                                       [k (get exports (keyword (format "%s-%s" (-> param :prefix) (name k))))]))
-                                (into {})))
+                           exports)
                           (map (fn [[k v]]
                                  (format "%s=\"%s\"" (name k) v)))
                           (str/join " ")))
 
-      (let [exports-after (->> (-> (c.util/eshell {:out :string} "aws" "cloudformation" "list-exports")
-                                   :out
-                                   (json/parse-string keyword))
-                               :Exports
-                               (map (fn [elm] [(keyword (:Name elm)) (:Value elm)]))
-                               (into {}))
-            target-group-arn (get exports-after (keyword (format "%s-%s" (-> param :prefix) "TargetGroup")))
-            asg-name (get exports-after (keyword (format "%s-%s" (-> param :prefix) "AutoScalingGroupNode")))]
+      (let [{target-group-arn :TargetGroup asg-name :AutoScalingGroupNode}
+            (c.util/required-exports (-> param :prefix) [:TargetGroup :AutoScalingGroupNode])]
         (c.util/eprintln (format "Attaching target group to AutoScaling Group: %s" asg-name))
         (c.util/eshell "aws" "autoscaling" "attach-load-balancer-target-groups"
                        "--auto-scaling-group-name" asg-name

@@ -16,14 +16,35 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: docker/app-admin/jwt-validator
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm ci
+      - run: npm test
+
   build:
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
     strategy:
+      fail-fast: false
       matrix:
         environment: [dev, prd]
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/app-admin-image
         with:
           environment: ${{ matrix.environment }}

@@ -5,7 +5,7 @@ phases:
     commands:
       - |
         set -euxo pipefail -o posix
-        curl -L https://releases.nixos.org/nix/nix-2.22.1/install | sh -s -- --daemon --yes
+        curl -fsSL https://releases.nixos.org/nix/nix-2.22.1/install | sh -s -- --daemon --yes
         . /nix/var/nix/profiles/default/etc/profile.d/nix-daemon.sh
         nix --version
 
@@ -38,7 +38,12 @@ phases:
           exit 1
         fi
 
-        S3_BUCKET=$(aws cloudformation list-exports --query "Exports[?Name=='${PREFIX}-VmImportBucket'].Value" --output text)
+        # The text output has one line per page of exports, `None` for a page without a match.
+        S3_BUCKET=$(aws cloudformation list-exports --query "Exports[?Name=='${PREFIX}-VmImportBucket'].Value | [0]" --output text | awk '$0 != "" && $0 != "None"')
+        if [ -z "${S3_BUCKET}" ]; then
+          echo "Error: Export ${PREFIX}-VmImportBucket not found (deploy s3 first)"
+          exit 1
+        fi
         TIMESTAMP=$(date +%Y%m%d-%H%M%S)
         S3_KEY="nixos-custom-${TIMESTAMP}.vhd"
         S3_URI="s3://${S3_BUCKET}/${S3_KEY}"

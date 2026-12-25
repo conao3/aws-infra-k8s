@@ -351,7 +351,7 @@
         stack-name (str (:prefix param) "-" suffix)]
     (write-template file value)
     (c.util/eshell (or (:cfn-lint param) "cfn-lint") "--regions" "ap-northeast-1" "--template" (str file))
-    (c.util/ensure-stack-deployable stack-name)
+    (c.util/ensure-stack-deployable stack-name "ap-northeast-1")
     (apply c.util/eshell
            (concat ["aws" "cloudformation" "deploy" "--region" "ap-northeast-1" "--template-file" (str file) "--stack-name" stack-name
                     "--capabilities" "CAPABILITY_IAM" "CAPABILITY_AUTO_EXPAND"

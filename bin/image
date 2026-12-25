@@ -12,28 +12,36 @@ cmd_deploy() {
   fi
 
   local asg_name="${PREFIX}-node"
-  aws autoscaling start-instance-refresh \
+  local refresh_id
+  refresh_id=$(aws autoscaling start-instance-refresh \
     --auto-scaling-group-name "${asg_name}" \
     --preferences '{
       "MinHealthyPercentage": 100,
       "InstanceWarmup": 600
-    }'
+    }' \
+    --query InstanceRefreshId \
+    --output text)
 
   while true; do
     local status
     status=$(aws autoscaling describe-instance-refreshes \
       --auto-scaling-group-name "${asg_name}" \
+      --instance-refresh-ids "${refresh_id}" \
       --query 'InstanceRefreshes[0].Status' \
       --output text)
 
-    if [ "${status}" = "Successful" ]; then
-      break
-    elif [ "${status}" = "Failed" ] || [ "${status}" = "Cancelled" ]; then
-      echo "Error: Instance refresh failed with status: ${status}" >&2
-      exit 1
-    fi
-
-    sleep 10
+    case "${status}" in
+      Successful)
+        break
+        ;;
+      Pending|InProgress|Baking|Cancelling|RollbackInProgress)
+        sleep 10
+        ;;
+      *)
+        echo "Error: Instance refresh ${refresh_id} ended with status: ${status}" >&2
+        exit 1
+        ;;
+    esac
   done
 }
 
@@ -46,8 +54,7 @@ Commands:
   help      Show this help message
 
 Note:
-  AMI building is now automated via Step Functions.
-  Use AWS Console or CLI to start the Step Functions execution.
+  The ami-builder Step Functions state machine builds the AMI (docs/004-nixos-ami.md).
 EOF
 }
 
@@ -59,9 +66,9 @@ case "${1:-help}" in
     cmd_help
     ;;
   *)
-    echo "Error: Unknown command '${1}'"
-    echo ""
-    cmd_help
+    echo "Error: Unknown command '${1}'" >&2
+    echo "" >&2
+    cmd_help >&2
     exit 1
     ;;
 esac
