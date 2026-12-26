@@ -42,7 +42,7 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 
 | SSM Parameter | App Environment Variable | Lambda Functions | Source / Origin |
 |---|---|---|---|
-| `/<prefix>/sanmemory/credential-key` (String) | `SANMEMORY_CREDENTIAL_KEY_SSM_PARAM` | `api`, `billing` | Auto-generated 32-byte base64 key (`openssl rand -base64 32`), seals per-store BYO LLM API keys with AES-256-GCM (`aad = store_id`) |
+| `/<prefix>/sanmemory/credential-key` (String) | `SANMEMORY_CREDENTIAL_KEY_SSM_PARAM` | `api`, `billing` | Auto-generated 32-byte base64 key (`openssl rand -base64 32`), seals mobile session tokens and Sign in with Apple refresh tokens with AES-256-GCM |
 | `/<prefix>/sanmemory/stripe-secret-key` (String) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Stripe Dashboard restricted key (`rk_test_...` on dev, `rk_live_...` on prd) |
 | `/<prefix>/sanmemory/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Stripe product `sanmemory Pro` (USD 20/mo) price ID |
 | `/<prefix>/sanmemory/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Stripe product `sanmemory Max` (USD 100/mo) price ID |
