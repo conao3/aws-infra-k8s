@@ -1,0 +1,719 @@
+Base ade554b040e1a638d266103957e087586098569d
+Public Clojure vars in src/ (ns-publics with arglists), followed by CLI usage
+conao3.aws-infra
+  deploy ([])
+conao3.aws-infra.cfn
+  list-outputs ([m])
+  list-string-parameters ([l])
+  prefix ([x])
+  tag-name ([m])
+  template ([m])
+conao3.aws-infra-k8s
+  -main ([& args])
+  all-targets ([env])
+  deploy-env ([value])
+  deploy-targets [var]
+  environment-param ([env])
+  run ([args param])
+  template-targets [var]
+  usage ([])
+conao3.aws-infra-k8s.alb
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-k8s.ami-builder
+  cfn ([_param])
+  deploy ([param])
+  resource-codebuild-project ([])
+  resource-codebuild-role ([])
+  resource-lambda-function ([])
+  resource-lambda-role ([])
+  resource-state-machine ([])
+  resource-stepfunctions-role ([])
+conao3.aws-infra-k8s.certificate
+  cfn ([_param output-key alternative-names])
+  deploy ([param])
+  deploy-sanchoris ([param])
+  deploy-sanfreceipt ([param])
+  deploy-sanimmerse ([param])
+  deploy-sanlab ([param])
+  deploy-sanlab-preview ([param])
+  deploy-sanlang ([param])
+  deploy-sanmemory ([param])
+  deploy-sanpdf ([param])
+  deploy-sanpitch ([param])
+  deploy-sanrecap ([param])
+  deploy-sanstackfarm ([param])
+  resource-certificate ([domain-name alternative-names])
+conao3.aws-infra-k8s.cli-proxy-api-resources
+  cfn ([_param])
+  deploy ([param])
+  resource-codebuild-project ([name buildspec])
+  resource-codebuild-project-deploy ([name buildspec])
+  resource-codebuild-role ([])
+  resource-sfn-build ([])
+  resource-sfn-build-and-deploy ([])
+  resource-sfn-deploy ([])
+  resource-sfn-role ([])
+conao3.aws-infra-k8s.cluster
+  cfn ([param])
+  deploy ([param])
+  resource-autoscaling-group ([name subnet-id launch-template-ref target-group-arn])
+  resource-iam-role ([])
+  resource-instance-profile ([])
+  resource-launch-template ([name instance-type ami-id])
+conao3.aws-infra-k8s.cognito
+  cfn ([_param])
+  deploy ([param])
+  resource-identity-pool ([])
+  resource-identity-pool-role-attachment ([])
+  resource-identity-pool-role-authenticated ([])
+  resource-identity-pool-role-unauthenticated ([])
+  resource-user-pool ([])
+  resource-user-pool-client ([])
+  resource-user-pool-client-sanchoris ([])
+  resource-user-pool-client-sanfreceipt ([])
+  resource-user-pool-client-sanimmerse ([])
+  resource-user-pool-client-sanlab ([])
+  resource-user-pool-client-sanlang ([])
+  resource-user-pool-client-sanmemory ([])
+  resource-user-pool-client-sanpdf ([])
+  resource-user-pool-client-sanpitch ([])
+  resource-user-pool-client-sanrecap ([])
+  resource-user-pool-client-sanseek ([])
+  resource-user-pool-domain ([])
+  resource-user-pool-identity-provider-google ([])
+conao3.aws-infra-k8s.deploy-guard
+  artifact-descriptor ([target env])
+  artifact-env ([target env])
+  artifact-fingerprint ([target env])
+  deploy-fingerprint ([target env git-sha])
+  deploy-with-guard ([target param deploy-fn])
+  ensure-prd-allowed! ([target env state-file git-sha])
+  git-head ([])
+  guard-deploy ([target deploy-env env state-file git-sha deploy-fn])
+  guarded-target? ([target])
+  guarded-targets [var]
+  read-state ([state-file])
+  record-dev! ([target env state-file git-sha] [target env state-file git-sha deployed-at])
+  state-file ([] [env])
+  write-state! ([state-file state])
+conao3.aws-infra-k8s.ecr
+  cfn ([_param])
+  deploy ([param])
+  resource-ecr-repository ([name])
+conao3.aws-infra-k8s.efs
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-k8s.eice
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-k8s.electrobunmacs-resources
+  cfn ([_param])
+  deploy ([param])
+  resource-codebuild-role ([])
+  resource-codebuild-runner ([])
+conao3.aws-infra-k8s.github-oidc
+  deploy-provider ([param])
+  provider-cfn ([_param])
+  resource-oidc-provider ([])
+conao3.aws-infra-k8s.network
+  cfn ([param])
+  deploy ([param])
+  resource-ipv6-cidr-block ([])
+  resource-vpc ([param])
+  resources-subnet ([])
+conao3.aws-infra-k8s.rds
+  cfn ([_param])
+  deploy ([param])
+  resource-db-cluster ([])
+  resource-db-cluster-parameter-group ([])
+  resource-db-instance ([name az])
+  resource-db-parameter-group ([])
+  resource-db-subnet-group ([])
+conao3.aws-infra-k8s.routing
+  cfn ([_param])
+  deploy ([param])
+  resources-pri-route-table ([suffix])
+  resources-pub-subnet-association ([suffix])
+conao3.aws-infra-k8s.s3
+  cfn ([_param])
+  deploy ([param])
+  resource-sanplan-userdata-bucket ([])
+  resource-vm-import-bucket ([])
+conao3.aws-infra-k8s.san-control
+  api-actions [var]
+  billing-actions [var]
+  table ([table-name])
+conao3.aws-infra-k8s.sanchoris
+  api-function [var]
+  apple-parameters [var]
+  cfn ([{:keys [table-spec code-zip llm-zip stripe? apple? ssm-versions], :or {llm-zip dist/lambda/llm.zip}}])
+  common-env [var]
+  common-secrets [var]
+  deploy ([param])
+  dispatcher-timeout-sec [var]
+  env->ssm-name [var]
+  env-vars ([group table-spec])
+  function-globals [var]
+  functions [var]
+  grant-statements ([grant table-spec])
+  http-timeout-sec [var]
+  log-retention-days [var]
+  noncurrent-retention-days [var]
+  public-subnets [var]
+  read-tables ([file])
+  record-retention-days [var]
+  resource-api-mapping ([domain api stage])
+  resource-bucket ([expiration-days & {:keys [staging-days post-origin]}])
+  resource-bucket-policy ([bucket])
+  resource-cluster ([])
+  resource-dispatcher-dlq ([])
+  resource-domain-name ([domain-param])
+  resource-function ([f table-spec code-zip llm-zip])
+  resource-function-role ([f table-spec])
+  resource-gateway-attachment ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([route-key])
+  resource-http-stage ([])
+  resource-internet-gateway ([])
+  resource-invoke-permission ([function-id api source-path])
+  resource-log-group ([log-group-name])
+  resource-public-route ([])
+  resource-queue-policy ([queue])
+  resource-route-table ([tag])
+  resource-route-table-association ([subnet route-table])
+  resource-schedule-group ([])
+  resource-scheduler-role ([])
+  resource-stream-event-source ([table])
+  resource-subnet ([cidr az-index tag])
+  resource-table ([table])
+  resource-vpc ([])
+  resource-work-dlq ([])
+  resource-work-event-source ([])
+  resource-work-queue ([])
+  resource-workspace-execution-role ([])
+  resource-workspace-repository ([])
+  resource-workspace-security-group ([])
+  resource-workspace-task-definition ([{:keys [family cpu-architecture image-suffix]}])
+  secrets [var]
+  ssm-cold-start-secrets [var]
+  staging-prefix [var]
+  staging-retention-days [var]
+  stream-function [var]
+  stripe-secrets [var]
+  template ([param])
+  template-input ([])
+  vpc-cidr [var]
+  work-function [var]
+  work-visibility-timeout-sec [var]
+  worker-timeout-sec [var]
+  workspace-architectures [var]
+  workspace-container [var]
+  workspace-cpu [var]
+  workspace-ephemeral-storage-gib [var]
+  workspace-memory [var]
+conao3.aws-infra-k8s.sanfreceipt
+  ai-gateway-base-url [var]
+  api-handler [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  billing-handler [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [image-uri ssm-versions]}])
+  default-ai-gateway-model [var]
+  default-openai-api-model [var]
+  default-openai-reasoning-effort [var]
+  deploy ([param])
+  deploy-repository ([param])
+  freee-accounts-base [var]
+  freee-api-base [var]
+  http-integration-timeout-ms [var]
+  kept-images [var]
+  log-retention-days [var]
+  nta-api-base [var]
+  openai-api-base-url [var]
+  optional-ssm-parameters [var]
+  repository-cfn ([_param])
+  resource-api-function ([image-uri versions])
+  resource-api-function-role ([versions])
+  resource-api-mapping ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([image-uri versions])
+  resource-billing-function-role ([versions])
+  resource-billing-invoke-permission ([])
+  resource-domain-name ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-repository ([])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  resource-table ([])
+  secret-parameters [var]
+  ssm-parameters [var]
+  stripe-api-base [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanimmerse
+  agent-files [var]
+  agent-upload-cfn ([_param])
+  agent-upload-subject [var]
+  api-jar [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  apple-audience [var]
+  apple-parameters [var]
+  billing-jar [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri stripe? apple? ssm-versions]}])
+  deploy ([param])
+  deploy-agent-upload ([param])
+  http-integration-timeout-ms [var]
+  item-actions [var]
+  log-retention-days [var]
+  resource-api-function ([code-uri stripe? apple? versions])
+  resource-api-function-role ([stripe? apple?])
+  resource-api-mapping ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-function-role ([])
+  resource-billing-invoke-permission ([])
+  resource-data-table ([])
+  resource-domain-name ([])
+  resource-downloads-bucket ([])
+  resource-downloads-bucket-policy ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  runtime [var]
+  secret-parameters [var]
+  stripe-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanlab
+  api-jar [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  billing-jar [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri stripe? ssm-versions]}])
+  deploy ([param])
+  http-integration-timeout-ms [var]
+  log-retention-days [var]
+  resource-api-function ([code-uri stripe? versions])
+  resource-api-function-role ([stripe?])
+  resource-api-mapping ([])
+  resource-assets-bucket ([])
+  resource-assets-bucket-policy ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-function-role ([])
+  resource-billing-invoke-permission ([])
+  resource-domain-name ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-preview-api-mapping ([])
+  resource-preview-domain-name ([])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  resource-table ([])
+  runtime [var]
+  secret-parameters [var]
+  stripe-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanlang
+  cfn ([{:keys [stripe? ssm-versions]}])
+  deploy ([param])
+  deploy-repository ([param])
+  deployment-id ([resources])
+  path-resources [var]
+  repository-cfn ([_param])
+  resource-path ([id])
+  routes [var]
+  secret-parameters [var]
+  ssm-values ([prefix])
+  stripe-parameters [var]
+  template ([param])
+conao3.aws-infra-k8s.sanlang-extension
+  callback-urls ([])
+  extension-ids [var]
+  origins ([])
+conao3.aws-infra-k8s.sanmemory
+  api-handler [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  apple-parameters [var]
+  audit-denied-actions [var]
+  billing-handler [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri stripe? apple? license? ssm-versions]}])
+  core-parameters [var]
+  deploy ([param])
+  file-sha256-hex ([path])
+  http-integration-timeout-ms [var]
+  license-parameters [var]
+  log-retention-days [var]
+  main-item-actions [var]
+  publish-cli-binary! ([stack-name cli-bin])
+  purge-handler [var]
+  purge-max-retries [var]
+  purge-memory-mb [var]
+  purge-timeout-sec [var]
+  resource-api-function ([code-uri stripe? apple? license? versions])
+  resource-api-mapping ([])
+  resource-api-role ([stripe? apple? license?])
+  resource-audit-table ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-invoke-permission ([])
+  resource-billing-role ([])
+  resource-data-bucket ([])
+  resource-data-bucket-policy ([])
+  resource-domain-name ([])
+  resource-downloads-bucket ([])
+  resource-downloads-bucket-policy ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-main-table ([])
+  resource-purge-dlq ([])
+  resource-purge-function ([code-uri])
+  resource-purge-role ([])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  runtime [var]
+  secret-parameters [var]
+  self-host-cli-s3-key [var]
+  stripe-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanpdf
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  architecture [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri stripe? ssm-versions]}])
+  core-parameters [var]
+  deploy ([param])
+  dist-entries [var]
+  elf-architecture ([file])
+  http-integration-timeout-ms [var]
+  image-object-actions [var]
+  log-retention-days [var]
+  resource-api-function ([code-uri stripe? versions])
+  resource-api-function-role ([stripe?])
+  resource-api-mapping ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-function-role ([])
+  resource-billing-invoke-permission ([])
+  resource-domain-name ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-images-bucket ([])
+  resource-images-bucket-policy ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  resource-table ([])
+  runtime [var]
+  secret-parameters [var]
+  stripe-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanpitch
+  api-handler [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  architecture [var]
+  assets-cors-max-age-sec [var]
+  billing-handler [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-rule-max-event-age-sec [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri stripe? ssm-versions]}])
+  deploy ([param])
+  getenv ([k])
+  http-integration-timeout-ms [var]
+  lambda-zip ([])
+  local-origin [var]
+  log-retention-days [var]
+  resource-api-function ([code-uri stripe? versions])
+  resource-api-mapping ([])
+  resource-api-role ([stripe?])
+  resource-assets-bucket ([])
+  resource-assets-bucket-policy ([])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-invoke-permission ([])
+  resource-billing-role ([])
+  resource-domain-name ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-main-table ([])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  runtime [var]
+  secret-parameters [var]
+  stripe-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.sanplan-resources
+  cfn ([_param])
+  deploy ([param])
+  resource-cache-bucket ([])
+  resource-codebuild-project ([name buildspec])
+  resource-codebuild-project-deploy ([name buildspec])
+  resource-codebuild-role ([])
+  resource-sfn-build ([])
+  resource-sfn-build-and-deploy ([])
+  resource-sfn-deploy ([])
+  resource-sfn-role ([])
+  resource-stripe-billing-event-bus ([])
+  resource-stripe-billing-queue ([])
+  resource-stripe-billing-queue-policy ([])
+  resource-stripe-billing-rule ([])
+conao3.aws-infra-k8s.sanrecap
+  api-handler [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  billing-handler [var]
+  billing-memory-mb [var]
+  billing-timeout-sec [var]
+  cfn ([param])
+  clips-index [var]
+  default-speech-model [var]
+  deploy ([param])
+  resource-api ([cloudflare-only?])
+  resource-api-base-path-mapping ([])
+  resource-api-domain-name ([])
+  resource-api-function ([code-uri stripe?])
+  resource-api-function-role ([stripe?])
+  resource-api-gateway-account ([])
+  resource-api-gateway-account-role ([])
+  resource-billing-function ([code-uri])
+  resource-billing-function-role ([])
+  resource-billing-invoke-permission ([])
+  resource-clips-table ([])
+  resource-log-group ([name])
+  resource-stripe-dlq ([])
+  resource-stripe-dlq-policy ([])
+  resource-stripe-event-bus ([])
+  resource-stripe-rule ([])
+  resource-uploads-bucket ([])
+  resource-uploads-bucket-policy ([])
+  resource-usage-table ([])
+  resource-web-acl ([])
+  resource-web-acl-association ([])
+  role-models [var]
+  runtime [var]
+  secret-parameters [var]
+  stage-name [var]
+  stripe-ssm-names [var]
+conao3.aws-infra-k8s.sanrecap-extension
+  account-url [var]
+  callback-urls ([])
+  extension-ids [var]
+  ios-app-url [var]
+  origins ([])
+conao3.aws-infra-k8s.sanstackfarm
+  api-handler [var]
+  api-memory-mb [var]
+  api-timeout-sec [var]
+  apple-parameters [var]
+  appstore-parameters [var]
+  architecture [var]
+  billing-handler [var]
+  billing-max-retries [var]
+  billing-memory-mb [var]
+  billing-timeout-sec [var]
+  cfn ([{:keys [code-uri apple? appstore? ssm-versions]}])
+  default-bundle-id [var]
+  deploy ([param])
+  getenv ([k])
+  http-integration-timeout-ms [var]
+  lambda-zip ([])
+  log-retention-days [var]
+  resource-api-function ([code-uri apple? appstore? versions])
+  resource-api-mapping ([])
+  resource-api-role ([apple? appstore?])
+  resource-billing-dlq ([])
+  resource-billing-dlq-policy ([])
+  resource-billing-function ([code-uri versions])
+  resource-billing-role ([])
+  resource-domain-name ([])
+  resource-http-api ([])
+  resource-http-integration ([])
+  resource-http-route ([])
+  resource-http-stage ([])
+  resource-invoke-permission ([])
+  resource-log-group ([name])
+  resource-main-table ([])
+  runtime [var]
+  secret-parameters [var]
+  template ([_param])
+conao3.aws-infra-k8s.security-group
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-k8s.ssh-tunnel
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-k8s.util
+  ensure-no-secure-strings ([parameters])
+  ensure-stack-deployable ([stack-name] [stack-name region])
+  ensure-trimmed-ssm-values ([path])
+  eprintln ([& args])
+  eshell ([& args])
+  export-value ([region export-name])
+  find-export ([exports export-name])
+  get-stack-status ([stack-name] [stack-name region])
+  parse-args ([args])
+  required-exports ([prefix ks] [{:keys [region], :as opts} prefix ks])
+  run-cli ([f])
+  ssm-env ([product parameters secrets ref-fn function])
+  ssm-param-path ([product name])
+  ssm-secret-names ([parameters secrets function])
+  ssm-secret-statements ([product names])
+  usage-error ([message])
+conao3.aws-infra-k8s.vm-import
+  cfn ([_param])
+  deploy ([param])
+  resource-vm-import-role ([])
+conao3.aws-infra-root
+  -main ([& args])
+  deploy-targets [var]
+  run ([args param])
+  usage ([])
+conao3.aws-infra-root.budget
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-root.chatbot
+  cfn ([_param])
+  deploy ([param])
+conao3.aws-infra-root.sns
+  cfn ([_param])
+  deploy ([param])
+Usage: clojure -M -m conao3.aws-infra-k8s <command>
+
+Commands:
+  deploy <target> [--name value ...]  Deploy a stack, or `all` for the cluster stacks
+  template <target>                   Write the template of a product stack without calling AWS
+  help                                Show this message
+
+Environment variables:
+  DEPLOY_ENV   dev (default) or prd
+  AWS_PROFILE  AWS profile of that environment
+
+Deploy targets:
+  all
+  alb
+  ami-builder
+  certificate
+  cli-proxy-api-resources
+  cluster
+  cognito
+  ecr
+  efs
+  eice
+  electrobunmacs-resources
+  github-oidc-provider
+  network
+  rds
+  routing
+  s3
+  sanchoris
+  sanchoris-certificate
+  sanfreceipt
+  sanfreceipt-certificate
+  sanfreceipt-repository
+  sanimmerse
+  sanimmerse-agent-upload
+  sanimmerse-certificate
+  sanlab
+  sanlab-certificate
+  sanlab-preview-certificate
+  sanlang
+  sanlang-certificate
+  sanlang-repository
+  sanmemory
+  sanmemory-certificate
+  sanpdf
+  sanpdf-certificate
+  sanpitch
+  sanpitch-certificate
+  sanplan-resources
+  sanrecap
+  sanrecap-certificate
+  sanstackfarm
+  sanstackfarm-certificate
+  security-group
+  ssh-tunnel
+  vm-import
+
+Template targets:
+  sanchoris
+  sanfreceipt
+  sanimmerse
+  sanlab
+  sanlang
+  sanmemory
+  sanpdf
+  sanpitch
+  sanstackfarm
+Usage: clojure -M -m conao3.aws-infra-root deploy <target> [--name value ...]
+
+Targets: all, sns, budget, chatbot
+
+Both Clojure entry points also accept --help and -h.
+bin/image deploy | help
+bin/k8s deploy | get-dashboard-token | port-forward | port-forward-warmup | help
+bin/k8s-local up | deploy | token | down | help
+bin/ssh/node login [args...] | grafana | prometheus | dashboard | k8s | help
+bin/update-cloudflare-ips writes resources/cloudflare-ips.edn
+Make targets: clean uberjar native run test update-cloudflare-ips
+build/clean [_], build/uberjar [_]
+lambda/ami-importer/lambda_function.py lambda_handler(event, context)
+  PREFIX, event.s3_uri -> import_task_id, snapshot_id, ami_id, status
+docker/app-admin/jwt-validator GET /validate on 127.0.0.1 (PORT defaults to 8081)
+  CLOUDFLARE_TEAM_DOMAIN and CLOUDFLARE_AUD required
+  cf-access-jwt-assertion -> 200 or 401, other methods or paths -> 404

@@ -1,0 +1,264 @@
+{
+  "base": "ade554b040e1a638d266103957e087586098569d",
+  "environment": "Codex Cloud VM, OpenJDK 21.0.13, Node 24.22.3, npm 11.19.1",
+  "timing": "Fresh process wall seconds via Python perf_counter, excluding setup. Concurrent local audit load. Compare within a series only.",
+  "jars": [
+    "camel-snake-kebab-0.4.3.jar",
+    "cheshire-6.2.1.jar",
+    "clojure-1.12.8.jar",
+    "core.specs.alpha-0.4.74.jar",
+    "fs-0.5.35.jar",
+    "jackson-core-2.21.8.jar",
+    "jackson-dataformat-cbor-2.21.8.jar",
+    "jackson-dataformat-smile-2.21.8.jar",
+    "process-0.6.27.jar",
+    "spec.alpha-0.5.238.jar",
+    "tigris-0.1.2.jar"
+  ],
+  "setup": "Maven resolver unreachable. Direct jar downloads from Maven Central and Clojars. Same main namespace as -M:test. Clean tree is git archive of base. Node setup uses npm ci --no-audit --no-fund.",
+  "clojure": {
+    "command": "java -XX:TieredStopAtLevel=1 -cp 'src:resources:test:/tmp/t26492/jars/*' clojure.main -m conao3.aws-infra-k8s.test-runner",
+    "cwd": "/tmp/t26492/base",
+    "median_seconds": 17.5236545,
+    "passes": 10,
+    "runs": [
+      {
+        "seconds": 19.134378,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 17.617428,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 17.539706,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 21.456266,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 16.505886,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 17.507603,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 14.974206,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 18.154517,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 16.365455,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 15.136506,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1916,
+        "failures": 0,
+        "errors": 0
+      }
+    ]
+  },
+  "node": {
+    "command": "npm test",
+    "cwd": "docker/app-admin/jwt-validator",
+    "median_seconds": 1.2462309999999999,
+    "passes": 10,
+    "runs": [
+      {
+        "seconds": 1.196622,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.156329,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.04938,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.126655,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.239696,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.658484,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.501861,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.399595,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.252766,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      },
+      {
+        "seconds": 1.502184,
+        "exit_code": 0,
+        "tests": 6,
+        "failures": 0
+      }
+    ]
+  },
+  "clojure_with_dependencies": {
+    "command": "java -cp 'src:resources:test:/tmp/t26492/jars/*' clojure.main -m conao3.aws-infra-k8s.test-runner",
+    "cwd": ".",
+    "median_seconds": 19.434595,
+    "passes": 9,
+    "runs": [
+      {
+        "seconds": 14.594577,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 15.53059,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 16.797009,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 1940,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 34.5815,
+        "exit_code": 1,
+        "tests": 139,
+        "assertions": 2805,
+        "failures": 0,
+        "errors": 1
+      },
+      {
+        "seconds": 23.489654,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 19.025026,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 19.844164,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 20.348126,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 22.569835,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      },
+      {
+        "seconds": 17.056623,
+        "exit_code": 0,
+        "tests": 139,
+        "assertions": 3066,
+        "failures": 0,
+        "errors": 0
+      }
+    ]
+  },
+  "interference": "F01. Concurrent npm ci changed assertion counts and caused run 4 to error on missing lru-cache/README.md. Separate from the isolated baseline."
+}
