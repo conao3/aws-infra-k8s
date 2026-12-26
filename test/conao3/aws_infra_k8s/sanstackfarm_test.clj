@@ -10,12 +10,13 @@
   (:import
    (java.util.zip ZipEntry ZipOutputStream)))
 
-(defn- cfn [{:keys [apple? appstore? versions] :or {apple? false appstore? false}}]
+(defn- cfn [{:keys [apple? appstore? session? versions] :or {apple? false appstore? false session? false}}]
   (with-redefs [util/eshell (fn [& _] (throw (ex-info "External commands forbidden" {})))]
     (sanstackfarm/cfn {:code-uri "dist/api.zip"
-                    :apple? apple?
-                    :appstore? appstore?
-                    :ssm-versions versions})))
+                       :apple? apple?
+                       :appstore? appstore?
+                       :session? session?
+                       :ssm-versions versions})))
 
 (defn- properties [template id] (get-in template [:Resources id :Properties]))
 (defn- env [template id] (get-in template [:Resources id :Properties :Environment :Variables]))

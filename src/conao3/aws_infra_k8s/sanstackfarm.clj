@@ -47,7 +47,10 @@
    ["appstore-issuer-id" "APPSTORE_ISSUER_ID" #{:api :billing}]
    ["appstore-private-key" "APPSTORE_PRIVATE_KEY" #{:api :billing}]])
 
-(def secret-parameters #{"apple-private-key" "appstore-private-key"})
+(def session-parameters
+  [["session-secret" "SANSTACKFARM_SESSION_SECRET" #{:api}]])
+
+(def secret-parameters #{"apple-private-key" "appstore-private-key" "session-secret"})
 
 (defn- sub [s] {"Fn::Sub" s})
 (defn- get-att [resource attr] {"Fn::GetAtt" [resource attr]})
@@ -66,12 +69,13 @@
 
 (defn- secret-statements
   "Read access (`ssm:GetParameters`) to the exact secret parameters function reads."
-  [function apple? appstore?]
+  [function apple? appstore? session?]
   (c.util/ssm-secret-statements
    "sanstackfarm"
    (c.util/ssm-secret-names
     (concat (when apple? apple-parameters)
-            (when appstore? appstore-parameters))
+            (when appstore? appstore-parameters)
+            (when session? session-parameters))
     secret-parameters
     function)))
 
@@ -161,7 +165,7 @@
    :Action control/billing-actions
    :Resource (get-att :MainTable :Arn)})
 
-(defn resource-api-role [apple? appstore?]
+(defn resource-api-role [apple? appstore? session?]
   {:Type "AWS::IAM::Role"
    :Properties
    {:AssumeRolePolicyDocument (lambda-assume-role)
@@ -179,7 +183,7 @@
           (conj {:Effect "Allow"
                  :Action ["lambda:InvokeFunction"]
                  :Resource (get-att :BillingFunction :Arn)}))
-        (secret-statements :api apple? appstore?))}}]}})
+        (secret-statements :api apple? appstore? session?))}}]}})
 
 (defn resource-billing-role []
   {:Type "AWS::IAM::Role"
@@ -198,7 +202,7 @@
          {:Effect "Allow"
           :Action ["sqs:SendMessage"]
           :Resource (get-att :BillingDlq :Arn)}]
-        (secret-statements :billing false true))}}]}})
+        (secret-statements :billing false true false))}}]}})
 
 ;; --- Lambda (shared code bundle, distinct handlers) ---
 
@@ -207,7 +211,7 @@
              (sub "https://${ApiDomainName}")
              (get-att :HttpApi :ApiEndpoint)]})
 
-(defn resource-api-function [code-uri apple? appstore? versions]
+(defn resource-api-function [code-uri apple? appstore? session? versions]
   {:Type "AWS::Serverless::Function"
    :DependsOn ["ApiLogGroup"]
    :Properties
@@ -228,6 +232,7 @@
        :SANSTACKFARM_BUNDLE_ID default-bundle-id
        ;; With a custom domain, the app rejects requests whose source IP is outside Cloudflare's IPv4 ranges.
        :SANSTACKFARM_ALLOWED_SOURCES {"Fn::If" ["UseApiDomain" (cloudflare-ipv4-csv) ""]}}
+      (when session? (ssm-env session-parameters versions :api))
       (when apple? (ssm-env apple-parameters versions :api))
       (when appstore?
         (merge
@@ -339,8 +344,9 @@
   "code-uri is the Lambda zip (`bootstrap` at its root) both functions run.
    apple? adds Sign in with Apple SSM variables.
    appstore? adds App Store Server API SSM variables, the async billing Lambda, and its DLQ.
+   session? adds SANSTACKFARM_SESSION_SECRET_SSM_PARAM for /session HMAC signing.
    ssm-versions maps SSM parameter names to the versions their dynamic references pin (none when nil)."
-  [{:keys [code-uri apple? appstore? ssm-versions]}]
+  [{:keys [code-uri apple? appstore? session? ssm-versions]}]
   (a.cfn/template
    {:Parameters
     (merge
@@ -356,8 +362,8 @@
      {:ApiLogGroup (resource-log-group (sub "/aws/lambda/${Prefix}-sanstackfarm-api"))
       :HttpAccessLogGroup (resource-log-group (sub "/aws/apigateway/${Prefix}-sanstackfarm-http-access"))
       :MainTable (resource-main-table)
-      :ApiFunctionRole (resource-api-role apple? appstore?)
-      :ApiFunction (resource-api-function code-uri apple? appstore? ssm-versions)
+      :ApiFunctionRole (resource-api-role apple? appstore? session?)
+      :ApiFunction (resource-api-function code-uri apple? appstore? session? ssm-versions)
       :HttpApi (resource-http-api)
       :HttpIntegration (resource-http-integration)
       :HttpRoute (resource-http-route)
@@ -400,6 +406,7 @@
        (cfn {:code-uri "placeholder/api.zip"
              :apple? ssm?
              :appstore? ssm?
+             :session? ssm?
              :ssm-versions {}})
        w))))
 
@@ -450,9 +457,11 @@
         _ (c.util/ensure-trimmed-ssm-values (format "/%s/sanstackfarm/" prefix))
         apple-ssm (fetch-ssm-group prefix apple-parameters)
         appstore-ssm (fetch-ssm-group prefix appstore-parameters)
+        session-ssm (fetch-ssm-group prefix session-parameters)
         apple? (boolean apple-ssm)
         appstore? (boolean appstore-ssm)
-        versions (merge (:versions apple-ssm) (:versions appstore-ssm))
+        session? (boolean session-ssm)
+        versions (merge (:versions apple-ssm) (:versions appstore-ssm) (:versions session-ssm))
         cert-arn (find-certificate-arn prefix)
         file (fs/file "target/cfn/sanstackfarm.json")]
     (fs/create-dirs (fs/parent file))
@@ -462,6 +471,7 @@
        (cfn {:code-uri zip
              :apple? apple?
              :appstore? appstore?
+             :session? session?
              :ssm-versions versions})
        w))
     (c.util/eshell "sam" "validate" "--lint" "--region" "ap-northeast-1" "--template-file" (str (fs/path file)))
