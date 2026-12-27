@@ -43,7 +43,7 @@
     (is (= {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"} (:TokenValidityUnits client)))
     (is (= 60 (:IdTokenValidity client)))
     (is (= 60 (:AccessTokenValidity client)))
-    (is (= 30 (:RefreshTokenValidity client)))
+    (is (= 3650 (:RefreshTokenValidity client)))
     (is (= (urls "/auth/callback") (:CallbackURLs client)))
     (is (= (urls "/") (:LogoutURLs client)))
     (is (= {:Value {:Ref :UserPoolClientSanseek}

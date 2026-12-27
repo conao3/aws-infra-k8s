@@ -93,7 +93,7 @@ Secrets Manager is not used (`0` secrets). Parameters are SSM Parameter Store St
 
 ## Cognito App Client
 
-`UserPoolClientSanpitch` in the shared `cognito` stack: Authorization Code + PKCE, no client secret, Google IdP only, `ALLOW_REFRESH_TOKEN_AUTH`, token revocation, ID/access tokens 60 minutes, refresh token 30 days, scopes `email openid profile`.
+`UserPoolClientSanpitch` in the shared `cognito` stack: Authorization Code + PKCE, no client secret, Google IdP only, `ALLOW_REFRESH_TOKEN_AUTH`, token revocation, ID/access tokens 60 minutes, refresh token 3650 days, scopes `email openid profile`.
 
 | | Callback URLs | Logout URLs |
 |---|---|---|

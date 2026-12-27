@@ -88,7 +88,7 @@ Billing resources and Stripe environment variables are included **only when all 
 
 ## Cognito App Client
 
-`<prefix>-user-pool-client-sanlab` (exported as `<prefix>-SanlabUserPoolClient`): Authorization Code + PKCE, `GenerateSecret: false`, `SupportedIdentityProviders: ["Google"]`, `EnableTokenRevocation: true`, `PreventUserExistenceErrors: ENABLED`, scopes `email`, `openid`, `profile`, ID/Access tokens 60 minutes, Refresh token 30 days.
+`<prefix>-user-pool-client-sanlab` (exported as `<prefix>-SanlabUserPoolClient`): Authorization Code + PKCE, `GenerateSecret: false`, `SupportedIdentityProviders: ["Google"]`, `EnableTokenRevocation: true`, `PreventUserExistenceErrors: ENABLED`, scopes `email`, `openid`, `profile`, ID/Access tokens 60 minutes, Refresh token 3650 days.
 
 | | dev | prd |
 |---|---|---|

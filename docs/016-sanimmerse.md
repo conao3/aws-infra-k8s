@@ -65,7 +65,7 @@ The stack fixes these names; the app (sanimmerse `apps/api`) matches them.
 
 ## Cognito app client
 
-The `cognito` stack has the app client `<prefix>-user-pool-client-sanimmerse`, exported as `<prefix>-SanimmerseUserPoolClient`: authorization code with PKCE, no secret, scopes `openid`, `email`, `profile`, identity providers Google and COGNITO, token revocation, ID and access tokens 60 minutes, refresh tokens 30 days.
+The `cognito` stack has the app client `<prefix>-user-pool-client-sanimmerse`, exported as `<prefix>-SanimmerseUserPoolClient`: authorization code with PKCE, no secret, scopes `openid`, `email`, `profile`, identity providers Google and COGNITO, token revocation, ID and access tokens 60 minutes, refresh tokens 3650 days.
 
 | | dev | prd |
 |---|---|---|

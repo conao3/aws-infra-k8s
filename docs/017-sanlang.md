@@ -140,7 +140,7 @@ It sets callback **and** logout to `<web-origin>/` and the extension's
 `https://<id>.chromiumapp.org/` (IDs in `sanlang_extension.clj`), matching Sanlang Step 3's
 full-page redirect, not `/auth/callback`. Public client, no secret, code flow +
 PKCE, `openid email profile`, Cognito/Google identity providers, token revocation,
-60-minute ID/access tokens, 30-day refresh token. The server verifies the ID
+60-minute ID/access tokens, 3650-day refresh token. The server verifies the ID
 token; the gateway deliberately has `AuthorizationType: NONE`, so config and
 preflight are public while me/translate/billing enforce auth and quota in application code.
 

@@ -44,7 +44,7 @@ The browser talks to freee's API directly for deals, partners and receipt metada
 
 ## Cognito app client
 
-`<prefix>-user-pool-client-sanfreceipt` (export `<prefix>-SanfreceiptUserPoolClient`): Authorization Code + PKCE, `GenerateSecret: false`, `ExplicitAuthFlows: ["ALLOW_REFRESH_TOKEN_AUTH"]`, `SupportedIdentityProviders: ["Google"]`, `EnableTokenRevocation: true`, `PreventUserExistenceErrors: ENABLED`, scopes `email`, `openid`, `profile`, ID/access tokens 60 minutes, refresh token 30 days.
+`<prefix>-user-pool-client-sanfreceipt` (export `<prefix>-SanfreceiptUserPoolClient`): Authorization Code + PKCE, `GenerateSecret: false`, `ExplicitAuthFlows: ["ALLOW_REFRESH_TOKEN_AUTH"]`, `SupportedIdentityProviders: ["Google"]`, `EnableTokenRevocation: true`, `PreventUserExistenceErrors: ENABLED`, scopes `email`, `openid`, `profile`, ID/access tokens 60 minutes, refresh token 3650 days.
 
 | | dev | prd |
 |---|---|---|

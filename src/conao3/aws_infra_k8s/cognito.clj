@@ -117,7 +117,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanchoris-urls
   "sanchoris の画面のオリジン (開発は portless の https://sanchoris.localhost、デプロイ先は <env>-sanchoris.sancode.dev、
@@ -151,7 +151,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanimmerse-urls
   "sanimmerse の画面 (デプロイ先は <env>-sanimmerse.sancode.dev、prd は sanimmerse.sancode.dev、開発は vite の http://localhost:5173) に
@@ -186,7 +186,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanlang-urls []
   (into [{"Fn::If" ["HasSanlangWebOrigin"
@@ -215,7 +215,7 @@
     :AllowedOAuthFlowsUserPoolClient true
     :SupportedIdentityProviders ["COGNITO" "Google"]
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
-    :IdTokenValidity 60 :AccessTokenValidity 60 :RefreshTokenValidity 30}})
+    :IdTokenValidity 60 :AccessTokenValidity 60 :RefreshTokenValidity 3650}})
 
 (defn resource-identity-pool []
   {:Type "AWS::Cognito::IdentityPool"
@@ -266,7 +266,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanlab-urls
   "Sanlab web origins (prd sanlab.sancode.dev, non-prd <env>-sanlab.sancode.dev plus localhost dev servers) with path appended."
@@ -298,7 +298,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanfreceipt-urls
   "Sanfreceipt web origins (prd sanfreceipt.sancode.dev, non-prd <env>-sanfreceipt.sancode.dev plus localhost dev servers) with path appended."
@@ -332,7 +332,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanpdf-urls
   "Sanpdf web origins (prd sanpdf.sancode.dev, non-prd <env>-sanpdf.sancode.dev plus localhost dev servers) with path appended."
@@ -364,7 +364,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanpitch-urls
   "Sanpitch web origins (prd sanpitch.sancode.dev, non-prd <env>-sanpitch.sancode.dev plus the localhost dev server) with path appended."
@@ -395,7 +395,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn- sanseek-urls
   "Sanseek web origins (prd sanseek.sancode.dev, non-prd <env>-sanseek.sancode.dev plus loopback dev servers,
@@ -438,7 +438,7 @@
     :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
     :IdTokenValidity 60
     :AccessTokenValidity 60
-    :RefreshTokenValidity 30}})
+    :RefreshTokenValidity 3650}})
 
 (defn resource-identity-pool-role-authenticated []
   {:Type "AWS::IAM::Role"
