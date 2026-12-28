@@ -12,7 +12,7 @@ flowchart LR
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanmemoryUserPoolClient)"]
   ApiFn --> MainTbl["DynamoDB: <prefix>-sanmemory-main (PAY_PER_REQUEST, PITR, DeletionProtection, Stream)"]
   ApiFn --> AuditTbl["DynamoDB: <prefix>-sanmemory-audit (append-only, IAM Deny Update/Delete, TTL off)"]
-  ApiFn --> S3["S3: DataBucket (SSE-S3 AES256, TLS-only, Private)"]
+  ApiFn --> S3["S3: DataBucket + DownloadsBucket (SSE-S3 AES256, TLS-only, Private)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Bus + Rule"]
   Bus -- "async Invoke per Stripe event" --> BillingFn["Lambda: <prefix>-sanmemory-billing (x86_64 JVM Clojure provided.al2023, 1024 MB, 60s, reserved concurrency 1)"]
   BillingFn -- "on failure after 2 retries" --> BillingDlq["SQS: <prefix>-sanmemory-billing-dlq (14d, no SSE)"]
@@ -31,7 +31,7 @@ flowchart LR
 |---|---|---|
 | `<prefix>-cognito` | `deploy cognito` | Shared Cognito User Pool with `SanmemoryUserPoolClient` (PKCE, Google IdP) |
 | `<prefix>-sanmemory-certificate` | `deploy sanmemory-certificate` | Regional ACM certificate in `ap-northeast-1` (`<env>-sanmemory.sancode.dev` / `sanmemory.sancode.dev`), export `<prefix>-SanmemoryCertificateArn` |
-| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api`, `purge` and `billing` Lambdas, DynamoDB `main` and `audit` (encryption at rest with DynamoDB's default AWS owned key, `SSESpecification: {SSEEnabled: false}`, no KMS key), S3 `DataBucket`, optional Stripe EventBridge rule invoking `billing` + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
+| `<prefix>-sanmemory` | `deploy sanmemory` | HTTP API v2, `api`, `purge` and `billing` Lambdas, DynamoDB `main` and `audit` (encryption at rest with DynamoDB's default AWS owned key, `SSESpecification: {SSEEnabled: false}`, no KMS key), S3 `DataBucket` and `DownloadsBucket`, optional Stripe EventBridge rule invoking `billing` + DLQ, CloudWatch LogGroups (30d retention, zero alarms, zero notification SNS) |
 
 ## SSM Parameters and Secrets Manager Inventory
 
@@ -54,7 +54,7 @@ Secrets Manager is not used (`0` secrets). Configuration lives in SSM Parameter 
 | `/<prefix>/sanmemory/apple-private-key` (String) | `APPLE_PRIVATE_KEY_SSM_PARAM` | `api` | The `.p8` file of the Sign in with Apple key as it is (PKCS #8 PEM, several lines) |
 | `/<prefix>/sanmemory/license-signing-key` (String) | `SANMEMORY_LICENSE_SIGNING_KEY_SSM_PARAM` | `api` | Base64-encoded 32-byte Ed25519 seed (`sanmemory license keygen`) for signing Ultra/Admin offline self-host `smlic1.` keys (separate keypairs for dev and prd) |
 
-The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all six exist. The Apple parameters and `license-signing-key` are optional too. When `license-signing-key` exists, `deploy sanmemory` requires `target/lambda/sanmemory-linux-x64` (built by `nix develop --command make lambda`) and uploads it to `s3://<DataBucket>/releases/sanmemory-linux-x64` with `sha256` metadata right after `sam deploy` (set `SANMEMORY_SKIP_CLI_UPLOAD=1` only during `--no-execute-changeset` dry runs).
+The Stripe parameters are optional as a group: `deploy sanmemory` creates the billing path only when all 6 exist. The Apple parameters and `license-signing-key` are optional too. When `license-signing-key` exists, `deploy sanmemory` requires `target/lambda/sanmemory-linux-x64` (built by `nix develop --command make lambda`) and uploads it to `s3://<SanmemoryDownloadsBucket>/sanmemory-linux-x64` with `sha256` metadata right after `sam deploy` (set `SANMEMORY_SKIP_CLI_UPLOAD=1` only during `--no-execute-changeset` dry runs).
 
 ## Sign in with Apple
 
@@ -71,6 +71,7 @@ aws ssm put-parameter --type String --name /dev-k8s/sanmemory/apple-private-key 
 | `SANMEMORY_TABLE_MAIN` | `MainTable` name | `api`, `billing`, `purge` |
 | `SANMEMORY_TABLE_AUDIT` | `AuditTable` name | `api`, `billing`, `purge` |
 | `SANMEMORY_DATA_BUCKET` | `DataBucket` name | `api`, `billing`, `purge` |
+| `SANMEMORY_DOWNLOADS_BUCKET` | `DownloadsBucket` name | `api` |
 | `SANMEMORY_COGNITO_ISSUER` | `https://cognito-idp.ap-northeast-1.amazonaws.com/<UserPool>` | `api` |
 | `SANMEMORY_COGNITO_CLIENT_ID` | Export `<prefix>-SanmemoryUserPoolClient` | `api` |
 | `SANMEMORY_COGNITO_DOMAIN` | Export `<prefix>-UserPoolDomain` | `api` |
