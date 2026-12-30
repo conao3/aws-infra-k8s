@@ -45,7 +45,7 @@ and retain/redeploy the active version before it ages out of the last 10.
 Translate defaults to 10,240 MB (parameterized), x86_64, 300 s, using the production target of Sanlang's
 `apps/server/Dockerfile`. There is no auth bypass or measurement handler. Lambda
 processes one invocation per execution environment; llama-server has one slot.
-No global reserved concurrency of 1 or provisioned concurrency is imposed. The
+While the stack runs, neither api nor translate has reserved or provisioned concurrency. The
 zip API is Java 25 (`java25`), x86_64, 2,048 MB, 29 s
 (`sanlang-api-lambda.jar`, handler `sanlang.server.app.api_lambda.ApiHandler::handleRequest`).
 The billing Lambda is Java 25 (`java25`), x86_64, 1,024 MB, 30 s
@@ -123,6 +123,7 @@ not the us-east-1 certificate used by the shared Cognito custom domain.
 
 | Backend parameter | CLI flag or source | Purpose |
 |---|---|---|
+| `Paused` | `--paused`; default `true` on dev, `false` on prd (which refuses `true`) | `true` stops every function and the Stripe rule ([Paused Product Stacks](003-deployment.md#paused-product-stacks)) |
 | `ImageTag` | `--image-tag` or `SANLANG_IMAGE_TAG`, required | Immutable tag in the repository exported by `sanlang-repository`; URI is composed from that export, not an arbitrary registry |
 | `ApiCodeBucket`, `ApiCodeKey` | `--api-code-bucket`, `--api-code-key` or `SANLANG_API_CODE_BUCKET`, `SANLANG_API_CODE_KEY`, required | Existing same-region S3 artifact bucket/key containing `sanlang-api-lambda.jar` (api and billing share the same JAR) |
 | `ApiCodeVersion` | `--api-code-version`, optional | S3 object version; otherwise use a unique key per release so CloudFormation detects new code |
@@ -195,7 +196,7 @@ the functions on the next `deploy sanlang`.
 | `stripe-secret-key` | Stripe restricted key (`rk_...`) | `STRIPE_SECRET_KEY_SSM_PARAM` | api, billing |
 | `stripe-price-pro` | Price ID of `Sanlang Pro` (monthly, lookup key `sanlang_pro_monthly`) | `STRIPE_PRICES_PRO` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the Pro price | `STRIPE_PORTAL_CONFIG` | api |
-| `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
+| `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | none (the stack's event bus and rule) |
 
 ```bash
 aws ssm put-parameter --region ap-northeast-1 --type String --name /dev-k8s/sanlang/stripe-secret-key --value '<rk_...>'
@@ -360,6 +361,8 @@ export SANLANG_CERTIFICATE_ARN=<regional-certificate-arn>
 nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanlang \
   --cfn-lint "$(uv tool dir)/cfn-lint/bin/cfn-lint"
 ```
+
+On dev, add `--paused false` to run the stack for the checks below, and deploy with `--paused true` afterwards.
 
 Then create a **proxied** Cloudflare CNAME `<env>-sanlang-api` targeting output
 `SanlangApiDomainTarget`, SSL/TLS Full (strict). If Cloudflare Access is enabled,

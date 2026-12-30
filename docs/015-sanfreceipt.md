@@ -86,7 +86,7 @@ All are parameters under `/<prefix>/sanfreceipt/`, created by hand before `deplo
 | `stripe-price-max` | String | Price ID of `Sanfreceipt Max` (USD 100 a month, lookup key `sanfreceipt_max`) | `STRIPE_PRICES_MAX` | api, billing |
 | `stripe-price-ultra` | String | Price ID of `Sanfreceipt Ultra` (USD 200 a month, lookup key `sanfreceipt_ultra`) | `STRIPE_PRICES_ULTRA` | api, billing |
 | `stripe-portal-config` | String | Customer portal configuration ID (`bpc_...`, `metadata[app]=sanfreceipt`) | `STRIPE_PORTAL_CONFIG` | api |
-| `stripe-event-source` | String | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
+| `stripe-event-source` | String | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | none (the stack's event bus and rule) |
 
 ```bash
 aws ssm put-parameter --type String --name /dev-k8s/sanfreceipt/freee-client-id --value '<client id>'
@@ -125,6 +125,8 @@ Steps for a new environment, in order. Steps 1 to 8 assume the `cognito` stack a
    It checks that the image tag exists in ECR and that the SSM parameters exist, writes `target/cfn/sanfreceipt.json`, runs `sam validate --lint`, and deploys. The custom domain is created when the certificate export exists (`SANFRECEIPT_CERTIFICATE_ARN` overrides it). The partner event source turns from `PENDING` to `ACTIVE` once the bus exists.
 7. Cloudflare: add a **proxied** CNAME `<env>-sanfreceipt` (prd `sanfreceipt`) to the output `SanfreceiptApiDomainTarget`, SSL/TLS mode Full (strict). On dev, add the Access application `Dev Sanfreceipt Access` for `dev-sanfreceipt.sancode.dev` and the bypass application `Dev Sanfreceipt CLI Bypass` for `dev-sanfreceipt.sancode.dev/api/cli`, the device flow endpoints that sancli calls without a browser and that the app authenticates with the device code and the one-time access token (agents-share `notes/cloudflare.md`). The approval page `/cli` stays behind Access.
 8. freee: add `https://<host>/api/oauth/callback` to the callback URLs of the freee app.
+
+On dev, step 6 leaves the stack paused; add `--paused false` to run it ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
 
 To deploy new code, push a new tag (step 2) and run step 6 with it. A changed SSM value also needs step 6.
 

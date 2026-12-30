@@ -151,11 +151,11 @@
 (deftest functions-reserve-their-concurrency
   (let [resources (:Resources (template))
         reserved #(get-in resources [% :Properties :ReservedConcurrentExecutions])]
-    (is (= 50 (reserved :ApiFunction)))
-    (is (= 10 (reserved :DispatcherFunction)))
+    (is (= {"Fn::If" ["IsPaused" 0 50]} (reserved :ApiFunction)))
+    (is (= {"Fn::If" ["IsPaused" 0 10]} (reserved :DispatcherFunction)))
     ;; worker の予約は作業キューの MaximumConcurrency と同じパラメータ
+    (is (= {"Fn::If" ["IsPaused" 0 {:Ref :WorkerMaxConcurrency}]} (reserved :WorkerFunction)))
     (is (= {:Ref :WorkerMaxConcurrency}
-           (reserved :WorkerFunction)
            (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
 
 (deftest api-and-dispatcher-reach-the-worker-channel
@@ -185,7 +185,7 @@
     (is (= "index.handler" (:Handler llm)))
     (is (= 900 (:Timeout llm)))
     (is (= 256 (:MemorySize llm)))
-    (is (= 20 (:ReservedConcurrentExecutions llm)))
+    (is (= {"Fn::If" ["IsPaused" 0 20]} (:ReservedConcurrentExecutions llm)))
     (is (= {:AuthType "NONE" :InvokeMode "RESPONSE_STREAM"} (:FunctionUrlConfig llm)))
     (is (not (contains? llm :SnapStart)))
     (is (= "/${Prefix}/sanchoris/llm-key"

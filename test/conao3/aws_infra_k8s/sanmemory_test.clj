@@ -25,6 +25,7 @@
       (testing "runs only when invoked and bounds a run-away chain of self-invocations"
         (is (not (contains? purge :Events)))
         (is (= "Terminate" (:RecursiveLoop purge)))
+        (is (= {"Fn::If" ["IsPaused" 0 {:Ref "AWS::NoValue"}]} (:ReservedConcurrentExecutions purge)))
         (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
                (:EventInvokeConfig purge))))
       (testing "the purge role touches only store rows and objects, never the audit table"

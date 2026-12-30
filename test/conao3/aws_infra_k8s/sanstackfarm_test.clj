@@ -82,7 +82,8 @@
     (is (nil? (get-in without [:Resources :BillingFunction])))
     (is (nil? (get-in without [:Resources :BillingDlq])))
     (is (some? (get-in with-iap [:Resources :BillingFunction])))
-    (is (= 1 (get-in with-iap [:Resources :BillingFunction :Properties :ReservedConcurrentExecutions])))
+    (is (= {"Fn::If" ["IsPaused" 0 1]}
+           (get-in with-iap [:Resources :BillingFunction :Properties :ReservedConcurrentExecutions])))
     (is (false? (get-in with-iap [:Resources :BillingDlq :Properties :SqsManagedSseEnabled])))))
 
 (deftest lambda-zip-checks-bootstrap

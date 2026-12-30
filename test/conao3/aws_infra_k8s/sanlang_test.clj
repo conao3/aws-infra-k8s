@@ -42,7 +42,9 @@
     (is (= {"Fn::If" ["HasCodeVersion" {:Ref :ApiCodeVersion} {:Ref "AWS::NoValue"}]}
            (get-in api [:Code :S3ObjectVersion])))
     (is (= "" (get-in template [:Parameters :ApiCodeVersion :Default])))
-    (is (not (contains? translate :ReservedConcurrentExecutions)))
+    (testing "both functions are unreserved while the stack runs"
+      (is (= {"Fn::If" ["IsPaused" 0 {:Ref "AWS::NoValue"}]}
+             (:ReservedConcurrentExecutions translate) (:ReservedConcurrentExecutions api))))
     (doseq [function [translate api]]
       (let [env (get-in function [:Environment :Variables])]
         (is (= #{:COGNITO_USER_POOL_ID :COGNITO_CLIENT_ID :AUTH_DOMAIN :USAGE_TABLE :CONTROL_TABLE
@@ -132,7 +134,7 @@
            (get-in billing [:Environment :Variables])))
     (testing "the Stripe rule invokes billing directly; no Lambda runs on a schedule"
       (is (not (contains? billing :Events)))
-      (is (= 1 (:ReservedConcurrentExecutions billing)))
+      (is (= {"Fn::If" ["IsPaused" 0 1]} (:ReservedConcurrentExecutions billing)))
       (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
              (:EventInvokeConfig billing)))
       (is (= [{:Id "BillingFunction" :Arn {"Fn::GetAtt" [:BillingFunction :Arn]}
@@ -290,7 +292,7 @@
       (run ["deploy" "all"] param))
     (is (not-any? #(re-find #"^sanlang" (second %)) @calls))))
 
-(def deploy-param (merge param {:image-tag "release-1" :api-code-bucket "artifacts"
+(def deploy-param (merge param {:paused "true" :image-tag "release-1" :api-code-bucket "artifacts"
                                 :api-code-key "sanlang/release-1.zip" :certificate-arn "arn:example"
                                 :translate-memory-size "3008" :cfn-lint "/approved/tools/cfn-lint"}))
 
@@ -319,7 +321,8 @@
     (is (every? (set (second commands)) ["ImageTag=release-1" "ApiCodeBucket=artifacts"
                                          "ApiCodeKey=sanlang/release-1.zip" "CertificateArn=arn:example"
                                          "WebOrigin=https://dev-sanlang.sancode.dev" "AllowedSources=cloudflare"
-                                         "TranslateMemorySize=3008" "ProMonthlyCharacterLimit=2000000"]))
+                                         "TranslateMemorySize=3008" "ProMonthlyCharacterLimit=2000000"
+                                         "Paused=true"]))
     (is (not-any? #(re-find #"^(StripeEventSourceName|MonthlyCharacterLimit|TrialMonthlyCharacterLimit)=" %) (second commands)))
     (is (not (contains? (:Resources template) :BillingFunction)))
     (is (= 2 (count commands)))))

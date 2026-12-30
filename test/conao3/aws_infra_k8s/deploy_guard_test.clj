@@ -3,7 +3,9 @@
    [babashka.fs :as fs]
    [clojure.edn :as edn]
    [clojure.test :refer [deftest is testing]]
-   [conao3.aws-infra-k8s.deploy-guard :as deploy-guard]))
+   [conao3.aws-infra-k8s :as cli]
+   [conao3.aws-infra-k8s.deploy-guard :as deploy-guard]
+   [conao3.aws-infra-k8s.sanpdf :as sanpdf]))
 
 (defn- with-temp-dir [f]
   (let [dir (fs/create-temp-dir {:prefix "deploy-guard-test-"})]
@@ -60,6 +62,23 @@
           (deploy-guard/guard-deploy "sanrecap" "prd" prd-env state "git-sha"
                                      (fn [] (reset! deployed? true) :ok))
           (is (true? @deployed?)))))))
+
+(deftest prd-is-allowed-after-dev-is-verified-and-paused-again
+  (with-temp-dir
+    (fn [dir]
+      (let [state (state-path dir)
+            env {"SANPDF_DIST" (artifact-file dir "bundle" "artifact-v1")}
+            deployed (atom [])
+            run (fn [deploy-env & options]
+                  (with-redefs [deploy-guard/deploy-with-guard
+                                (fn [target param deploy]
+                                  (deploy-guard/guard-deploy target (:env param) env state "git-sha" deploy))
+                                sanpdf/deploy (fn [param] (swap! deployed conj [(:env param) (:paused param)]))]
+                    (cli/run (into ["deploy" "sanpdf"] options) (cli/environment-param deploy-env))))]
+        (run "dev" "--paused" "false")
+        (run "dev" "--paused" "true")
+        (run "prd")
+        (is (= [["dev" "false"] ["dev" "true"] ["prd" "false"]] @deployed))))))
 
 (deftest prd-is-blocked-when-the-artifact-changed-since-dev
   (with-temp-dir

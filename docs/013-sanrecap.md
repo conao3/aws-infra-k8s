@@ -40,6 +40,8 @@ nix develop --command clojure -M -m conao3.aws-infra-k8s deploy cognito
 nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanrecap
 ```
 
+On dev, `deploy sanrecap` leaves the stack paused; add `--paused false` to run it ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
+
 Both commands run `sam validate --lint` and verify that SSM parameters under the module prefix are trimmed `String` values before deploying. Delete `sanrecap` before `cognito` because `sanrecap` imports its exports. CloudFormation retains `control` and `clips`.
 
 ## Accounts and owner commands

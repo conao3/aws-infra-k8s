@@ -48,7 +48,7 @@
               :SourceArn rule-arn}
              (properties template :BillingInvokePermission))))
     (testing "billing applies one event at a time and sends failed invocations to the DLQ after 2 retries"
-      (is (= 1 (:ReservedConcurrentExecutions billing)))
+      (is (= {"Fn::If" ["IsPaused" 0 1]} (:ReservedConcurrentExecutions billing)))
       (is (= {:MaximumRetryAttempts 2
               :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
              (:EventInvokeConfig billing)))

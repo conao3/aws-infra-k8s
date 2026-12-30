@@ -29,7 +29,7 @@
         dlq-arn {"Fn::GetAtt" [:StripeDlq :Arn]}
         rule-arn {"Fn::GetAtt" [:StripeRule :Arn]}]
     (is (not (contains? billing :Events)))
-    (is (= 1 (:ReservedConcurrentExecutions billing)))
+    (is (= {"Fn::If" ["IsPaused" 0 1]} (:ReservedConcurrentExecutions billing)))
     (is (= {:MaximumRetryAttempts 2 :DestinationConfig {:OnFailure {:Type "SQS" :Destination dlq-arn}}}
            (:EventInvokeConfig billing)))
     (is (= {:CONTROL_TABLE {:Ref :ControlTable}}

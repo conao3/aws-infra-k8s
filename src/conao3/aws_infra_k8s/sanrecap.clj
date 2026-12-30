@@ -1,7 +1,7 @@
 (ns conao3.aws-infra-k8s.sanrecap
   "sanrecap (sancode-org/sanrecap) のバックエンド。API Gateway (REST API、レスポンスストリーミング) + WAF の入口。認証は共有の Cognito
   ユーザープール (cognito スタック。先にデプロイする) のオーソライザー。モノリスの JVM Clojure API Lambda (provided.al2023) が
-  セッション開始・ターン・振り返りを同期で処理する。
+  セッション開始、ターン、振り返りを同期で処理する。
   字幕は API Gateway / WAF を通さず、API が一時 S3 に置かせる。ユーザーは DynamoDB の control 表。
   スケジュールで起動する Lambda は無い。
   LLM と読み上げの音声は Vercel AI Gateway (キーとモデル ID は SSM パラメータを参照する。役割ごとの LLM のモデルと音声のモデルはスタックのパラメータ)。k8s には載せない。
@@ -14,6 +14,7 @@
    [clojure.string :as str]
    [conao3.aws-infra-k8s.sanrecap-extension :as c.sanrecap-extension]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import
@@ -100,7 +101,7 @@
 ;; 環境変数 CLIPS_INDEX で渡す
 (def clips-index "newest")
 
-;; 主キーは clipId (`<videoId>-<startSec>`)。属性は区間とメタデータ (題名・チャンネル・ジャンル・難しさ・一言) だけで、字幕・論点は持たない
+;; 主キーは clipId (`<videoId>-<startSec>`)。属性は区間とメタデータ (題名、チャンネル、ジャンル、難しさ、一言) だけで、字幕と論点は持たない
 (defn resource-clips-table []
   {:Type "AWS::DynamoDB::Table"
    :DeletionPolicy "Retain"
@@ -259,6 +260,7 @@
    :Properties
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
+    :State pause/rule-state
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
     :Targets [{:Id "BillingFunction"
                :Arn (get-att :BillingFunction :Arn)
@@ -323,7 +325,7 @@
        :STRIPE_PRICES_ULTRA (stripe-ref "stripe-price-ultra")}
       (secret-env :billing true))}
     ;; Stripe のイベントを 1 件ずつ順に適用する
-    :ReservedConcurrentExecutions 1
+    :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
     :EventInvokeConfig
     {:MaximumRetryAttempts 2
      :DestinationConfig {:OnFailure {:Type "SQS" :Destination (get-att :StripeDlq :Arn)}}}}})
@@ -362,6 +364,7 @@
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
+    :ReservedConcurrentExecutions (pause/reserved-concurrency)
     :Environment
     {:Variables
      (merge
@@ -521,7 +524,8 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
-     {:AiGatewayModel {:Type "AWS::SSM::Parameter::Value<String>"
+     {:Paused pause/parameter
+      :AiGatewayModel {:Type "AWS::SSM::Parameter::Value<String>"
                        :Description "AI Gateway のモデル ID (anthropic/claude-sonnet-4.6 など) を置いた SSM パラメータ (String) の名前"}
       :SpeechModel {:Type "String"
                     :Default default-speech-model
@@ -556,6 +560,7 @@
     :Conditions
     (merge
      {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+      :IsPaused pause/condition
       :UseWaf {"Fn::Equals" [{:Ref :EnableWaf} "true"]}
       :HasSpeechModel {"Fn::Not" [{"Fn::Equals" [{:Ref :SpeechModel} ""]}]}
       :HasSpeechVoice {"Fn::Not" [{"Fn::Equals" [{:Ref :SpeechVoice} ""]}]}
@@ -690,6 +695,7 @@
                    "--parameter-overrides"
                    (->> (cond-> {:Env (-> param :env)
                                  :Prefix prefix
+                                 :Paused (:paused param)
                                  :AiGatewayModel (format "/%s/sanrecap/ai-gateway-model" prefix)
                                  :SpeechModel (or (System/getenv "SANRECAP_SPEECH_MODEL") default-speech-model)
                                  :SpeechVoice (or (System/getenv "SANRECAP_SPEECH_VOICE") "")

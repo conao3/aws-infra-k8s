@@ -69,4 +69,5 @@ Secrets Manager is not used. Parameters live under `/<prefix>/sanstackfarm/`.
 2. Put SSM Standard `String` parameters under `/dev-k8s/sanstackfarm/` as needed (optional for initial boot without Apple / App Store verification).
 3. Build `target/lambda/api.zip` (`bootstrap` at root) in `sancode-org/sanstackfarm` and run `DEPLOY_ENV=dev AWS_PROFILE=conao3.dev.k8s clojure -M -m conao3.aws-infra-k8s deploy sanstackfarm`.
 4. Add proxied CNAME `dev-sanstackfarm.sancode.dev` -> `SanstackfarmApiDomainTarget` and protect `dev-sanstackfarm.sancode.dev` with Cloudflare Access (bypass `/webhooks/apple` if testing Apple S2S callbacks on dev).
-5. After verifying dev, deploy `prd` with the identical artifact (enforced by `deploy_guard.clj`).
+5. Verify dev with the stack running: step 3 leaves it paused, so add `--paused false`, then deploy with `--paused true` to pause it again ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
+6. After verifying dev, deploy `prd` with the identical artifact (enforced by `deploy_guard.clj`).

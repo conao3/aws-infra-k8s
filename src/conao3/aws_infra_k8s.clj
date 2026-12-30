@@ -22,6 +22,7 @@
    [conao3.aws-infra-k8s.cli-proxy-api-resources :as c.cli-proxy-api-resources]
    [conao3.aws-infra-k8s.electrobunmacs-resources :as c.electrobunmacs-resources]
    [conao3.aws-infra-k8s.certificate :as c.certificate]
+   [conao3.aws-infra-k8s.san-pause :as c.san-pause]
    [conao3.aws-infra-k8s.sanrecap :as c.sanrecap]
    [conao3.aws-infra-k8s.sanchoris :as c.sanchoris]
    [conao3.aws-infra-k8s.sanfreceipt :as c.sanfreceipt]
@@ -120,6 +121,9 @@
        "  deploy <target> [--name value ...]  Deploy a stack, or `all` for the cluster stacks\n"
        "  template <target>                   Write the template of a product stack without calling AWS\n"
        "  help                                Show this message\n\n"
+       "Options of the product stacks (san*):\n"
+       "  --paused true|false  Whether the stack is paused: Lambda reserved concurrency 0, Stripe rules and event source\n"
+       "                       mappings disabled. Default: true on dev, false on prd. prd refuses true\n\n"
        "Environment variables:\n"
        "  DEPLOY_ENV   dev (default) or prd\n"
        "  AWS_PROFILE  AWS profile of that environment\n\n"
@@ -142,6 +146,7 @@
                      _ (when (some #{:env :prefix} (keys options))
                          (throw (c.util/usage-error "--env and --prefix cannot be set: select the environment with DEPLOY_ENV")))
                      param (merge param options)]
+                 (c.san-pause/ensure-valid param)
                  (if (= "all" target)
                    (doseq [target (all-targets (:env param))]
                      (run ["deploy" target] param))
@@ -184,6 +189,7 @@
                       ["dev-app1" "dev-app2" "dev-app3" "dev-admin" "dev-sanplan" "dev-n8n" "dev-cli-proxy-api"])]
     {:env env
      :prefix prefix
+     :paused (c.san-pause/default-paused env)
      :domain-name cognito-domain
      :sanrecap-domain-name sanrecap-domain
      :sanchoris-domain-name sanchoris-domain

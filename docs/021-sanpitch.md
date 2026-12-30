@@ -144,6 +144,8 @@ Steps for a new environment, in order:
 
 6. Dev only: a Cloudflare Access application protecting `dev-sanpitch.sancode.dev` for internal users. No bypass path is needed (Stripe events arrive through EventBridge, not HTTP).
 
+On dev, step 4 leaves the stack paused; add `--paused false` to run it ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
+
 Write the six Stripe SSM parameters (and create the Stripe EventBridge destination for the account in `ap-northeast-1`) before step 4. To deploy new code or a changed SSM value, run step 4 again.
 
 ## Verification
@@ -156,7 +158,7 @@ nix develop --command sam validate --lint --template-file target/cfn/sanpitch-wi
 nix develop --command clojure -M:test
 ```
 
-After a deploy:
+After a deploy with `Paused` = `false`:
 
 - `curl -sI https://dev-sanpitch.sancode.dev/` through Cloudflare answers from the app (on dev, after the Access login).
 - The `execute-api` endpoint (output `SanpitchApiEndpoint`) refuses requests once the custom domain exists.

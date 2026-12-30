@@ -34,7 +34,8 @@
 (deftest help-lists-every-target
   (let [help (with-out-str (cli/run ["help"] param))]
     (doseq [target (concat (keys cli/deploy-targets) (keys cli/template-targets))]
-      (is (str/includes? help (str "  " target "\n")) target))))
+      (is (str/includes? help (str "  " target "\n")) target))
+    (is (str/includes? help "--paused true|false"))))
 
 (deftest deploy-env-is-dev-or-prd
   (is (= "dev" (cli/deploy-env nil)))
@@ -45,6 +46,35 @@
 (deftest environment-param-names-the-hosts-of-the-environment
   (is (= ["dev-k8s" "dev-auth-k8s.sancode.dev"] ((juxt :prefix :domain-name) (cli/environment-param "dev"))))
   (is (= ["prd-k8s" "auth-k8s.sancode.dev"] ((juxt :prefix :domain-name) (cli/environment-param "prd")))))
+
+(deftest paused-defaults-to-the-environment
+  (is (= "true" (:paused (cli/environment-param "dev"))))
+  (is (= "false" (:paused (cli/environment-param "prd")))))
+
+(deftest paused-option-reaches-the-deploy
+  (let [deployed (fn [env & options]
+                   (let [seen (atom nil)]
+                     (with-redefs [deploy-guard/deploy-with-guard (fn [_ _ deploy] (deploy))
+                                   sanpdf/deploy (fn [param] (reset! seen (:paused param)))]
+                       (cli/run (into ["deploy" "sanpdf"] options) (cli/environment-param env)))
+                     @seen))]
+    (is (= "true" (deployed "dev")))
+    (is (= "true" (deployed "dev" "--paused" "true")))
+    (is (= "false" (deployed "dev" "--paused" "false")))
+    (is (= "false" (deployed "prd")))
+    (is (= "false" (deployed "prd" "--paused" "false")))))
+
+(deftest paused-mistakes-are-usage-errors-before-the-guard
+  (with-redefs [deploy-guard/deploy-with-guard (fn [& _] (throw (IllegalStateException. "the guard must not run")))]
+    (doseq [[env value message] [["dev" "yes" "--paused must be true or false, not \"yes\""]
+                                 ["dev" "" "--paused must be true or false"]
+                                 ["prd" "TRUE" "--paused must be true or false"]
+                                 ["prd" "true" "prd stacks cannot be deployed with --paused true"]]
+            :let [err (java.io.StringWriter.)]]
+      (testing (str env " " (pr-str value))
+        (is (= 2 (binding [*err* err]
+                   (util/run-cli #(cli/run ["deploy" "sanpdf" "--paused" value] (cli/environment-param env))))))
+        (is (str/includes? (str err) message))))))
 
 (deftest guarded-targets-deploy-through-the-guard
   (is (every? cli/deploy-targets deploy-guard/guarded-targets))

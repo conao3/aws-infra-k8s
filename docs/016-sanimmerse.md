@@ -85,7 +85,7 @@ Billing is built from the Stripe settings in SSM. The six parameters `/<prefix>/
 | `stripe-price-max` | Price ID of `Sanimmerse Max` (USD 100 a month, lookup key `sanimmerse_max_monthly`) | `STRIPE_PRICES_MAX` | api, billing |
 | `stripe-price-ultra` | Price ID of `Sanimmerse Ultra` (USD 200 a month, lookup key `sanimmerse_ultra_monthly`) | `STRIPE_PRICES_ULTRA` | api, billing |
 | `stripe-portal-config` | Customer portal configuration ID (`bpc_...`) for the three prices | `STRIPE_PORTAL_CONFIG` | api |
-| `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | — (the stack's event bus and rule) |
+| `stripe-event-source` | Name of the Stripe partner event source (`aws.partner/stripe.com/ed_...`) | Stack parameter `StripeEventSourceName` | none (the stack's event bus and rule) |
 
 ```bash
 aws ssm put-parameter --type String --name /dev-k8s/sanimmerse/stripe-secret-key --value '<rk_...>'
@@ -131,6 +131,8 @@ Steps for a new environment, in order:
    It checks the code directory, reads the Stripe parameters, writes `target/cfn/sanimmerse.json`, runs `sam validate --lint`, and deploys. The custom domain is created when the certificate export exists (`SANIMMERSE_CERTIFICATE_ARN` overrides it).
 6. Cloudflare: add a **proxied** CNAME `<env>-sanimmerse` (prd `sanimmerse`) to the output `SanimmerseApiDomainTarget`, SSL/TLS mode Full (strict). On dev, the Access application `Dev Sanimmerse Access` covers `dev-sanimmerse.sancode.dev`, and the bypass applications `Dev Sanimmerse API Bypass` (`dev-sanimmerse.sancode.dev/api`: the agents, the iOS app and its Shortcuts call it with tokens that the app checks) and `Dev Sanimmerse Download Bypass` (`dev-sanimmerse.sancode.dev/download`) let those paths through (agents-share `notes/cloudflare.md`).
 7. Downloads: `deploy github-oidc-provider` once per account, then `deploy sanimmerse-agent-upload`, and set the GitHub environment's variables `AGENT_UPLOAD_ROLE_ARN` (output `SanimmerseAgentUploadRoleArn`) and `DOWNLOADS_BUCKET` in sancode-org/sanimmerse (`gh variable set <name> -R sancode-org/sanimmerse -e <env> -b <value>`). Upload the Linux executable by running sanimmerse's `Deploy agent executables` workflow by hand (`gh workflow run deploy-agent.yml -R sancode-org/sanimmerse --ref master -f environment=<env>`). The GitHub OIDC provider is one per account; every role that GitHub Actions assumes (this one and `github-oidc`) trusts it through the export `<prefix>-GitHubOIDCProviderArn`.
+
+On dev, step 5 leaves the stack paused; add `--paused false` to run it ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
 
 To deploy new code, build it and run step 5 again. A changed SSM value also needs step 5.
 

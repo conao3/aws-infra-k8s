@@ -22,6 +22,35 @@ Two things have to exist first:
 
 `DEPLOY_ENV` selects the environment: `dev` (default) or `prd`. Any other value is refused.
 
+## Paused Product Stacks
+
+The ten product stacks (`sanchoris`, `sanfreceipt`, `sanimmerse`, `sanlab`, `sanlang`, `sanmemory`, `sanpdf`, `sanpitch`, `sanrecap`, `sanstackfarm`) have the stack parameter `Paused`, set by `--paused true|false` on `deploy <target>`:
+
+| | `Paused` = `true` | `Paused` = `false` |
+|---|---|---|
+| Every Lambda function | Reserved concurrency 0: each invocation is throttled | The reserved concurrency of the function, or none |
+| Stripe EventBridge rule | `DISABLED` | `ENABLED` |
+| Event source mappings (`sanchoris`) | Disabled | Enabled |
+
+| `DEPLOY_ENV` | Without `--paused` | Accepted values |
+|---|---|---|
+| `dev` | `true` | `true`, `false` |
+| `prd` | `false` | `false` (`true` is a usage error) |
+
+A paused stack keeps its data, endpoints, domains and secrets. Resume dev to verify an artifact, pause it again, then deploy the same artifact to prd:
+
+```bash
+export AWS_PROFILE=conao3.dev.k8s
+clojure -M -m conao3.aws-infra-k8s deploy sanpdf --paused false   # deploy and run on dev
+# verify dev
+clojure -M -m conao3.aws-infra-k8s deploy sanpdf --paused true    # pause dev again
+DEPLOY_ENV=prd AWS_PROFILE=conao3.prd.k8s clojure -M -m conao3.aws-infra-k8s deploy sanpdf
+```
+
+The guard that requires a dev deploy before prd compares the artifact and the commit of this repository, not `Paused`, so the sequence passes it with the same artifact variables.
+
+CloudFormation writes a property only when a deploy changes its value in the stack. Pause and resume with `--paused` alone: a reserved concurrency, rule state or mapping state set by hand stays as it is until a deploy changes `Paused`.
+
 ## Deploy Individual Modules
 
 ### Available Modules

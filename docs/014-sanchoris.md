@@ -32,7 +32,7 @@ The function list is data (`functions` in `src/conao3/aws_infra_k8s/sanchoris.cl
 
 [Lambda allocates CPU in proportion to memory](https://docs.aws.amazon.com/lambda/latest/dg/configuration-memory.html). The API gets one vCPU equivalent for JVM startup and interactive requests. The worker and dispatcher get about 0.58 vCPU each to limit the cost of waiting for ECS, the channel and other services.
 
-Reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (85 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
+While the stack runs, reserved concurrency both sets aside and caps each function, out of the 1000 concurrent executions that the account shares with the other products (85 of them with the default `WorkerMaxConcurrency`; Lambda keeps at least 100 unreserved).
 - `api`: the HTTP API stage throttle (50 requests per second) at one second a request is 50; the p99 duration of the api in prd is about 0.2 s (two weeks of December 2026), so the margin covers slow GraphQL requests. Beyond it API Gateway gets throttled invocations and answers 5xx.
 - `worker`: equal to the `MaximumConcurrency` of the work queue's event source mapping, as [the Lambda guide](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-scaling.html) asks (a lower reserve throttles messages). It also bounds the `ecs:RunTask` calls and the DynamoDB writes the worker makes at once.
 - `dispatcher`: one invocation per open shard of the stream of `main` (4 in dev and in prd in December 2026); 10 covers the shards that splits add. A throttled shard stops until it gets a slot, so keep this above the open shard count (`aws dynamodbstreams describe-stream`).
@@ -111,6 +111,7 @@ The first command writes `target/cfn/sanchoris.json`, runs `sam validate --lint`
 | `ChannelDomainName` | `<env>-sanchoris-channel.sancode.dev` (prd without the env), the host name of the Worker channel. It only forms `SANCHORIS_CHANNEL_CONNECT_URL` and `SANCHORIS_CHANNEL_NOTIFY_URL` (condition `HasChannelDomain`) |
 | `WorkspaceImageTag` | `SANCHORIS_WORKSPACE_IMAGE_TAG`; default `latest`. The `workspace` container uses `<tag>-amd64` |
 | `WorkerMaxConcurrency` | `SANCHORIS_WORKER_MAX_CONCURRENCY`; default 5 |
+| `Paused` | `--paused`; default `true` on dev, `false` on prd ([Pausing dev](#pausing-dev)) |
 | The non-secret IDs | SSM (above), `NoEcho` |
 
 Build the cloud Workspace image (`make cloud-image`: the Nix runtime and the Clojure supervisor of `infra/clojure/Dockerfile`) on an x86_64 host from the sanchoris checkout. `RunTask` resolves the tag at each start, so a new image takes effect at the next Workspace. Build and push from a region-adjacent host with fast uplink (such as `helios`) rather than a remote laptop, and promote already-built dev tags to prd by copying between ECR repositories (for example with `crane copy`) instead of rebuilding and re-uploading from scratch.
@@ -179,9 +180,13 @@ Without `--destination-arn` the messages go back to the queue they came from, wh
 
 After the 24 hours the records are gone. The items of `main` still hold their current state, and point-in-time recovery (35 days) can restore the table as of a moment to a new table to see the items as they were; what the dispatcher should have done for them (a notice to the Worker channel, a one-time schedule, a job on the work queue) is then redone by hand or by the application. For the state items of owners, sanchoris `scripts/sweep-owners` brings every owner's one-time schedule back; the objects that those records' items replaced (`prev_blob`) stay in `docs`.
 
-## Stopping dev
+## Pausing dev
 
-To stop dev, disable every schedule of the Scheduler group `dev-k8s-sanchoris` (all one-time schedules of owners and Host connections), put the reserved concurrency of the four functions to 0 (`aws lambda put-function-concurrency --reserved-concurrent-executions 0`), and disable the event source mappings of the work queue and of the stream. While stopped, the functions that still get requests count `Throttles`. To resume, put the reserved concurrency back to the values of the template (`api` 50, `worker` `WorkerMaxConcurrency`, `dispatcher` 10, `llm` 20) with `put-function-concurrency`, not `delete-function-concurrency`, which would leave the functions unreserved and uncapped until the next deploy; then enable the event source mappings, delete the one-time schedules left disabled, and run sanchoris `scripts/sweep-owners dev-k8s-sanchoris-main <namespace> <work queue URL>`, which sends one `owner.sweep` per user: it acts on the deadlines that passed while dev was stopped, and the dispatcher creates each owner's schedule again from its commit. CloudFormation writes a property when a deploy changes it in the template, so a deploy to a stopped dev may put some of these back: check the reserved concurrency and the event source mappings after it.
+`deploy sanchoris` pauses dev unless it gets `--paused false` ([Paused Product Stacks](003-deployment.md#paused-product-stacks)): with `Paused` = `true` the four functions have reserved concurrency 0 and the event source mappings of the work queue and of the stream are disabled. The change set carries the value, so pass `--paused` to the command that creates it, not to the one with `SANCHORIS_EXECUTE`. While dev is paused, the functions that still get requests count `Throttles`.
+
+The stack does not manage the one-time schedules of owners and Host connections or the webhook of the GitHub App. When pausing, also disable every schedule of the Scheduler group `dev-k8s-sanchoris` and turn off `Active` of the webhook of `sanchoris-dev`.
+
+To resume, deploy with `--paused false`, which gives the functions the reserved concurrency above and enables the event source mappings. Then turn the webhook on, delete the one-time schedules left disabled, and run sanchoris `scripts/sweep-owners dev-k8s-sanchoris-main <namespace> <work queue URL>`, which sends one `owner.sweep` per user: it acts on the deadlines that passed while dev was paused, and the dispatcher creates each owner's schedule again from its commit.
 
 ## Environments
 

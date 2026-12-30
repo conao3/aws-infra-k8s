@@ -4,7 +4,7 @@
   Stripe の契約イベントは、Stripe のイベント送信先 (EventBridge のパートナーイベントソース) → ルール → 同じイメージの別ハンドラの Lambda `billing` (非同期で起動、失敗は DLQ)。スケジュールで動く Lambda はない。
   データは単一の DynamoDB 表 (PITR、TTL。暗号化は DynamoDB 既定の保存時暗号化だけで、KMS の鍵を持たない)。
   設定と秘密は SSM パラメータ (String) `/<prefix>/sanfreceipt/*` をバージョン付きの動的参照で Lambda の環境変数に渡す。
-  監視は運用者の毎日の確認 (DLQ の深さ、Lambda の Errors・Throttles、HTTP API の 5xx、エラーのログ) で行う。k8s には載せない。
+  監視は運用者の毎日の確認 (DLQ の深さ、Lambda の Errors と Throttles、HTTP API の 5xx、エラーのログ) で行う。k8s には載せない。
   イメージの置き場の ECR は別スタック (`deploy sanfreceipt-repository`)。Lambda を作る前にイメージが要るため。
   ログインは共有の Cognito ユーザープール (`deploy cognito`、アプリクライアント `SanfreceiptUserPoolClient`) で、freee は別の OAuth 連携。"
   (:require
@@ -13,6 +13,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -186,6 +187,7 @@
    :Properties
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
+    :State pause/rule-state
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
     :Targets [{:Id "BillingFunction"
                :Arn (get-att :BillingFunction :Arn)
@@ -277,6 +279,7 @@
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
+    :ReservedConcurrentExecutions (pause/reserved-concurrency)
     :Environment
     {:Variables
      (merge
@@ -322,7 +325,7 @@
        :STRIPE_API_BASE stripe-api-base}
       (ssm-env versions :billing))}
     ;; Stripe のイベントを 1 件ずつ順に適用する
-    :ReservedConcurrentExecutions 1
+    :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
     :EventInvokeConfig
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
@@ -363,7 +366,7 @@
     :AutoDeploy true
     :DefaultRouteSettings {:ThrottlingRateLimit 20
                            :ThrottlingBurstLimit 40}
-    ;; Cookie・クエリ・本文は出さない
+    ;; Cookie、クエリ、本文は出さない
     :AccessLogSettings
     {:DestinationArn (get-att :HttpAccessLogGroup :Arn)
      :Format (json/generate-string
@@ -413,7 +416,8 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
-     {:AiGatewayModel {:Type "String" :Default default-ai-gateway-model}
+     {:Paused pause/parameter
+      :AiGatewayModel {:Type "String" :Default default-ai-gateway-model}
       :OpenAiApiModel {:Type "String" :Default default-openai-api-model}
       :ApiDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
@@ -422,6 +426,7 @@
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :IsPaused pause/condition
      :UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
 
@@ -556,6 +561,7 @@
                 (str prefix "-sanfreceipt")
                 (cond-> {:Env (:env param)
                          :Prefix prefix
+                         :Paused (:paused param)
                          :AiGatewayModel (or (System/getenv "SANFRECEIPT_AI_GATEWAY_MODEL") default-ai-gateway-model)
                          :OpenAiApiModel (or (System/getenv "SANFRECEIPT_OPENAI_API_MODEL") default-openai-api-model)
                          :StripeEventSourceName (get-in values ["stripe-event-source" :value])}

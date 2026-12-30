@@ -8,8 +8,8 @@ The `sanlab` module provisions the serverless AWS infrastructure for [sancode-or
 flowchart LR
   User["Browser (SPA / Embed / Invite / GraphQL)"] --> CF["Cloudflare DNS + Access (dev-sanlab / sanlab.sancode.dev)"]
   CF --> APIGW["API Gateway HTTP API v2 (<prefix>-sanlab-http, $default, execute-api disabled)"]
-  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (java25, x86_64, 2048 MB, 29 s — SPA + GraphQL)"]
-  ApiFn -. 302 presigned .-> Assets["S3: AssetsBucket (unkernel.wasm, alpine.erofs — private, SSE-S3, CORS Range)"]
+  APIGW --> ApiFn["Lambda: <prefix>-sanlab-api (java25, x86_64, 2048 MB, 29 s, SPA + GraphQL)"]
+  ApiFn -. 302 presigned .-> Assets["S3: AssetsBucket (unkernel.wasm, alpine.erofs, private, SSE-S3, CORS Range)"]
   ApiFn --> Cognito["Shared Cognito User Pool (<prefix>-cognito, SanlabUserPoolClient)"]
   ApiFn <--> Table["DynamoDB: <prefix>-sanlab (pk/sk, PAY_PER_REQUEST, PITR, DeletionProtection, TTL)"]
   Stripe["Stripe EventBridge Partner Source"] --> Bus["EventBridge Partner Bus + Rule (<prefix>-sanlab-stripe)"]
@@ -58,11 +58,11 @@ Billing resources and Stripe environment variables are included **only when all 
 | SSM Parameter | App Environment Variable | Consuming Lambda Function(s) | Value Origin |
 |---|---|---|---|
 | `/<prefix>/sanlab/stripe-secret-key` (String) | `STRIPE_SECRET_KEY_SSM_PARAM` | `api`, `billing` | Manual (Stripe Dashboard restricted key `rk_test_...` on dev, `rk_live_...` on prd) |
-| `/<prefix>/sanlab/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Pro`, USD 20/mo) |
-| `/<prefix>/sanlab/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Max`, USD 100/mo) |
-| `/<prefix>/sanlab/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Script (`scripts/stripe-setup.mjs` — `Sanlab Ultra`, USD 200/mo) |
-| `/<prefix>/sanlab/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Script (`scripts/stripe-setup.mjs` — Customer Portal configuration ID `bpc_...` scoped to Sanlab prices) |
-| `/<prefix>/sanlab/stripe-event-source` | Stack parameter `StripeEventSourceName` | — (`StripeEventBus`, `StripeRule`) | Manual (Stripe Dashboard EventBridge destination partner source name `aws.partner/stripe.com/ed_...`) |
+| `/<prefix>/sanlab/stripe-price-pro` | `STRIPE_PRICE_PRO` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanlab Pro`, USD 20/mo) |
+| `/<prefix>/sanlab/stripe-price-max` | `STRIPE_PRICE_MAX` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanlab Max`, USD 100/mo) |
+| `/<prefix>/sanlab/stripe-price-ultra` | `STRIPE_PRICE_ULTRA` | `api`, `billing` | Script (`scripts/stripe-setup.mjs`, `Sanlab Ultra`, USD 200/mo) |
+| `/<prefix>/sanlab/stripe-portal-config` | `STRIPE_PORTAL_CONFIG` | `api` | Script (`scripts/stripe-setup.mjs`, Customer Portal configuration ID `bpc_...` scoped to Sanlab prices) |
+| `/<prefix>/sanlab/stripe-event-source` | Stack parameter `StripeEventSourceName` | none (`StripeEventBus`, `StripeRule`) | Manual (Stripe Dashboard EventBridge destination partner source name `aws.partner/stripe.com/ed_...`) |
 
 ### Non-SSM Environment Variables
 
@@ -182,6 +182,7 @@ Run in Stripe **test mode** for `dev` and **live mode** for `prd`. Register `ale
    nix develop --command clojure -M -m conao3.aws-infra-k8s deploy sanlab
    ```
    The command validates both JAR paths, reads SSM parameter versions, writes `target/cfn/sanlab.json`, runs `sam validate --lint`, verifies trimmed SSM values, checks stack state, and runs `sam deploy`. Once `StripeEventBus` is created, the Stripe partner event source transitions from `PENDING` to `ACTIVE`.
+   On dev, the command leaves the stack paused; add `--paused false` to run it ([Paused Product Stacks](003-deployment.md#paused-product-stacks)).
 3. Read the custom domain target from the stack outputs:
    ```bash
    aws cloudformation describe-stacks --stack-name "${PREFIX}-sanlab" \

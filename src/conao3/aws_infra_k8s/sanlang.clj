@@ -15,6 +15,7 @@
    [conao3.aws-infra-k8s.ecr :as c.ecr]
    [conao3.aws-infra-k8s.sanlang-extension :as c.sanlang-extension]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import [java.math BigInteger]
@@ -226,6 +227,7 @@
                     :Properties {:Name (ref :StripeEventSourceName) :EventSourceName (ref :StripeEventSourceName)}}
    :StripeRule {:Type "AWS::Events::Rule"
                 :Properties {:Name (named "stripe") :EventBusName (ref :StripeEventBus)
+                             :State pause/rule-state
                              :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
                              :Targets [{:Id "BillingFunction" :Arn (get-att :BillingFunction :Arn)
                                         :RetryPolicy {:MaximumEventAgeInSeconds 86400}
@@ -245,7 +247,7 @@
                                   :Role (get-att :BillingRole :Arn) :MemorySize 1024 :Timeout 30
                                   :Environment {:Variables (merge {:CONTROL_TABLE (ref :ControlTable)}
                                                                   (ssm-env versions :billing))}
-                                  :ReservedConcurrentExecutions 1
+                                  :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
                                   :EventInvokeConfig {:MaximumRetryAttempts 2
                                                       :DestinationConfig {:OnFailure {:Type "SQS"
                                                                                       :Destination (get-att :BillingDlq :Arn)}}}}}})
@@ -259,7 +261,8 @@
      {:Parameters
       (merge
        (a.cfn/list-string-parameters [:Env :Prefix :CertificateArn :ApiCodeBucket :ApiCodeKey])
-       {:ImageTag {:Type "String" :AllowedPattern "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}"}
+       {:Paused pause/parameter
+        :ImageTag {:Type "String" :AllowedPattern "[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}"}
         :WebOrigin {:Type "String" :Description "Web origin, without trailing slash; must match Cognito SanlangWebOrigin"
                     :AllowedPattern "https://[^/\\s]+|http://localhost(:[0-9]+)?"}
         :ApiCodeVersion {:Type "String" :Default ""}
@@ -270,6 +273,7 @@
        (when stripe?
          {:StripeEventSourceName {:Type "String" :Default "aws.partner/stripe.com/not-configured"}}))
       :Conditions {:IsPrd {"Fn::Equals" [(ref :Env) "prd"]}
+                   :IsPaused pause/condition
                    :HasCodeVersion {"Fn::Not" [{"Fn::Equals" [(ref :ApiCodeVersion) ""]}]}}
       :Resources
       (merge
@@ -287,6 +291,7 @@
                             :Properties {:FunctionName (named "translate") :PackageType "Image"
                                          :Code {:ImageUri {"Fn::Join" [":" [(imported "SanlangRepositoryUri") (ref :ImageTag)]]}} :Architectures ["x86_64"]
                                          :Role (get-att :TranslateRole :Arn) :MemorySize (ref :TranslateMemorySize) :Timeout 300
+                                         :ReservedConcurrentExecutions (pause/reserved-concurrency)
                                          :Environment {:Variables (merge (common-environment)
                                                                          {:LLAMA_SERVER "/opt/bin/llama-server"
                                                                           :LLAMA_PORT "8081"
@@ -299,6 +304,7 @@
                                    :Code {:S3Bucket (ref :ApiCodeBucket) :S3Key (ref :ApiCodeKey)
                                           :S3ObjectVersion {"Fn::If" ["HasCodeVersion" (ref :ApiCodeVersion) (ref "AWS::NoValue")]}}
                                    :Role (get-att :ApiRole :Arn) :MemorySize 2048 :Timeout 29
+                                   :ReservedConcurrentExecutions (pause/reserved-concurrency)
                                    :Environment {:Variables (merge (common-environment)
                                                                    {:PUBLIC_URL (ref :WebOrigin)
                                                                     :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}
@@ -387,7 +393,8 @@
         (c.util/ensure-trimmed-ssm-values (format "/%s/sanlang/" (:prefix param))))
       (deploy-stack param "sanlang" (cfn (assoc param :stripe? (boolean stripe) :ssm-versions (update-vals stripe :version)))
                     (cond-> (merge required
-                                   {:WebOrigin (:sanlang-web-origin param)
+                                   {:Paused (:paused param)
+                                    :WebOrigin (:sanlang-web-origin param)
                                     :ApiCodeVersion (or (:api-code-version param) "")
                                     :AllowedSources (or (:allowed-sources param) "cloudflare")
                                     :TranslateMemorySize (or (:translate-memory-size param) (System/getenv "SANLANG_TRANSLATE_MEMORY_SIZE") "10240")

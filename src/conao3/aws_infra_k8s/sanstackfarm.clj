@@ -15,6 +15,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn])
   (:import
@@ -224,6 +225,7 @@
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
+    :ReservedConcurrentExecutions (pause/reserved-concurrency)
     :Environment
     {:Variables
      (merge
@@ -258,7 +260,7 @@
       {:SANSTACKFARM_TABLE {:Ref :MainTable}
        :SANSTACKFARM_BUNDLE_ID default-bundle-id}
       (ssm-env appstore-parameters versions :billing))}
-    :ReservedConcurrentExecutions 1
+    :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
     :EventInvokeConfig
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
@@ -351,10 +353,12 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix :ApiDomainName])
-     {:CertificateArn {:Type "String" :Default ""}})
+     {:Paused pause/parameter
+      :CertificateArn {:Type "String" :Default ""}})
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :IsPaused pause/condition
      :UseApiDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}}
 
     :Resources
@@ -478,6 +482,7 @@
     (c.util/ensure-stack-deployable stack-name "ap-northeast-1")
     (let [overrides {:Env (:env param)
                      :Prefix prefix
+                     :Paused (:paused param)
                      :ApiDomainName (:sanstackfarm-domain-name param)
                      :CertificateArn cert-arn}]
       (c.util/eshell "sam" "deploy"

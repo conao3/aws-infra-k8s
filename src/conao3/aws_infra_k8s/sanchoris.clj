@@ -13,6 +13,7 @@
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -632,7 +633,7 @@
               :CodeUri (if java? code-zip llm-zip)
               :Timeout (:timeout f)
               :MemorySize (:memory f)
-              :ReservedConcurrentExecutions (:reserved f)
+              :ReservedConcurrentExecutions (pause/reserved-concurrency (:reserved f))
               :Role (get-att (function-role-id f) :Arn)
               :Environment {:Variables (into (apply merge (:ssm-env f) (map #(env-vars % table-spec) (:env f)))
                                              (for [env-name (:secrets f)]
@@ -652,6 +653,7 @@
   {:Type "AWS::Lambda::EventSourceMapping"
    :Properties
    {:FunctionName (function-alias work-function)
+    :Enabled pause/event-source-enabled
     :EventSourceArn (get-att :WorkQueue :Arn)
     :BatchSize 1
     :FunctionResponseTypes ["ReportBatchItemFailures"]
@@ -661,6 +663,7 @@
   {:Type "AWS::Lambda::EventSourceMapping"
    :Properties
    {:FunctionName (function-alias stream-function)
+    :Enabled pause/event-source-enabled
     :EventSourceArn (get-att (table-id table) :StreamArn)
     :StartingPosition "LATEST"
     :BatchSize 100
@@ -777,7 +780,8 @@
     :Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
-     {:ApiDomainName {:Type "String" :Default ""}
+     {:Paused pause/parameter
+      :ApiDomainName {:Type "String" :Default ""}
       :ChannelDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
       :WorkspaceImageTag {:Type "String" :Default "latest"}
@@ -787,6 +791,7 @@
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :IsPaused pause/condition
      :UseApiDomains {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                 {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}
      :HasChannelDomain {"Fn::Not" [{"Fn::Equals" [{:Ref :ChannelDomainName} ""]}]}}
@@ -945,6 +950,7 @@
   (let [cert (or (System/getenv "SANCHORIS_CERTIFICATE_ARN") (certificate-arn (-> param :prefix)))]
     (cond-> {:Env (-> param :env)
              :Prefix (-> param :prefix)
+             :Paused (:paused param)
              :ChannelDomainName (:sanchoris-channel-domain-name param)
              :WorkspaceImageTag (or (System/getenv "SANCHORIS_WORKSPACE_IMAGE_TAG") "latest")
              :WorkerMaxConcurrency (or (System/getenv "SANCHORIS_WORKER_MAX_CONCURRENCY") "5")}

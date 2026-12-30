@@ -322,6 +322,41 @@
                     [id event-id (:Type event)]))
           "Lambda event sources of type Schedule or ScheduleV2"))))
 
+(def active-reserved-concurrency
+  "[product function] to the reserved concurrency while the stack runs; every other function is unreserved."
+  (into {["sanchoris" :ApiFunction] 50
+         ["sanchoris" :WorkerFunction] {:Ref :WorkerMaxConcurrency}
+         ["sanchoris" :DispatcherFunction] 10
+         ["sanchoris" :LlmFunction] 20}
+        (for [product ["sanmemory" "sanpdf" "sanpitch" "sanstackfarm" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanlang"]]
+          [[product :BillingFunction] 1])))
+
+(deftest paused-product-stacks-run-nothing
+  (let [templates (into {} (templates))]
+    (testing "the check sees every kind of resource"
+      (doseq [[product id] (keys active-reserved-concurrency)]
+        (is (contains? (into {} (lambda-functions (templates product))) id) (str product " " (name id))))
+      (doseq [product ["sanmemory" "sanpdf" "sanpitch" "sanlab" "sanrecap" "sanimmerse" "sanfreceipt" "sanlang"]]
+        (is (= [:StripeRule] (map key (resources-of-type (templates product) #{"AWS::Events::Rule"}))) product))
+      (is (= #{:WorkEventSource :MainTableStreamEventSource}
+             (set (map key (resources-of-type (templates "sanchoris") #{"AWS::Lambda::EventSourceMapping"}))))))
+    (testing "cognito has nothing to pause"
+      (is (not (contains? (:Parameters (templates "cognito")) :Paused))))
+    (doseq [[module template] (dissoc templates "cognito")
+            :let [product (str/replace module #"-without-ssm$" "")]]
+      (testing module
+        (is (= {:Type "String" :Default "false" :AllowedValues ["true" "false"]} (get-in template [:Parameters :Paused])))
+        (is (= {"Fn::Equals" [{:Ref :Paused} "true"]} (get-in template [:Conditions :IsPaused])))
+        (is (seq (lambda-functions template)))
+        (doseq [[id function] (lambda-functions template)]
+          (is (= {"Fn::If" ["IsPaused" 0 (get active-reserved-concurrency [product id] {:Ref "AWS::NoValue"})]}
+                 (get-in function [:Properties :ReservedConcurrentExecutions]))
+              (name id)))
+        (doseq [[id rule] (resources-of-type template #{"AWS::Events::Rule"})]
+          (is (= {"Fn::If" ["IsPaused" "DISABLED" "ENABLED"]} (get-in rule [:Properties :State])) (name id)))
+        (doseq [[id mapping] (resources-of-type template #{"AWS::Lambda::EventSourceMapping"})]
+          (is (= {"Fn::If" ["IsPaused" false true]} (get-in mapping [:Properties :Enabled])) (name id)))))))
+
 (deftest no-secrets-manager-dynamic-references
   (doseq [[module template] (templates)]
     (is (not (str/includes? (json/generate-string template) "resolve:secretsmanager:")) module)))

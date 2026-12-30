@@ -1,19 +1,20 @@
 (ns conao3.aws-infra-k8s.sanimmerse
   "sanimmerse (sancode-org/sanimmerse) のクラウド。Cloudflare (proxied) の背後の API Gateway の HTTP API から、
-  Lambda `api` (JVM Clojure on Java 25。Web アプリ・GraphQL・同期・課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
+  Lambda `api` (JVM Clojure on Java 25。Web アプリ、GraphQL、同期、課金の入口) を呼ぶ。認証は共有の Cognito ユーザープール
   (cognito スタック。先にデプロイする) の ID トークン、Sign in with Apple の identity トークン、端末トークンで、アプリが検証する。
-  データは DynamoDB の control・data の 2 表、エージェントの配布物は S3 の downloads バケット。
+  データは DynamoDB の control と data の 2 表、エージェントの配布物は S3 の downloads バケット。
   Stripe の契約イベントは、SSM `/<prefix>/sanimmerse/stripe-*` がそろっているときだけ、
   パートナーイベントソースのバス → ルール → Lambda `billing` (イベントごとに非同期で起動。
   同時実行 1、失敗は `billing-dlq`)。スケジュールで起動する Lambda は無い。
   Sign in with Apple の REST API の鍵は、SSM `/<prefix>/sanimmerse/apple-*` がそろっているときだけ api に渡す。k8s には載せない。
-  コードは sanimmerse の target/lambda (sanimmerse-api-lambda.jar・sanimmerse-billing-lambda.jar)。"
+  コードは sanimmerse の target/lambda (sanimmerse-api-lambda.jar、sanimmerse-billing-lambda.jar)。"
   (:require
    [babashka.fs :as fs]
    [cheshire.core :as json]
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -34,12 +35,12 @@
 (def api-jar "sanimmerse-api-lambda.jar")
 (def billing-jar "sanimmerse-billing-lambda.jar")
 
-;; 表の項目の操作。TransactWriteItems は中の項目ごとの操作 (PutItem・UpdateItem・DeleteItem・ConditionCheckItem) で許可される
+;; 表の項目の操作。TransactWriteItems は中の項目ごとの操作 (PutItem、UpdateItem、DeleteItem、ConditionCheckItem) で許可される
 (def item-actions
   ["dynamodb:GetItem" "dynamodb:PutItem" "dynamodb:UpdateItem" "dynamodb:DeleteItem"
    "dynamodb:Query" "dynamodb:BatchGetItem" "dynamodb:BatchWriteItem" "dynamodb:ConditionCheckItem"])
 
-;; --- SSM パラメータ (`/<prefix>/sanimmerse/<名前>`)。Stripe・Apple のそれぞれ全部あるときだけ使う ---
+;; --- SSM パラメータ (`/<prefix>/sanimmerse/<名前>`)。Stripe、Apple のそれぞれ全部あるときだけ使う ---
 ;; [名前 環境変数 渡す関数]。環境変数が nil のものはスタックのパラメータとして読む
 ;; パラメータはすべて Standard の String (KMS を使わない)。secret-parameters の名前は Lambda に `<環境変数>_SSM_PARAM`
 ;; (パラメータ名) を渡し、コールドスタートで値を読む。それ以外は `<環境変数>` に動的参照で入れる
@@ -153,6 +154,7 @@
    :Properties
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
+    :State pause/rule-state
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
     :Targets [{:Id "BillingFunction"
                :Arn (get-att :BillingFunction :Arn)
@@ -182,7 +184,7 @@
        :Condition {:ArnEquals {"aws:SourceArn" (get-att :StripeRule :Arn)}}}
       (secure-transport-deny "sqs:*" (get-att :BillingDlq :Arn))]}}})
 
-;; --- IAM (関数ごと。ロググループ・表・バケットは使うものだけ) ---
+;; --- IAM (関数ごと。ロググループ、表、バケットは使うものだけ) ---
 
 (defn- lambda-role [policy-name log-group statements]
   {:Type "AWS::IAM::Role"
@@ -259,6 +261,7 @@
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
+    :ReservedConcurrentExecutions (pause/reserved-concurrency)
     :Environment
     {:Variables
      (merge
@@ -294,7 +297,7 @@
      (merge
       {:CONTROL_TABLE {:Ref :ControlTable}}
       (ssm-env stripe-parameters versions :billing))}
-    :ReservedConcurrentExecutions 1
+    :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
     :EventInvokeConfig
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
@@ -335,7 +338,7 @@
     :AutoDeploy true
     :DefaultRouteSettings {:ThrottlingRateLimit 20
                            :ThrottlingBurstLimit 40}
-    ;; Authorization・Cookie・クエリ・本文は出さない
+    ;; Authorization、Cookie、クエリ、本文は出さない
     :AccessLogSettings
     {:DestinationArn (get-att :HttpAccessLogGroup :Arn)
      :Format (json/generate-string
@@ -385,7 +388,8 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
-     {:ApiDomainName {:Type "String" :Default ""}
+     {:Paused pause/parameter
+      :ApiDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
       ;; Stripe のイベント送信先 (Amazon EventBridge) が作るパートナーイベントソースの名前 (aws.partner/stripe.com/ed_...)。
       ;; 既定は使われない値 (Stripe の経路を作らないとき、リソースごと無い)。空だと cfn-lint が EventBus の名前の長さで落ちる
@@ -393,6 +397,7 @@
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :IsPaused pause/condition
      :UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}}
 
@@ -507,7 +512,8 @@
                    "--on-failure" "DELETE"
                    "--parameter-overrides"
                    (->> (cond-> {:Env (:env param)
-                                 :Prefix prefix}
+                                 :Prefix prefix
+                                 :Paused (:paused param)}
                           ;; カスタムドメインは、証明書のスタック (`deploy sanimmerse-certificate`) があれば作る
                           cert
                           (assoc :ApiDomainName (:sanimmerse-domain-name param)

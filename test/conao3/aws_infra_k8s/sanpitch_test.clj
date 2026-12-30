@@ -131,7 +131,7 @@
     (is (= {:source [{:prefix "aws.partner/stripe.com"}]}
            (:EventPattern (properties with :StripeRule))))
     (let [billing (properties with :BillingFunction)]
-      (is (= 1 (:ReservedConcurrentExecutions billing)))
+      (is (= {"Fn::If" ["IsPaused" 0 1]} (:ReservedConcurrentExecutions billing)))
       (is (= 2 (get-in billing [:EventInvokeConfig :MaximumRetryAttempts])))
       (is (= "dist/api.zip" (:CodeUri billing)))
       (is (= #{:SANPITCH_TABLE :STRIPE_SECRET_KEY_SSM_PARAM :STRIPE_PRICE_PRO :STRIPE_PRICE_MAX :STRIPE_PRICE_ULTRA}

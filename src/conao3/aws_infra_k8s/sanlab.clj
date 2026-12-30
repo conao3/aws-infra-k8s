@@ -15,6 +15,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [conao3.aws-infra-k8s.san-control :as control]
+   [conao3.aws-infra-k8s.san-pause :as pause]
    [conao3.aws-infra-k8s.util :as c.util]
    [conao3.aws-infra.cfn :as a.cfn]))
 
@@ -148,6 +149,7 @@
    :Properties
    {:Name (prefix-name "stripe")
     :EventBusName {:Ref :StripeEventBus}
+    :State pause/rule-state
     :EventPattern {:source [{:prefix "aws.partner/stripe.com"}]}
     :Targets [{:Id "BillingFunction"
                :Arn (get-att :BillingFunction :Arn)
@@ -251,6 +253,7 @@
     :Timeout api-timeout-sec
     :MemorySize api-memory-mb
     :Role (get-att :ApiFunctionRole :Arn)
+    :ReservedConcurrentExecutions (pause/reserved-concurrency)
     :Environment
     {:Variables
      (merge
@@ -283,7 +286,7 @@
      (merge
       {:SANLAB_TABLE_NAME {:Ref :SanlabTable}}
       (ssm-env stripe-parameters versions :billing))}
-    :ReservedConcurrentExecutions 1
+    :ReservedConcurrentExecutions (pause/reserved-concurrency 1)
     :EventInvokeConfig
     {:MaximumRetryAttempts billing-max-retries
      :DestinationConfig {:OnFailure {:Type "SQS"
@@ -392,7 +395,8 @@
    {:Parameters
     (merge
      (a.cfn/list-string-parameters [:Env :Prefix])
-     {:ApiDomainName {:Type "String" :Default ""}
+     {:Paused pause/parameter
+      :ApiDomainName {:Type "String" :Default ""}
       :CertificateArn {:Type "String" :Default ""}
       :PreviewDomainName {:Type "String" :Default ""}
       :PreviewCertificateArn {:Type "String" :Default ""}
@@ -402,6 +406,7 @@
 
     :Conditions
     {:IsPrd {"Fn::Equals" [{:Ref :Env} "prd"]}
+     :IsPaused pause/condition
      :UseApiDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :ApiDomainName} ""]}]}
                                {"Fn::Not" [{"Fn::Equals" [{:Ref :CertificateArn} ""]}]}]}
      :UsePreviewDomain {"Fn::And" [{"Fn::Not" [{"Fn::Equals" [{:Ref :PreviewDomainName} ""]}]}
@@ -538,7 +543,8 @@
                    "--on-failure" "DELETE"
                    "--parameter-overrides"
                    (->> (cond-> {:Env (:env param)
-                                 :Prefix prefix}
+                                 :Prefix prefix
+                                 :Paused (:paused param)}
                           cert
                           (assoc :ApiDomainName (:sanlab-domain-name param)
                                  :CertificateArn cert)
