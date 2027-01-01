@@ -13,8 +13,8 @@ Web (Device by default; optional Server, Cognito ID token)
   → Cloudflare proxied <env>-sanlang-api.sancode.dev
   → regional API Gateway REST API, root base-path mapping → stage api
       POST /v1/translate → x86_64 container Lambda translate → local llama-server
-      GET /v1/config, GET /v1/me, POST /v1/billing/checkout, POST /v1/billing/portal, POST /v1/billing/sync,
-      OPTIONS on every route → x86_64 zip Lambda api
+      GET /v1/config, GET /v1/me, POST /v1/accept-terms, POST /v1/billing/checkout, POST /v1/billing/portal,
+      POST /v1/billing/sync, OPTIONS on every route → x86_64 zip Lambda api
   → DynamoDB usage: userId (S) + period (S, YYYY-MM UTC)
   → DynamoDB control: pk (S) + sk (S), no GSI
 
@@ -87,8 +87,8 @@ The exact CloudFormation settings are:
 - URI:
   `arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${TranslateFunction.Arn}/response-streaming-invocations`.
   The streaming API version is **2021-11-15**, not the buffered 2015-03-31 path.
-- The buffered integrations of api (GET, POST on `/v1/billing/*`, OPTIONS) use
-  2015-03-31 `/invocations`, 29000 ms.
+- The buffered integrations of api (GET, POST on `/v1/accept-terms` and
+  `/v1/billing/*`, OPTIONS) use 2015-03-31 `/invocations`, 29000 ms.
   All route permissions are scoped to this API, HTTP verb and path. The API
   snapshot logical ID changes when the generated route/integration definitions
   change, so a subsequent deployment publishes those changes.
@@ -143,7 +143,7 @@ full-page redirect, not `/auth/callback`. Public client, no secret, code flow +
 PKCE, `openid email profile`, Cognito/Google identity providers, token revocation,
 60-minute ID/access tokens, 3650-day refresh token. The server verifies the ID
 token; the gateway deliberately has `AuthorizationType: NONE`, so config and
-preflight are public while me/translate/billing enforce auth and quota in application code.
+preflight are public while me/accept-terms/translate/billing enforce auth and quota in application code.
 
 Translate and api receive `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `AUTH_DOMAIN`
 from shared-stack exports; `USAGE_TABLE`, `CONTROL_TABLE`, `ALLOWED_SOURCES`,

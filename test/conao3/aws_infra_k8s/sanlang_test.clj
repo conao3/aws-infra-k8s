@@ -193,7 +193,7 @@
         methods (of-type template "AWS::ApiGateway::Method")
         streaming (get-in methods [:TranslatePost :Properties :Integration])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 12 (count methods)))
+    (is (= 14 (count methods)))
     (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
     (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
     (is (= "STREAM" (:ResponseTransferMode streaming)))
@@ -208,7 +208,7 @@
         (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
         (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
         (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
-    (is (= 12 (count (of-type template "AWS::Lambda::Permission"))))
+    (is (= 14 (count (of-type template "AWS::Lambda::Permission"))))
     (is (not-any? #(re-find #"^(AuditEvents|Operator)" (name %)) (keys (:Resources template))))
     (is (not-any? #(re-find #"^/v1/(audit-events|operator)" (sanlang/resource-path (second %))) sanlang/routes))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/billing/checkout"}
@@ -221,6 +221,18 @@
            (:SourceArn (properties template :BillingSyncOptionsPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/GET/v1/me"}
            (:SourceArn (properties template :MeGetPermission))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/accept-terms"}
+           (:SourceArn (properties template :AcceptTermsPostPermission))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/accept-terms"}
+           (:SourceArn (properties template :AcceptTermsOptionsPermission))))
+    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :AcceptTermsResource} :HttpMethod "POST"}
+           (select-keys (properties template :AcceptTermsPost) [:RestApiId :ResourceId :HttpMethod])))
+    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :AcceptTermsResource} :HttpMethod "OPTIONS"}
+           (select-keys (properties template :AcceptTermsOptions) [:RestApiId :ResourceId :HttpMethod])))
+    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "accept-terms"}
+           (properties template :AcceptTermsResource)))
+    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "AcceptTermsPost"))
+    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "AcceptTermsOptions"))
     (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :BillingResource} :PathPart "checkout"}
            (properties template :BillingCheckoutResource)))
     (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "billing"}
