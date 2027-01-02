@@ -190,27 +190,43 @@
 
 (deftest rest-streaming-contract
   (let [template (sanlang/cfn param)
-        methods (of-type template "AWS::ApiGateway::Method")
-        streaming (get-in methods [:TranslatePost :Properties :Integration])
+        rest-api (get-in template [:Resources :RestApi])
+        rest-props (:Properties rest-api)
+        body (:Body rest-props)
+        paths (get body "paths")
+        operations (for [[path methods] paths
+                         [method operation] methods]
+                     [path method operation])
+        streaming (get-in paths ["/v1/translate" "post" "x-amazon-apigateway-integration"])
         deployment (first (keys (of-type template "AWS::ApiGateway::Deployment")))]
-    (is (= 14 (count methods)))
-    (is (= ["REGIONAL"] (get-in (properties template :RestApi) [:EndpointConfiguration :Types])))
-    (is (true? (:DisableExecuteApiEndpoint (properties template :RestApi))))
-    (is (= "STREAM" (:ResponseTransferMode streaming)))
-    (is (= 300000 (:TimeoutInMillis streaming)))
+    (is (empty? (of-type template "AWS::ApiGateway::Resource")))
+    (is (empty? (of-type template "AWS::ApiGateway::Method")))
+    (is (= ["REGIONAL"] (get-in rest-props [:EndpointConfiguration :Types])))
+    (is (true? (:DisableExecuteApiEndpoint rest-props)))
+    (is (= "overwrite" (:Mode rest-props)))
+    (is (= "3.0.1" (get body "openapi")))
+    (is (= {"Fn::Sub" "${Prefix}-sanlang-rest"} (get-in body ["info" "title"])))
+    (is (= 14 (count operations)))
+    (is (= #{"/v1/translate" "/v1/config" "/v1/me" "/v1/billing/checkout"
+             "/v1/billing/portal" "/v1/billing/sync" "/v1/signup"}
+           (set (keys paths))))
+    (is (= "STREAM" (get streaming "responseTransferMode")))
+    (is (= 300000 (get streaming "timeoutInMillis")))
     (is (= "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${TranslateFunction.Arn}/response-streaming-invocations"
-           (get-in streaming [:Uri "Fn::Sub"])))
-    (doseq [[id {:keys [Properties]}] methods]
-      (is (= "NONE" (:AuthorizationType Properties)))
-      (is (= "AWS_PROXY" (get-in Properties [:Integration :Type])))
-      (is (= "POST" (get-in Properties [:Integration :IntegrationHttpMethod])))
-      (when (not= id :TranslatePost)
-        (is (= "BUFFERED" (get-in Properties [:Integration :ResponseTransferMode])))
-        (is (= 29000 (get-in Properties [:Integration :TimeoutInMillis])))
-        (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in Properties [:Integration :Uri "Fn::Sub"])))))
+           (get-in streaming ["uri" "Fn::Sub"])))
+    (doseq [[path method operation] operations
+            :let [integration (get operation "x-amazon-apigateway-integration")]]
+      (is (= {"200" {"description" "Proxy response"}} (get operation "responses")) (str method " " path))
+      (is (= "aws_proxy" (get integration "type")) (str method " " path))
+      (is (= "POST" (get integration "httpMethod")) (str method " " path))
+      (when-not (and (= path "/v1/translate") (= method "post"))
+        (is (= "BUFFERED" (get integration "responseTransferMode")) (str method " " path))
+        (is (= 29000 (get integration "timeoutInMillis")) (str method " " path))
+        (is (re-find #"2015-03-31/functions/\$\{ApiFunction.Arn\}/invocations$" (get-in integration ["uri" "Fn::Sub"]))
+            (str method " " path))))
     (is (= 14 (count (of-type template "AWS::Lambda::Permission"))))
     (is (not-any? #(re-find #"^(AuditEvents|Operator)" (name %)) (keys (:Resources template))))
-    (is (not-any? #(re-find #"^/v1/(audit-events|operator)" (sanlang/resource-path (second %))) sanlang/routes))
+    (is (not-any? #(re-find #"^/v1/(audit-events|operator)" (second %)) sanlang/routes))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/billing/checkout"}
            (:SourceArn (properties template :BillingCheckoutPostPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/billing/portal"}
@@ -225,28 +241,18 @@
            (:SourceArn (properties template :SignupPostPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/signup"}
            (:SourceArn (properties template :SignupOptionsPermission))))
-    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :SignupResource} :HttpMethod "POST"}
-           (select-keys (properties template :SignupPost) [:RestApiId :ResourceId :HttpMethod])))
-    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :SignupResource} :HttpMethod "OPTIONS"}
-           (select-keys (properties template :SignupOptions) [:RestApiId :ResourceId :HttpMethod])))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "signup"}
-           (properties template :SignupResource)))
-    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "SignupPost"))
-    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "SignupOptions"))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :BillingResource} :PathPart "checkout"}
-           (properties template :BillingCheckoutResource)))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "billing"}
-           (properties template :BillingResource)))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {"Fn::GetAtt" [:RestApi :RootResourceId]} :PathPart "v1"}
-           (properties template :V1Resource)))
-    (is (= (set (map (comp name first) sanlang/routes))
-           (set (get-in template [:Resources deployment :DependsOn]))))
+    (is (= #{"post" "options"} (set (keys (get paths "/v1/signup")))))
+    (is (= {:RestApiId {:Ref :RestApi}} (properties template deployment)))
+    (is (not (contains? (get-in template [:Resources deployment]) :DependsOn)))
     (is (= "${Env}-sanlang-api.sancode.dev" (get-in (properties template :ApiDomain) [:DomainName "Fn::Sub"])))
     (is (= {:Ref :CertificateArn} (:RegionalCertificateArn (properties template :ApiDomain))))
     (is (= false (get-in (properties template :Stage) [:MethodSettings 0 :DataTraceEnabled])))
-    (testing "changes to routes force a new API deployment snapshot"
-      (is (not= (sanlang/deployment-id methods)
-                (sanlang/deployment-id (assoc-in methods [:TranslatePost :Properties :Integration :TimeoutInMillis] 200000)))))))
+    (testing "changes to the OpenAPI body force a new API deployment snapshot"
+      (is (not= (sanlang/deployment-id rest-api)
+                (sanlang/deployment-id (assoc-in rest-api [:Properties :Body "paths" "/v1/translate" "post"
+                                                           "x-amazon-apigateway-integration" "timeoutInMillis"] 200000))))
+      (is (not= (sanlang/deployment-id rest-api)
+                (sanlang/deployment-id (update-in rest-api [:Properties :Body "paths"] dissoc "/v1/signup")))))))
 
 (deftest output-contract
   (let [template (sanlang/cfn param)]

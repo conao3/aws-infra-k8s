@@ -80,18 +80,24 @@ reserved `AWS_REGION` variable automatically.
 
 The exact CloudFormation settings are:
 
-- `AWS::ApiGateway::RestApi.EndpointConfiguration.Types: [REGIONAL]`.
-- `AWS::ApiGateway::Method.Integration.Type: AWS_PROXY`,
-  `IntegrationHttpMethod: POST`, `ResponseTransferMode: STREAM`,
-  `TimeoutInMillis: 300000` on translate only.
+- `AWS::ApiGateway::RestApi` sets `EndpointConfiguration.Types: [REGIONAL]`,
+  `DisableExecuteApiEndpoint: true`, `Mode: overwrite`, and declares all routes
+  in its OpenAPI 3.0.1 `Body` (`paths.<path>.<method>.x-amazon-apigateway-integration`).
+- On `POST /v1/translate`, `x-amazon-apigateway-integration` sets
+  `type: aws_proxy`, `httpMethod: POST`, `responseTransferMode: STREAM`, and
+  `timeoutInMillis: 300000`.
 - URI:
   `arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2021-11-15/functions/${TranslateFunction.Arn}/response-streaming-invocations`.
   The streaming API version is **2021-11-15**, not the buffered 2015-03-31 path.
 - The buffered integrations of api (GET, POST on `/v1/signup` and
-  `/v1/billing/*`, OPTIONS) use 2015-03-31 `/invocations`, 29000 ms.
-  All route permissions are scoped to this API, HTTP verb and path. The API
-  snapshot logical ID changes when the generated route/integration definitions
-  change, so a subsequent deployment publishes those changes.
+  `/v1/billing/*`, OPTIONS) use `type: aws_proxy`, `httpMethod: POST`,
+  `responseTransferMode: BUFFERED`, `timeoutInMillis: 29000`, and 2015-03-31
+  `/invocations`.
+- All `AWS::Lambda::Permission` resources are scoped to this API, HTTP verb and
+  path. `Mode: overwrite` atomically replaces the REST API routes on `RestApi`
+  update before `AWS::ApiGateway::Deployment` (which references `RestApi` via
+  `RestApiId` and hashes the `RestApi` definition) snapshots and publishes the
+  stage.
 
 Verified against the AWS documentation (2026-11-21):
 

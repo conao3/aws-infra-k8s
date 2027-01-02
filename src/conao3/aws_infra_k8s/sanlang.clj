@@ -131,76 +131,63 @@
    :PRO_MONTHLY_CHARACTER_LIMIT (ref :ProMonthlyCharacterLimit)})
 
 (def routes
-  [[:TranslatePost :TranslateResource "POST" :TranslateFunction true]
-   [:TranslateOptions :TranslateResource "OPTIONS" :ApiFunction false]
-   [:ConfigGet :ConfigResource "GET" :ApiFunction false]
-   [:ConfigOptions :ConfigResource "OPTIONS" :ApiFunction false]
-   [:MeGet :MeResource "GET" :ApiFunction false]
-   [:MeOptions :MeResource "OPTIONS" :ApiFunction false]
-   [:BillingCheckoutPost :BillingCheckoutResource "POST" :ApiFunction false]
-   [:BillingCheckoutOptions :BillingCheckoutResource "OPTIONS" :ApiFunction false]
-   [:BillingPortalPost :BillingPortalResource "POST" :ApiFunction false]
-   [:BillingPortalOptions :BillingPortalResource "OPTIONS" :ApiFunction false]
-   [:BillingSyncPost :BillingSyncResource "POST" :ApiFunction false]
-   [:BillingSyncOptions :BillingSyncResource "OPTIONS" :ApiFunction false]
-   [:SignupPost :SignupResource "POST" :ApiFunction false]
-   [:SignupOptions :SignupResource "OPTIONS" :ApiFunction false]])
+  [[:TranslatePost "/v1/translate" "POST" :TranslateFunction true]
+   [:TranslateOptions "/v1/translate" "OPTIONS" :ApiFunction false]
+   [:ConfigGet "/v1/config" "GET" :ApiFunction false]
+   [:ConfigOptions "/v1/config" "OPTIONS" :ApiFunction false]
+   [:MeGet "/v1/me" "GET" :ApiFunction false]
+   [:MeOptions "/v1/me" "OPTIONS" :ApiFunction false]
+   [:BillingCheckoutPost "/v1/billing/checkout" "POST" :ApiFunction false]
+   [:BillingCheckoutOptions "/v1/billing/checkout" "OPTIONS" :ApiFunction false]
+   [:BillingPortalPost "/v1/billing/portal" "POST" :ApiFunction false]
+   [:BillingPortalOptions "/v1/billing/portal" "OPTIONS" :ApiFunction false]
+   [:BillingSyncPost "/v1/billing/sync" "POST" :ApiFunction false]
+   [:BillingSyncOptions "/v1/billing/sync" "OPTIONS" :ApiFunction false]
+   [:SignupPost "/v1/signup" "POST" :ApiFunction false]
+   [:SignupOptions "/v1/signup" "OPTIONS" :ApiFunction false]])
 
-(def path-resources
-  [[:V1Resource nil "v1"]
-   [:TranslateResource :V1Resource "translate"]
-   [:ConfigResource :V1Resource "config"]
-   [:MeResource :V1Resource "me"]
-   [:BillingResource :V1Resource "billing"]
-   [:BillingCheckoutResource :BillingResource "checkout"]
-   [:BillingPortalResource :BillingResource "portal"]
-   [:BillingSyncResource :BillingResource "sync"]
-   [:SignupResource :V1Resource "signup"]])
+(defn- route-operation [[_ _ _ function streaming?]]
+  {"responses" {"200" {"description" "Proxy response"}}
+   "x-amazon-apigateway-integration"
+   {"type" "aws_proxy"
+    "httpMethod" "POST"
+    "uri" (sub (str "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/"
+                    (if streaming? "2021-11-15" "2015-03-31")
+                    "/functions/${" (name function) ".Arn}/"
+                    (if streaming? "response-streaming-invocations" "invocations")))
+    "responseTransferMode" (if streaming? "STREAM" "BUFFERED")
+    "timeoutInMillis" (if streaming? 300000 29000)}})
 
-(defn resource-path [id]
-  (let [[_ parent part] (first (filter #(= id (first %)) path-resources))]
-    (if parent (str (resource-path parent) "/" part) (str "/" part))))
+(defn- api-body []
+  {"openapi" "3.0.1"
+   "info" {"title" (named "rest")
+           "version" "1"}
+   "paths" (reduce (fn [paths [_ path method :as route]]
+                     (update paths path (fnil assoc (sorted-map))
+                             (str/lower-case method) (route-operation route)))
+                   (sorted-map)
+                   routes)})
 
-(defn- method-resource [[_ resource method function streaming?]]
-  {:Type "AWS::ApiGateway::Method"
-   :Properties
-   {:RestApiId (ref :RestApi) :ResourceId (ref resource) :HttpMethod method
-    :AuthorizationType "NONE"
-    :Integration {:Type "AWS_PROXY" :IntegrationHttpMethod "POST"
-                  :ResponseTransferMode (if streaming? "STREAM" "BUFFERED")
-                  :TimeoutInMillis (if streaming? 300000 29000)
-                  :Uri (sub (str "arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/"
-                                 (if streaming? "2021-11-15" "2015-03-31")
-                                 "/functions/${" (name function) ".Arn}/"
-                                 (if streaming? "response-streaming-invocations" "invocations")))}}})
-
-(defn- invoke-permission [[_ resource method function _]]
+(defn- invoke-permission [[_ path method function _]]
   {:Type "AWS::Lambda::Permission"
    :Properties
    {:Action "lambda:InvokeFunction" :FunctionName (ref function)
     :Principal "apigateway.amazonaws.com"
     :SourceAccount (ref "AWS::AccountId")
     :SourceArn (sub (str "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/"
-                         method (resource-path resource)))}})
+                         method path))}})
 
-(defn- path-resource [parent path]
-  {:Type "AWS::ApiGateway::Resource"
-   :Properties {:RestApiId (ref :RestApi)
-                :ParentId (if parent (ref parent) (get-att :RestApi :RootResourceId))
-                :PathPart path}})
+(defn- rest-api []
+  {:Type "AWS::ApiGateway::RestApi"
+   :Properties {:Name (named "rest")
+                :EndpointConfiguration {:Types ["REGIONAL"]}
+                :DisableExecuteApiEndpoint true
+                :Mode "overwrite"
+                :Body (api-body)}})
 
-(defn- api-resources []
-  (merge
-   {:RestApi {:Type "AWS::ApiGateway::RestApi"
-              :Properties {:Name (named "rest")
-                           :EndpointConfiguration {:Types ["REGIONAL"]}
-                           :DisableExecuteApiEndpoint true}}}
-   (into {} (for [[id parent part] path-resources] [id (path-resource parent part)]))
-   (into {} (for [[id :as route] routes] [id (method-resource route)]))))
-
-(defn deployment-id [resources]
+(defn deployment-id [definition]
   (let [digest (.digest (MessageDigest/getInstance "SHA-256")
-                        (.getBytes (json/generate-string resources) "UTF-8"))]
+                        (.getBytes (json/generate-string definition) "UTF-8"))]
     (keyword (str "Deployment" (subs (format "%064x" (BigInteger. 1 digest)) 0 16)))))
 
 (defn- secure-transport-deny [resource-id]
@@ -258,7 +245,7 @@
 (defn cfn
   "stripe? adds the Stripe billing resources and variables; ssm-versions maps each SSM name to the version its dynamic reference pins."
   [{:keys [stripe? ssm-versions]}]
-  (let [api (api-resources)
+  (let [api (rest-api)
         deployment (deployment-id api)]
     (a.cfn/template
      {:Parameters
@@ -280,8 +267,8 @@
                    :HasCodeVersion {"Fn::Not" [{"Fn::Equals" [(ref :ApiCodeVersion) ""]}]}}
       :Resources
       (merge
-       api
-       {:UsageTable (table "usage" [["userId" "HASH"] ["period" "RANGE"]])
+       {:RestApi api
+        :UsageTable (table "usage" [["userId" "HASH"] ["period" "RANGE"]])
         :ControlTable (control/table (named "control"))
         :TranslateLogGroup (log-group "translate")
         :ApiLogGroup (log-group "api")
@@ -313,7 +300,6 @@
                                                                     :ALLOWED_ORIGINS {"Fn::Join" ["," (into [(ref :WebOrigin)] (c.sanlang-extension/origins))]}}
                                                                    (when stripe? (ssm-env ssm-versions :api)))}}}
         deployment {:Type "AWS::ApiGateway::Deployment"
-                    :DependsOn (mapv (comp name first) routes)
                     :Properties {:RestApiId (ref :RestApi)}}
         :Stage {:Type "AWS::ApiGateway::Stage"
                 :Properties {:RestApiId (ref :RestApi) :DeploymentId (ref deployment) :StageName "api"
