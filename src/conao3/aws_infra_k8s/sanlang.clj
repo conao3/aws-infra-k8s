@@ -143,8 +143,8 @@
    [:BillingPortalOptions :BillingPortalResource "OPTIONS" :ApiFunction false]
    [:BillingSyncPost :BillingSyncResource "POST" :ApiFunction false]
    [:BillingSyncOptions :BillingSyncResource "OPTIONS" :ApiFunction false]
-   [:AcceptTermsPost :AcceptTermsResource "POST" :ApiFunction false]
-   [:AcceptTermsOptions :AcceptTermsResource "OPTIONS" :ApiFunction false]])
+   [:SignupPost :SignupResource "POST" :ApiFunction false]
+   [:SignupOptions :SignupResource "OPTIONS" :ApiFunction false]])
 
 (def path-resources
   [[:V1Resource nil "v1"]
@@ -155,7 +155,7 @@
    [:BillingCheckoutResource :BillingResource "checkout"]
    [:BillingPortalResource :BillingResource "portal"]
    [:BillingSyncResource :BillingResource "sync"]
-   [:AcceptTermsResource :V1Resource "accept-terms"]])
+   [:SignupResource :V1Resource "signup"]])
 
 (defn resource-path [id]
   (let [[_ parent part] (first (filter #(= id (first %)) path-resources))]

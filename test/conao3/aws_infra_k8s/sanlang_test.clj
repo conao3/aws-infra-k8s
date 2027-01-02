@@ -221,18 +221,18 @@
            (:SourceArn (properties template :BillingSyncOptionsPermission))))
     (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/GET/v1/me"}
            (:SourceArn (properties template :MeGetPermission))))
-    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/accept-terms"}
-           (:SourceArn (properties template :AcceptTermsPostPermission))))
-    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/accept-terms"}
-           (:SourceArn (properties template :AcceptTermsOptionsPermission))))
-    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :AcceptTermsResource} :HttpMethod "POST"}
-           (select-keys (properties template :AcceptTermsPost) [:RestApiId :ResourceId :HttpMethod])))
-    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :AcceptTermsResource} :HttpMethod "OPTIONS"}
-           (select-keys (properties template :AcceptTermsOptions) [:RestApiId :ResourceId :HttpMethod])))
-    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "accept-terms"}
-           (properties template :AcceptTermsResource)))
-    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "AcceptTermsPost"))
-    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "AcceptTermsOptions"))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/POST/v1/signup"}
+           (:SourceArn (properties template :SignupPostPermission))))
+    (is (= {"Fn::Sub" "arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/OPTIONS/v1/signup"}
+           (:SourceArn (properties template :SignupOptionsPermission))))
+    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :SignupResource} :HttpMethod "POST"}
+           (select-keys (properties template :SignupPost) [:RestApiId :ResourceId :HttpMethod])))
+    (is (= {:RestApiId {:Ref :RestApi} :ResourceId {:Ref :SignupResource} :HttpMethod "OPTIONS"}
+           (select-keys (properties template :SignupOptions) [:RestApiId :ResourceId :HttpMethod])))
+    (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "signup"}
+           (properties template :SignupResource)))
+    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "SignupPost"))
+    (is (contains? (set (get-in template [:Resources deployment :DependsOn])) "SignupOptions"))
     (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :BillingResource} :PathPart "checkout"}
            (properties template :BillingCheckoutResource)))
     (is (= {:RestApiId {:Ref :RestApi} :ParentId {:Ref :V1Resource} :PathPart "billing"}
