@@ -82,9 +82,9 @@
                              ["http://localhost:5173/auth/callback"
                               {"Fn::Sub" "https://${Env}-sanplan.sancode.dev/auth/callback"}]]}
     :LogoutURLs {"Fn::If" ["IsPrd"
-                            ["https://sanplan.sancode.dev/login"]
-                            ["http://localhost:5173/login"
-                             {"Fn::Sub" "https://${Env}-sanplan.sancode.dev/login"}]]}
+                           ["https://sanplan.sancode.dev/login"]
+                           ["http://localhost:5173/login"
+                            {"Fn::Sub" "https://${Env}-sanplan.sancode.dev/login"}]]}
     :AllowedOAuthFlows ["code"]
     :AllowedOAuthScopes ["email" "openid" "profile"]
     :AllowedOAuthFlowsUserPoolClient true
@@ -440,6 +440,38 @@
     :AccessTokenValidity 60
     :RefreshTokenValidity 3650}})
 
+(defn- sanrefer-urls
+  "Sanrefer web origins (prd sanrefer.sancode.dev, non-prd <env>-sanrefer.sancode.dev plus localhost dev servers) with path appended."
+  [path]
+  {"Fn::If" ["IsPrd"
+             [(str "https://sanrefer.sancode.dev" path)]
+             [{"Fn::Sub" (str "https://${Env}-sanrefer.sancode.dev" path)}
+              (str "http://localhost:8080" path)
+              (str "http://localhost:4173" path)]]})
+
+(defn resource-user-pool-client-sanrefer
+  "sanrefer web client (Authorization Code + PKCE, Google IdP only)."
+  []
+  {:Type "AWS::Cognito::UserPoolClient"
+   :DependsOn ["UserPoolIdentityProviderGoogle"]
+   :Properties
+   {:ClientName (a.cfn/prefix "user-pool-client-sanrefer")
+    :UserPoolId {:Ref :UserPool}
+    :GenerateSecret false
+    :ExplicitAuthFlows ["ALLOW_REFRESH_TOKEN_AUTH"]
+    :PreventUserExistenceErrors "ENABLED"
+    :EnableTokenRevocation true
+    :CallbackURLs (sanrefer-urls "/auth/callback")
+    :LogoutURLs (sanrefer-urls "/")
+    :AllowedOAuthFlows ["code"]
+    :AllowedOAuthScopes ["email" "openid" "profile"]
+    :AllowedOAuthFlowsUserPoolClient true
+    :SupportedIdentityProviders ["Google"]
+    :TokenValidityUnits {:IdToken "minutes" :AccessToken "minutes" :RefreshToken "days"}
+    :IdTokenValidity 60
+    :AccessTokenValidity 60
+    :RefreshTokenValidity 3650}})
+
 (defn resource-identity-pool-role-authenticated []
   {:Type "AWS::IAM::Role"
    :Properties
@@ -514,6 +546,7 @@
      :UserPoolClientSanpdf (resource-user-pool-client-sanpdf)
      :UserPoolClientSanpitch (resource-user-pool-client-sanpitch)
      :UserPoolClientSanseek (resource-user-pool-client-sanseek)
+     :UserPoolClientSanrefer (resource-user-pool-client-sanrefer)
      :IdentityPool (resource-identity-pool)
      :IdentityPoolRoleAuthenticated (resource-identity-pool-role-authenticated)
      :IdentityPoolRoleUnauthenticated (resource-identity-pool-role-unauthenticated)
@@ -536,6 +569,7 @@
       :SanpdfUserPoolClient {:Ref :UserPoolClientSanpdf}
       :SanpitchUserPoolClient {:Ref :UserPoolClientSanpitch}
       :SanseekUserPoolClient {:Ref :UserPoolClientSanseek}
+      :SanreferUserPoolClient {:Ref :UserPoolClientSanrefer}
       :IdentityPool {:Ref :IdentityPool}})}))
 
 (defn- certificate-arn [param]

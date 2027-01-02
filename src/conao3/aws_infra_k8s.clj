@@ -32,6 +32,7 @@
    [conao3.aws-infra-k8s.sanlab :as c.sanlab]
    [conao3.aws-infra-k8s.sanpdf :as c.sanpdf]
    [conao3.aws-infra-k8s.sanpitch :as c.sanpitch]
+   [conao3.aws-infra-k8s.sanrefer :as c.sanrefer]
    [conao3.aws-infra-k8s.sanstackfarm :as c.sanstackfarm])
   (:gen-class))
 
@@ -46,6 +47,7 @@
    "sanmemory" #'c.sanmemory/template
    "sanpdf" #'c.sanpdf/template
    "sanpitch" #'c.sanpitch/template
+   "sanrefer" #'c.sanrefer/template
    "sanstackfarm" #'c.sanstackfarm/template))
 
 (defn- deploy-network [param]
@@ -90,6 +92,7 @@
    "sanlab-preview-certificate" #'c.certificate/deploy-sanlab-preview
    "sanpdf-certificate" #'c.certificate/deploy-sanpdf
    "sanpitch-certificate" #'c.certificate/deploy-sanpitch
+   "sanrefer-certificate" #'c.certificate/deploy-sanrefer
    "sanstackfarm-certificate" #'c.certificate/deploy-sanstackfarm
 
    ;; products outside k8s (API Gateway + Lambda + DynamoDB); never part of `all`
@@ -105,6 +108,7 @@
    "sanlab" #'c.sanlab/deploy
    "sanpdf" #'c.sanpdf/deploy
    "sanpitch" #'c.sanpitch/deploy
+   "sanrefer" #'c.sanrefer/deploy
    "sanstackfarm" #'c.sanstackfarm/deploy))
 
 (defn all-targets
@@ -182,6 +186,8 @@
                                 (format "*.%s-sanlab.sancodeusercontent.dev" env))
         sanpdf-domain (if (= env "prd") "sanpdf.sancode.dev" (format "%s-sanpdf.sancode.dev" env))
         sanpitch-domain (if (= env "prd") "sanpitch.sancode.dev" (format "%s-sanpitch.sancode.dev" env))
+        sanrefer-domain (if (= env "prd") "sanrefer.sancode.dev" (format "%s-sanrefer.sancode.dev" env))
+        sanrefer-mail-domain (if (= env "prd") "mail.sanrefer.sancode.dev" (format "%s-mail.sanrefer.sancode.dev" env))
         sanstackfarm-domain (if (= env "prd") "sanstackfarm.sancode.dev" (format "%s-sanstackfarm.sancode.dev" env))
         stripe-event-source (System/getenv "STRIPE_EVENT_SOURCE_NAME")
         app-domains (if (= env "prd")
@@ -201,6 +207,8 @@
      :sanlab-preview-domain-name sanlab-preview-domain
      :sanpdf-domain-name sanpdf-domain
      :sanpitch-domain-name sanpitch-domain
+     :sanrefer-domain-name sanrefer-domain
+     :sanrefer-mail-domain-name sanrefer-mail-domain
      :sanstackfarm-domain-name sanstackfarm-domain
      :sanlang-domain-name (format "%s-sanlang-api.sancode.dev" env)
      :sanlang-web-origin (or (System/getenv "SANLANG_WEB_ORIGIN")

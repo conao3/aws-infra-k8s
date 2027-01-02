@@ -132,3 +132,8 @@
   (is (deploy-guard/guarded-target? "sanstackfarm"))
   (is (= {"SANSTACKFARM_LAMBDA_ZIP" "/tmp/api.zip"}
          (deploy-guard/artifact-env "sanstackfarm" {"SANSTACKFARM_LAMBDA_ZIP" "/tmp/api.zip" "OTHER" "1"}))))
+
+(deftest sanrefer-is-guarded-with-artifact-env
+  (is (deploy-guard/guarded-target? "sanrefer"))
+  (is (= {"SANREFER_LAMBDA_ZIP" "/tmp/sanrefer.zip"}
+         (deploy-guard/artifact-env "sanrefer" {"SANREFER_LAMBDA_ZIP" "/tmp/sanrefer.zip" "OTHER" "1"}))))

@@ -45,7 +45,11 @@
 
 (deftest environment-param-names-the-hosts-of-the-environment
   (is (= ["dev-k8s" "dev-auth-k8s.sancode.dev"] ((juxt :prefix :domain-name) (cli/environment-param "dev"))))
-  (is (= ["prd-k8s" "auth-k8s.sancode.dev"] ((juxt :prefix :domain-name) (cli/environment-param "prd")))))
+  (is (= ["prd-k8s" "auth-k8s.sancode.dev"] ((juxt :prefix :domain-name) (cli/environment-param "prd"))))
+  (is (= ["dev-sanrefer.sancode.dev" "dev-mail.sanrefer.sancode.dev"]
+         ((juxt :sanrefer-domain-name :sanrefer-mail-domain-name) (cli/environment-param "dev"))))
+  (is (= ["sanrefer.sancode.dev" "mail.sanrefer.sancode.dev"]
+         ((juxt :sanrefer-domain-name :sanrefer-mail-domain-name) (cli/environment-param "prd")))))
 
 (deftest paused-defaults-to-the-environment
   (is (= "true" (:paused (cli/environment-param "dev"))))

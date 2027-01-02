@@ -24,7 +24,7 @@ Two things have to exist first:
 
 ## Paused Product Stacks
 
-The ten product stacks (`sanchoris`, `sanfreceipt`, `sanimmerse`, `sanlab`, `sanlang`, `sanmemory`, `sanpdf`, `sanpitch`, `sanrecap`, `sanstackfarm`) have the stack parameter `Paused`, set by `--paused true|false` on `deploy <target>`:
+The eleven product stacks (`sanchoris`, `sanfreceipt`, `sanimmerse`, `sanlab`, `sanlang`, `sanmemory`, `sanpdf`, `sanpitch`, `sanrecap`, `sanrefer`, `sanstackfarm`) have the stack parameter `Paused`, set by `--paused true|false` on `deploy <target>`:
 
 | | `Paused` = `true` | `Paused` = `false` |
 |---|---|---|
@@ -77,6 +77,7 @@ CloudFormation writes a property only when a deploy changes its value in the sta
 - `sanrecap` - sanrecap backend (API Gateway REST streaming + Lambda + DynamoDB + S3 + Stripe events through EventBridge to a billing Lambda with a DLQ; AWS WAF only with `SANRECAP_ENABLE_WAF=true`). Requires `cognito` first; not included in `deploy all`. See [013-sanrecap.md](013-sanrecap.md)
 - `sanfreceipt-repository`, `sanfreceipt-certificate`, `sanfreceipt` - sanfreceipt backend (ECR, ACM, API Gateway HTTP API + container image Lambda + DynamoDB + Stripe events through EventBridge to a billing Lambda with a DLQ). Requires `cognito` first; not included in `deploy all`. See [015-sanfreceipt.md](015-sanfreceipt.md)
 - `sanimmerse-certificate`, `sanimmerse` - sanimmerse cloud (ACM, API Gateway HTTP API + Lambda + DynamoDB + S3 downloads + Stripe events through EventBridge to a billing Lambda with a DLQ when the SSM settings exist). Requires `cognito` first; not included in `deploy all`. See [016-sanimmerse.md](016-sanimmerse.md)
+- `sanrefer-certificate`, `sanrefer` - sanrefer referral program platform (ACM, API Gateway HTTP API + Java 25 Lambda + DynamoDB + SES v2 + Stripe events through EventBridge to a billing Lambda with a DLQ). Requires `cognito` first; not included in `deploy all`. See [023-sanrefer.md](023-sanrefer.md)
 - `ssh-tunnel` - SSH tunnel instance (not included in `deploy all`)
 - `ami-builder` - Custom NixOS AMI builder: CodeBuild + Lambda (VM Import) + Step Functions; needs `s3` and `vm-import` (not included in `deploy all`). See [004-nixos-ami.md](004-nixos-ami.md)
 

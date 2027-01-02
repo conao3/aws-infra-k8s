@@ -15,6 +15,7 @@
    [conao3.aws-infra-k8s.sanpdf :as sanpdf]
    [conao3.aws-infra-k8s.sanpitch :as sanpitch]
    [conao3.aws-infra-k8s.sanrecap :as sanrecap]
+   [conao3.aws-infra-k8s.sanrefer :as sanrefer]
    [conao3.aws-infra-k8s.sanstackfarm :as sanstackfarm]
    [conao3.aws-infra-k8s.util :as util]))
 
@@ -53,6 +54,9 @@
                                   #'sanrecap/ensure-ssm-parameters-exist (fn [_ _])
                                   #'sanrecap/stripe-event-source (constantly "aws.partner/stripe.com/ed_test")
                                   #'sanrecap/ensure-lambda-zip (fn [_])}]
+   "sanrefer" [#'sanrefer/deploy {#'sanrefer/lambda-zip (constantly "sanrefer.zip")
+                                  #'sanrefer/fetch-ssm-group ssm-group
+                                  #'sanrefer/find-certificate-arn (constantly "arn:example")}]
    "sanstackfarm" [#'sanstackfarm/deploy {#'sanstackfarm/lambda-zip (constantly "api.zip")
                                           #'sanstackfarm/fetch-ssm-group ssm-group
                                           #'sanstackfarm/find-certificate-arn (constantly "arn:example")}]})

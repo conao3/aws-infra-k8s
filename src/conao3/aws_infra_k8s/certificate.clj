@@ -159,3 +159,11 @@
                        :region "ap-northeast-1"
                        :domain-name (:sanstackfarm-domain-name param)
                        :output-key :SanstackfarmCertificateArn}))
+
+(defn deploy-sanrefer
+  "Sanrefer regional HTTP API certificate (ap-northeast-1)."
+  [param]
+  (deploy-stack param {:stack-name (str (:prefix param) "-sanrefer-certificate")
+                       :region "ap-northeast-1"
+                       :domain-name (:sanrefer-domain-name param)
+                       :output-key :SanreferCertificateArn}))
