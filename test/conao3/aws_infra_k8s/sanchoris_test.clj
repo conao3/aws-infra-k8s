@@ -153,10 +153,10 @@
         reserved #(get-in resources [% :Properties :ReservedConcurrentExecutions])]
     (is (= {"Fn::If" ["IsPaused" 0 50]} (reserved :ApiFunction)))
     (is (= {"Fn::If" ["IsPaused" 0 10]} (reserved :DispatcherFunction)))
-    ;; worker の予約は作業キューの MaximumConcurrency と同じパラメータ
+    ;; worker の予約は作業キューの MaximumConcurrency と同じパラメータ。停止中は予約が 0 なので MaximumConcurrency を渡さない
     (is (= {"Fn::If" ["IsPaused" 0 {:Ref :WorkerMaxConcurrency}]} (reserved :WorkerFunction)))
-    (is (= {:Ref :WorkerMaxConcurrency}
-           (get-in resources [:WorkEventSource :Properties :ScalingConfig :MaximumConcurrency])))))
+    (is (= {"Fn::If" ["IsPaused" {"Ref" "AWS::NoValue"} {:MaximumConcurrency {:Ref :WorkerMaxConcurrency}}]}
+           (get-in resources [:WorkEventSource :Properties :ScalingConfig])))))
 
 (deftest api-and-dispatcher-reach-the-worker-channel
   (let [t (template)

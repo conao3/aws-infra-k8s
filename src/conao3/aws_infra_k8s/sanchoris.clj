@@ -265,7 +265,6 @@
     :Action "s3:ListBucket"
     :Resource (get-att bucket :Arn)}])
 
-
 ;; --- 作業キュー (SQS FIFO) と EventBridge Scheduler ---
 
 (defn- secure-transport-deny [resource-arn]
@@ -657,7 +656,7 @@
     :EventSourceArn (get-att :WorkQueue :Arn)
     :BatchSize 1
     :FunctionResponseTypes ["ReportBatchItemFailures"]
-    :ScalingConfig {:MaximumConcurrency {:Ref :WorkerMaxConcurrency}}}})
+    :ScalingConfig (pause/event-source-scaling-config {:MaximumConcurrency {:Ref :WorkerMaxConcurrency}})}})
 
 (defn resource-stream-event-source [table]
   {:Type "AWS::Lambda::EventSourceMapping"
@@ -1048,13 +1047,13 @@
         (timed "sam validate --lint" (lint file))
         (timed "stack status" (c.util/ensure-stack-deployable stack-name "ap-northeast-1"))
         (timed "sam package"
-          (c.util/eshell "sam" "package" "--region" "ap-northeast-1" "--resolve-s3" "--use-json"
-                         "--template-file" (str (fs/path file)) "--output-template-file" (str packaged)))
+               (c.util/eshell "sam" "package" "--region" "ap-northeast-1" "--resolve-s3" "--use-json"
+                              "--template-file" (str (fs/path file)) "--output-template-file" (str packaged)))
         (println (:out (timed "change set"
-                         (create-change-set
-                          {:stack-name stack-name
-                           :template-file packaged
-                           :change-set change-set
-                           :parameters (merge (deploy-parameters param)
-                                              (update-keys (apply dissoc (secret-values (:prefix param) (:stripe? input)) ssm-cold-start-secrets) secret-parameter-id))}))))
+                              (create-change-set
+                               {:stack-name stack-name
+                                :template-file packaged
+                                :change-set change-set
+                                :parameters (merge (deploy-parameters param)
+                                                   (update-keys (apply dissoc (secret-values (:prefix param) (:stripe? input)) ssm-cold-start-secrets) secret-parameter-id))}))))
         (println "change set:" change-set)))))

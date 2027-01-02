@@ -182,7 +182,7 @@ After the 24 hours the records are gone. The items of `main` still hold their cu
 
 ## Pausing dev
 
-`deploy sanchoris` pauses dev unless it gets `--paused false` ([Paused Product Stacks](003-deployment.md#paused-product-stacks)): with `Paused` = `true` the four functions have reserved concurrency 0 and the event source mappings of the work queue and of the stream are disabled. The change set carries the value, so pass `--paused` to the command that creates it, not to the one with `SANCHORIS_EXECUTE`. While dev is paused, the functions that still get requests count `Throttles`.
+`deploy sanchoris` pauses dev unless it gets `--paused false` ([Paused Product Stacks](003-deployment.md#paused-product-stacks)): with `Paused` = `true` the four functions have reserved concurrency 0 and the event source mappings of the work queue and of the stream are disabled. The work queue's `ScalingConfig` (`MaximumConcurrency`) is omitted while paused because Lambda rejects it above a reserved concurrency of 0. The change set carries the value, so pass `--paused` to the command that creates it, not to the one with `SANCHORIS_EXECUTE`. While dev is paused, the functions that still get requests count `Throttles`.
 
 The stack does not manage the one-time schedules of owners and Host connections or the webhook of the GitHub App. When pausing, also disable every schedule of the Scheduler group `dev-k8s-sanchoris` and turn off `Active` of the webhook of `sanchoris-dev`.
 

@@ -23,6 +23,12 @@
   "Enabled of an AWS::Lambda::EventSourceMapping."
   {"Fn::If" ["IsPaused" false true]})
 
+(defn event-source-scaling-config
+  "ScalingConfig of an AWS::Lambda::EventSourceMapping. Omitted while paused: Lambda rejects a MaximumConcurrency above
+   the function's reserved concurrency of 0."
+  [active]
+  {"Fn::If" ["IsPaused" {"Ref" "AWS::NoValue"} active]})
+
 (defn default-paused
   "`Paused` of a deploy to env without `--paused`: dev stays paused, prd runs."
   [env]
